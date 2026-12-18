@@ -1,0 +1,78 @@
+@theme {
+  --spacing: 4px;
+  --font-sans: "Geist Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --color-background: #fff;
+  --color-foreground: #171717;
+  --color-primary: var(--color-foreground);
+  --color-primary-hover: #383838;
+  --color-primary-foreground: #fff;
+  --color-secondary: #fafafa;
+  --color-secondary-foreground: #454545;
+  --color-muted: #f2f2f2;
+  --color-muted-foreground: #666;
+  --color-accent: #ebebeb;
+  --color-accent-foreground: var(--color-foreground);
+  --color-destructive: #c50000;
+  --color-positive: #007a48;
+  --color-warning: #9a5800;
+  --color-border: #eaeaea;
+  --color-input: #d6d6d6;
+  --color-input-hover: #a3a3a3;
+  --color-ring: #0070f3;
+  --radius-md: 6px;
+  --radius-lg: 12px;
+  --shadow-tile: 0 0 0 1px #00000014, 0 2px 2px #00000005, 0 4px 8px -4px #0000000a;
+  --shadow-modal: 0 0 0 1px #00000014, 0 12px 24px -8px #0000001a, 0 24px 48px -12px #00000026;
+}
+
+:root {
+  color-scheme: light;
+  --menu-shadow: 0 0 0 1px #00000014, 0 4px 12px #0000000a, 0 8px 24px -8px #00000024;
+  --scrim: #0006;
+  --field-gap: calc(var(--spacing) * 2);
+  --control-pad: calc(var(--spacing) * 3);
+  --group-gap: calc(var(--spacing) * 4);
+  --section-gap: calc(var(--spacing) * 6);
+  --gutter: calc(var(--spacing) * 8);
+  --header: calc(var(--spacing) * 14);
+  --sidebar-width: calc(var(--spacing) * 49);
+  --panel-pad: var(--section-gap);
+  --control-height: calc(var(--spacing) * 9);
+  --button-height: calc(var(--spacing) * 8);
+  --button-target: var(--button-height);
+  --feedback: 100ms ease;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-background: #111;
+  --color-foreground: #ededed;
+  --color-primary-hover: #ccc;
+  --color-primary-foreground: #111;
+  --color-secondary: #0a0a0a;
+  --color-secondary-foreground: #d6d6d6;
+  --color-muted: #1f1f1f;
+  --color-muted-foreground: #a1a1a1;
+  --color-accent: #292929;
+  --color-destructive: #ff8080;
+  --color-positive: #47d7a1;
+  --color-warning: #ffb953;
+  --color-border: #2b2b2b;
+  --color-input: #444;
+  --color-input-hover: #808080;
+  --color-ring: #52a8ff;
+  --shadow-tile: 0 0 0 1px #ffffff20, 0 2px 8px #0004;
+  --menu-shadow: 0 0 0 1px #ffffff26, 0 8px 24px #0008;
+  --shadow-modal: 0 0 0 1px #ffffff26, 0 24px 48px -12px #000a;
+  --scrim: #000a;
+}
+@media (max-width: 680px) {
+  :root {
+    --gutter: var(--group-gap);
+    --panel-pad: var(--group-gap);
+    --control-height: calc(var(--spacing) * 11);
+    --button-height: calc(var(--spacing) * 9);
+    --button-target: var(--control-height);
+  }
+}
