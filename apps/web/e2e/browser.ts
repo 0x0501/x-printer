@@ -315,7 +315,7 @@ function openMenu(trigger: string, labels: string[]) {
     return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight
   })()`), "Menu outside viewport")
 }
-const openCodeMenu = (action = zh.disable) => openMenu(codeMenu, [zh.open, zh.copy_link, zh.download, zh.edit, action])
+const openCodeMenu = (action = zh.disable) => openMenu(codeMenu, [zh.open, zh.copy_link, zh.download, zh.edit, action, zh.delete_code])
 function recordOverlays() {
   evaluate(`(() => {
     window.overlayTransitions = []
@@ -838,7 +838,9 @@ async function signIn() {
   assert(evaluate("document.querySelector('[role=menu] a[download]').href === document.querySelector('.qr img').src"))
   checkLayout("admin-code-menu")
   browser("press", "End")
-  await until(() => evaluate("document.activeElement.innerText") === zh.disable, "End did not select the last item")
+  await until(() => evaluate("document.activeElement.innerText") === zh.delete_code, "End did not select the last item")
+  browser("press", "ArrowUp")
+  assert.equal(evaluate("document.activeElement.innerText"), zh.disable)
   browser("press", "ArrowUp")
   assert.equal(evaluate("document.activeElement.innerText"), zh.edit)
   browser("press", "Enter")
@@ -917,7 +919,7 @@ async function signIn() {
   await dismissMenu()
   await changeLanguage("en")
   waitAction(en.new_code)
-  openMenu(codeMenu, [en.open, en.copy_link, en.download, en.edit, en.disable])
+  openMenu(codeMenu, [en.open, en.copy_link, en.download, en.edit, en.disable, en.delete_code])
   checkLayout("admin-code-menu-en-small")
   await dismissMenu()
   await changeLanguage("zh")
@@ -1097,6 +1099,43 @@ async function checkPrintPolicy() {
   console.log("PASS QR restrictions, offline binding, live policy change during upload and color-only PDF")
 }
 
+async function checkCodeDeletion() {
+  const [{ access, id }] = await database`SELECT access, print_jobs.id FROM print_jobs
+    JOIN access_codes ON access_codes.id=print_jobs.access WHERE access_codes.name='West'`
+  const path = `/api/admin/codes/${access}`
+  const trigger = `[aria-label="${zh.actions.replace("{name}", "West")}"]`
+  const begin = async () => {
+    browser("click", trigger)
+    browser("wait", "[role=menu]")
+    click(zh.delete_code)
+    await menuClosed()
+    await text(zh.delete_code_title.replace("{name}", "West"))
+    assert.equal(evaluate("document.activeElement.getAttribute('aria-label')"), zh.cancel)
+  }
+  const accessStatus = async () => (await fetch(origin + "/api/access", { headers: { "x-print-access": access } })).status
+  assert.equal((await fetch(origin + path, { method: "DELETE" })).status, 401)
+  await begin()
+  checkLayout("admin-delete-mobile")
+  click(zh.cancel)
+  await until(() => evaluate(`document.activeElement.matches('${trigger}')`), "Cancel did not restore menu focus")
+  assert.equal(await accessStatus(), 200)
+  await begin()
+  click(zh.delete_code)
+  await until(() => evaluate(`!document.querySelector('${trigger}') && !document.querySelector('[role=dialog]')`), "QR code still listed")
+  assert.equal(await accessStatus(), 403)
+  await checkReplay(access, id, true)
+  assert.equal((await (await fetch(`${origin}/api/jobs/${id}`)).json()).state, "completed")
+  for (const method of ["PATCH", "PUT", "DELETE"]) {
+    const body = method === "PUT" ? { enabled: true, name: "West", printerId: null, colorMode: "both", startsAt: new Date().toISOString(), expiresAt: null } : { enabled: true }
+    assert.equal(evaluate(`fetch('${path}', { method: '${method}', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(${JSON.stringify(body)}) }).then(response => response.status)`), 404)
+  }
+  assert.equal(await accessStatus(), 403)
+  assert(evaluate(`fetch('/api/admin').then(response => response.json()).then(({codes}) =>
+    codes.some(code => code.name === 'E2E') && !codes.some(code => code.id === '${access}'))`))
+  console.log("PASS QR deletion, cancel, admin access, revoked links, stale updates and job history")
+}
+
 async function checkAdminQueue(id: string, state: "queued" | "review" = "queued") {
   const previous = evaluate("location.href")
   browser("open", origin + "/admin")
@@ -1105,6 +1144,7 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
   browser("fill", "input[name=password]", env.ADMIN_PASSWORD)
   browser("click", "button[type=submit]")
   waitAction(zh.new_code)
+  if (state === "queued") await checkCodeDeletion()
   section("queue")
   await text(id)
   if (state === "review") {

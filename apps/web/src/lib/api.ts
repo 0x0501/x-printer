@@ -32,6 +32,7 @@ export function explain(error: unknown) {
       case "duplicate_device": return m.duplicate_device()
       case "stale_device": return m.stale_device()
       case "missing": return m.no_job()
+      case "code_missing": return m.code_missing()
       case "stale": return m.stale()
       case "invalid": return m.invalid()
     }

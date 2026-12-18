@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query"
-import { ArrowRight, Check, Copy, Download, ExternalLink, LoaderCircle, Pause, PenLine, Play } from "lucide-react"
+import { ArrowRight, Check, Copy, Download, ExternalLink, LoaderCircle, Pause, PenLine, Play, Trash2 } from "lucide-react"
 import QRCode from "qrcode"
 import { useRef, useState, type FormEvent } from "react"
 import { colorModes, type Code, type ColorMode, type Dashboard } from "../../../domain"
@@ -121,8 +121,8 @@ export function CodeForm({ code, printers, close, change }: {
   </form>
 }
 
-export function CodeRow({ code, printer, edit, toggle, saving }: {
-  code: Code; printer?: Dashboard["printers"][number]; edit: () => void; toggle: () => void; saving: boolean
+export function CodeRow({ code, printer, edit, toggle, remove, saving }: {
+  code: Code; printer?: Dashboard["printers"][number]; edit: () => void; toggle: () => void; remove: () => void; saving: boolean
 }) {
   const title = useRef<HTMLHeadingElement>(null)
   const { copy, copied } = useCopy(code.url, m.copy_link())
@@ -167,7 +167,8 @@ export function CodeRow({ code, printer, edit, toggle, saving }: {
       { label: m.copy_link(), icon: Copy, run: copy },
       { label: m.download(), icon: Download, href: qr.data ?? "", download: `${code.name}.png`, disabled: !qr.data },
       { label: m.edit(), icon: PenLine, separate: true, run: edit },
-      { label: code.enabled ? m.disable() : m.enable(), icon: code.enabled ? Pause : Play, disabled: saving, run: toggle }
+      { label: code.enabled ? m.disable() : m.enable(), icon: code.enabled ? Pause : Play, disabled: saving, run: toggle },
+      { label: m.delete_code(), icon: Trash2, destructive: true, separate: true, disabled: saving, run: remove }
     ]} />
   </div>
 }

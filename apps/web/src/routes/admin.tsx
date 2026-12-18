@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { Check, KeyRound, ListChecks, LogOut, Plus, Printer, QrCode, RefreshCw, RotateCcw, Search, Settings2, X } from "lucide-react"
+import { Check, KeyRound, ListChecks, LogOut, Plus, Printer, QrCode, RefreshCw, RotateCcw, Search, Settings2, Trash2, X } from "lucide-react"
 import { useContext, useRef, useState } from "react"
 import type { Code, Dashboard } from "../../domain"
 import { Busy, ErrorText } from "@/components/shared"
@@ -24,6 +24,7 @@ export const Route = createFileRoute("/admin")({
 type Edit =
   | StationEdit
   | { kind: "code"; code: Code | null }
+  | { kind: "delete-code"; code: Code }
   | { kind: "printer"; printer: Dashboard["printers"][number] }
   | { kind: "job"; job: Dashboard["jobs"][number]; state: "queued" | "completed" | "failed"; label: string }
 
@@ -38,6 +39,7 @@ function Admin() {
   })
   const [editing, setEdit] = useState<Edit>()
   const returnFocus = useRef<HTMLElement | null>(null)
+  const createCode = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const { section = "codes" } = Route.useSearch()
   const [filter, setFilter] = useState("")
@@ -46,6 +48,7 @@ function Admin() {
   const refresh = () => dashboard.refetch()
   const close = () => setOpen(false)
   function setEditing(next: Edit) {
+    setError(undefined)
     const active = document.activeElement
     const trigger = active?.closest('[role="menu"]')?.getAttribute("aria-labelledby")
     returnFocus.current = trigger ? document.getElementById(trigger) : active instanceof HTMLElement ? active : null
@@ -116,17 +119,18 @@ function Admin() {
     <section className="admin-content" key={section}>
       <div className="admin-title">
         <h1>{sections.find(item => item.name === section)?.title}</h1>
-        {section === "codes" && <Button label={m.new_code()} caption onClick={() => setEditing({ kind: "code", code: null })}><Plus /></Button>}
+        {section === "codes" && <Button ref={createCode} label={m.new_code()} caption onClick={() => setEditing({ kind: "code", code: null })}><Plus /></Button>}
         {section === "devices" && <Button label={m.add_device()} caption onClick={() => setEditing({ kind: "station", action: "create" })}><Plus /></Button>}
         {section === "printers" && <span className={online ? "status good" : "status"}>{m.online({ count: online })}</span>}
       </div>
-      <ErrorText text={error ? explain(error) : undefined} />
+      <ErrorText text={error && !open ? explain(error) : undefined} />
       {section === "devices" && <Stations stations={stations} printers={printers} edit={setEditing} />}
       {section === "codes" &&
         <div className="directory codes">
           {!codes.length && <div className="empty"><QrCode />{m.no_codes()}</div>}
           {codes.map(code => <CodeRow key={code.id} code={code} printer={printerById.get(code.printerId ?? "")}
             saving={saving} edit={() => setEditing({ kind: "code", code })}
+            remove={() => setEditing({ kind: "delete-code", code })}
             toggle={() => { if (!saving) void change(`codes/${code.id}`, { enabled: !code.enabled }, "PATCH").catch(setError) }} />)}
         </div>}
       {section === "printers" && <>
@@ -164,14 +168,31 @@ function Admin() {
           </tr>)}</tbody></table>}
         </div>}
     </section>
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent onCloseAutoFocus={event => {
-        if (returnFocus.current?.isConnected) {
+    <Dialog open={open} onOpenChange={next => {
+      if (editing?.kind === "delete-code") {
+        if (saving) return
+        setError(undefined)
+      }
+      setOpen(next)
+    }}>
+      <DialogContent showCloseButton={editing?.kind !== "delete-code"} onCloseAutoFocus={event => {
+        const target = returnFocus.current?.isConnected ? returnFocus.current : createCode.current
+        if (target) {
           event.preventDefault()
-          returnFocus.current.focus()
+          target.focus()
         }
       }}>
         {editing?.kind === "code" && <CodeForm code={editing.code} printers={printers} close={close} change={change} />}
+        {editing?.kind === "delete-code" && <>
+          <DialogTitle>{m.delete_code_title({ name: editing.code.name })}</DialogTitle>
+          <DialogDescription>{m.delete_code_warning()}</DialogDescription>
+          <ErrorText text={error ? explain(error) : undefined} />
+          <DialogFooter>
+            <Button label={m.cancel()} caption variant="outline" disabled={saving} onClick={() => { setError(undefined); close() }}><X /></Button>
+            <Button label={m.delete_code()} caption variant="destructive" disabled={saving}
+              onClick={() => void change(`codes/${editing.code.id}`, {}, "DELETE").then(close).catch(setError)}><Trash2 /></Button>
+          </DialogFooter>
+        </>}
         {editing?.kind === "station" && <StationForm edit={editing} close={close} refresh={refresh} />}
         {editing?.kind === "printer" && <PrinterForm printer={editing.printer} close={close} change={change} />}
         {editing?.kind === "job" && <>

@@ -29,11 +29,15 @@ const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control"
 const ok = () => json({ ok: true })
 export const maxPdf = 30 * 1024 * 1024
 
+function existingCode(id: string) {
+  return and(eq(codes.id, id), isNull(codes.deletedAt))
+}
+
 async function access(request: Request, executor: Pick<typeof db, "select"> = db) {
   const id = z.uuid().safeParse(request.headers.get("x-print-access"))
   if (!id.success) throw new HttpError(403, "expired")
   const [code] = await executor.select().from(codes).where(and(
-    eq(codes.id, id.data), eq(codes.enabled, true),
+    existingCode(id.data), eq(codes.enabled, true),
     lte(codes.startsAt, sql`clock_timestamp()`),
     or(isNull(codes.expiresAt), gt(codes.expiresAt, sql`clock_timestamp()`))
   )).for("share")
@@ -99,7 +103,7 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
   if (!await isAdmin(request)) throw new HttpError(401, "unauthorized")
   if (request.method === "GET" && path === "/api/admin") {
     const [allCodes, devices, printers, recent, blocked] = await Promise.all([
-      db.select().from(codes).orderBy(desc(codes.startsAt)),
+      db.select().from(codes).where(isNull(codes.deletedAt)).orderBy(desc(codes.startsAt)),
       stations(),
       catalog(),
       db.select().from(jobs).orderBy(desc(jobs.seq)).limit(50),
@@ -140,11 +144,18 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
     await resolve(input.id, input.attempt, input.state)
     return ok()
   }
+  if (request.method === "DELETE" && path.startsWith("/api/admin/codes/")) {
+    const id = z.uuid().parse(path.slice("/api/admin/codes/".length))
+    const [deleted] = await db.update(codes).set({ enabled: false, deletedAt: sql`now()` })
+      .where(existingCode(id)).returning({ id: codes.id })
+    if (!deleted) throw new HttpError(404, "code_missing")
+    return ok()
+  }
   if (request.method === "PATCH" && path.startsWith("/api/admin/codes/")) {
     const id = z.uuid().parse(path.slice("/api/admin/codes/".length))
     const values = z.strictObject({ enabled: z.boolean() }).parse(await request.json())
-    const [updated] = await db.update(codes).set(values).where(eq(codes.id, id)).returning()
-    if (!updated) throw new HttpError(404, "missing")
+    const [updated] = await db.update(codes).set(values).where(existingCode(id)).returning()
+    if (!updated) throw new HttpError(404, "code_missing")
     return json(updated)
   }
   if (request.method === "POST" && path === "/api/admin/codes" || request.method === "PUT" && path.startsWith("/api/admin/codes/")) {
@@ -158,8 +169,8 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
       return json((await db.insert(codes).values({ id: crypto.randomUUID(), ...values }).returning())[0])
     }
     const id = z.uuid().parse(path.slice("/api/admin/codes/".length))
-    const [updated] = await db.update(codes).set(values).where(eq(codes.id, id)).returning()
-    if (!updated) throw new HttpError(404, "missing")
+    const [updated] = await db.update(codes).set(values).where(existingCode(id)).returning()
+    if (!updated) throw new HttpError(404, "code_missing")
     return json(updated)
   }
   throw new HttpError(404, "missing")

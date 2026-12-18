@@ -39,6 +39,7 @@ export const codes = pgTable("access_codes", {
   enabled: boolean().notNull(),
   startsAt: instant("starts_at").notNull(),
   expiresAt: instant("expires_at"),
+  deletedAt: instant("deleted_at"),
   printerId: uuid("printer_id").references(() => printers.id, { onDelete: "restrict" }),
   colorMode: text("color_mode").$type<ColorMode>().notNull().default("both")
 })

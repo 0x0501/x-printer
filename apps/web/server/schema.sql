@@ -54,6 +54,7 @@ UPDATE devices SET enabled=false WHERE token_hash IS NULL AND enabled;
 UPDATE printers SET ready=false WHERE ready AND device_id IN (SELECT id FROM devices WHERE token_hash IS NULL);
 ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS printer_id uuid REFERENCES printers(id) ON DELETE RESTRICT;
 ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS color_mode text NOT NULL DEFAULT 'both' CHECK (color_mode IN ('both', 'mono', 'color'));
+ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS target uuid REFERENCES printers(id);
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS destination text;
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_per_client ON print_jobs(device_id) WHERE state IN ('leased','printing','review');
