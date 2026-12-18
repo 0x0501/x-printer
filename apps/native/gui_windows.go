@@ -133,9 +133,7 @@ func (app *panel) init() {
 	app.window.OnMaximize(app.syncMaximized)
 	app.window.OnUnmaximize(app.syncMaximized)
 	app.window.OnRestore(app.syncMaximized)
-	if err := app.window.SetIcon(assets.Logo); err != nil {
-		log.Print(err)
-	}
+	bindWindowIcons(app.window)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
 	app.window.OnClose(func(event *mygo.CloseEvent) {
 		if !app.quitting {
@@ -144,7 +142,7 @@ func (app *panel) init() {
 		}
 	})
 	show := func() { app.window.Show(); app.window.Focus() }
-	app.tray, err = mygo.NewTray(mygo.TrayOptions{Icon: assets.Tray, ToolTip: "X Printer"})
+	app.tray, err = mygo.NewTray(mygo.TrayOptions{Icon: trayIcon(), ToolTip: "X Printer"})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -163,7 +161,15 @@ func (app *panel) init() {
 		defer app.tray.SetMenu(nil)
 		app.tray.PopUpMenu()
 	})
-	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { app.tray.Destroy() })
+	stopWatching := mygo.Screen.OnDisplaysChanged(func() {
+		if err := app.tray.SetIcon(trayIcon(), false); err != nil {
+			log.Printf("Updating tray icon: %v", err)
+		}
+	})
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		stopWatching()
+		app.tray.Destroy()
+	})
 	go func() {
 		for {
 			select {
