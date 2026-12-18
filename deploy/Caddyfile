@@ -1,4 +1,4 @@
-{$DOMAIN} {
+{$GATEWAY_SCHEME:https}://{$DOMAIN} {
 	header {
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
@@ -17,6 +17,7 @@
 		reverse_proxy server:9000 {
 			header_up -Cookie
 			header_up -Authorization
+			header_up -X-Printer-Edge-*
 		}
 	}
 
@@ -26,9 +27,15 @@
 	}
 
 	handle {
+		@external not {
+			protocol http
+			remote_ip private_ranges
+		}
+		request_header @external -X-Printer-Edge-*
 		encode zstd gzip
 		reverse_proxy server:3000 {
 			header_up X-Printer-Client-IP {remote_host}
+			header_up X-Forwarded-Proto https
 		}
 	}
 }

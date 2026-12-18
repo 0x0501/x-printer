@@ -34,6 +34,7 @@ services:
         condition: service_healthy
     environment:
       DOMAIN: ${DOMAIN}
+      GATEWAY_SCHEME: ${GATEWAY_SCHEME:-https}
       S3_BUCKET: ${S3_BUCKET:-x-printer}
     ports:
       - "${HTTP_BIND:-80}:80"
