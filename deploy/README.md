@@ -24,7 +24,7 @@ chmod 600 .env
 
 ## 2. Configure `.env`
 
-Generate five independent secrets. Run `openssl rand -hex 32` five times in a private terminal or use a password manager. Paste a different result into each empty secret field. Hex avoids interpolation and quoting problems in Compose. Store the values in a protected password manager. Never paste `.env`, expanded Compose configuration, QR links, signed object URLs or live tokens into issue reports.
+Generate four independent secrets. Run `openssl rand -hex 32` four times in a private terminal or use a password manager. Paste a different result into each empty secret field. Hex avoids interpolation and quoting problems in Compose. Store the values in a protected password manager. Never paste `.env`, expanded Compose configuration, QR links, signed object URLs or live tokens into issue reports.
 
 | Setting | Production value |
 | --- | --- |
@@ -32,19 +32,18 @@ Generate five independent secrets. Run `openssl rand -hex 32` five times in a pr
 | `ADMIN_USERNAME` | Initial administrator login. The default is `admin`. Use a simple username. |
 | `ADMIN_PASSWORD` | Secret 1. First administrator password, at least 8 characters. Use the full random value. |
 | `BETTER_AUTH_SECRET` | Secret 2. At least 32 characters for Better Auth. Keep this stable across restarts. |
-| `DEVICE_TOKEN` | Secret 3. At least 32 characters. Supply this value only to trusted Windows operators. |
-| `POSTGRES_PASSWORD` | Secret 4. Password for the internal `xprinter` database role. Keep it with the database backup. |
+| `POSTGRES_PASSWORD` | Secret 3. Password for the internal `xprinter` database role. Keep it with the database backup. |
 | `S3_ACCESS_KEY_ID` | Internal RustFS access key name. The default is `xprinter`. |
-| `S3_SECRET_ACCESS_KEY` | Secret 5. Internal RustFS signing secret. Keep this on the server. |
+| `S3_SECRET_ACCESS_KEY` | Secret 4. Internal RustFS signing secret. Keep this on the server. |
 | `S3_BUCKET` | Private bucket. Keep `x-printer` unless there is a reason to change it. Use a unique lowercase name that does not overlap a site route. |
 | `X_PRINTER_IMAGE` | `x-printer:local` for a local build or a published GHCR image reference. |
 | `PULL_POLICY` | `build` for the default source deployment or `always` for a published image. |
 
-All five secrets are required. The gateway and server derive their HTTPS origin and object endpoint from `DOMAIN`. No separate Caddy, database, bucket, Redis or Cap configuration is needed.
+All four secrets are required. The gateway and server derive their HTTPS origin and object endpoint from `DOMAIN`. No separate Caddy, database, bucket, Redis or Cap configuration is needed.
 
 Better Auth creates the first administrator only when the database has no administrator. Changing the bootstrap username or password on an initialized volume leaves the existing login unchanged. Public registration is disabled. Preserve access to the initial credentials. PostgreSQL likewise creates its role only on first initialization. Editing `POSTGRES_PASSWORD` alone on an existing deployment will prevent startup. Coordinate a role password change with the environment update during maintenance.
 
-The device credential is shared. A holder can submit a heartbeat or claim work as another station by using its device ID. Assign a unique device name to each trusted installation. The name is a routing key, not a separate security credential. If a station is compromised, stop accepting jobs, rotate `DEVICE_TOKEN`, recreate the server and update every trusted station before resuming. Rotating `BETTER_AUTH_SECRET` can invalidate existing sessions.
+Issue station tokens in the administrator dashboard after startup. Keep them out of the server environment. Rotating `BETTER_AUTH_SECRET` can invalidate existing administrator sessions.
 
 ## 3. Start and verify
 
@@ -81,19 +80,34 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 
 ## 4. Install a Windows station
 
+### Authorize the device
+
+1. Sign in at `/admin` and select **Device access** → **Add device**. Enter a unique, stable name such as `north-reception-01`. A device is one Windows client installation. All queues it serves share this identity. Use a distinct device for each independently authorized station.
+2. Click **Generate token**. Copy the server URL, device name and token to the intended operator through a secure channel. Device names are case-sensitive. The dashboard shows the token only in this dialog. Close the dialog after copying and clear any shared clipboard.
+3. Repeat for each station. The server stores a SHA-256 digest of each randomly generated 256-bit token. It verifies the device identity on heartbeats, claims, lease renewals, print approvals and result reports over HTTP and WebSocket. **Authorized** indicates a valid credential. Check **Printers** to verify availability.
+
+### Using the Windows app
+
 Use a supported Windows x64 desktop session with the Print Spooler running. Install each manufacturer's driver and print a Windows test page under the same Windows account that will run X Printer. Disable driver prompts for filenames, PINs and per-job confirmation. Use a dedicated, least-privileged Windows account where practical.
 
 Download `x-printer.exe` from the Windows workflow artifact for the matching release, or build it using the [project instructions](../README.md#build-windows-x64). The local output is `apps/native/dist/x-printer.exe`. Distribute this single file. SQLite, the MyGo interface, icons and the Go worker are included. The client uses Windows PDF rendering and printer drivers. Verify the source of the executable before running it.
 
 1. Open the downloaded executable. Under **Station settings**, enter the HTTPS server origin, for example `https://print.example.org`. Omit `/admin`, paths and query parameters.
-2. Enter a unique stable device name such as `north-reception-01` and the server's `DEVICE_TOKEN`. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
-3. Select only queues that print without interaction. File pickers, fax queues and offline or paused queues are excluded. Click the checkmark next to **Save and enable**. Wait for the connected printer count. Use **Pause printing** or **Resume printing** in the window or tray menu to change availability.
+2. Enter the device name and token from **Device access**. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
+3. Select only queues that print without interaction. File pickers, fax queues and offline or paused queues are excluded. Click **Save and enable**. Wait for the connected printer count. Use **Pause printing** or **Resume printing** in the window or tray menu to change availability.
 4. Click **Install for this user**. The application saves the settings, waits for current work, copies itself to `%LOCALAPPDATA%\x-printer\bin\x-printer.exe` and starts the installed copy. It preserves the current enabled or paused state.
 5. Click the white and purple X Printer tray icon to check connectivity. Select **Job history** to see recent job numbers, Windows printer names and results. Right-click the tray icon to pause, resume or quit. Closing the window hides it. Pausing stops new claims. Allow an approved print to finish before moving paper, changing drivers or powering down the PC.
 
 The installer registers `x-printer-<Windows SID>` through the Windows Task Scheduler API. The task uses the signed-in user's interactive token with least privilege, an unlimited execution time, a single instance and a one-minute restart interval on failure. If Windows denies new task registration with `0x80070005`, the installer places `x-printer.lnk` in the current user's Startup folder. That shortcut starts the same executable with `--supervise`. The supervisor restarts a failed worker after increasing delays up to 60 seconds and stops after ten rapid retries. An intentional tray quit stops the current run. Launch the installed copy to resume or sign in again.
 
 **Locked sessions** work by keeping the signed-in application running in the tray. On AC power the enabled installed worker requests protection against idle sleep. The display can turn off. A lock does not sign out the account. Sleep, hibernation, lid-close policies, forced updates, sign-out and power loss can still interrupt jobs. This is a per-user application. After a reboot, a user must sign in before printing resumes. Do not disable Windows authentication to work around this limitation. Test an actual locked session with each driver before relying on unattended printing.
+
+### Reset or revoke a token
+
+- For a lost token, select **Reset token** on that device under **Device access**. The previous token stops working immediately. Paste the new token into the same Windows profile and click **Save and enable**. For planned changes, drain active work first.
+- If a device is compromised, select **Revoke access** and confirm. The server disconnects its WebSockets, rejects the previous credential and marks its printers offline. Other stations keep their credentials. Use **Generate token** on the existing row when the station is trusted again. No server restart is needed.
+- To stop a single queue on a station with multiple printers, switch off **Available to users** for that queue under **Printers**. Revocation affects all queues on the selected device.
+- Queued jobs stay assigned to their original device. Unapproved leases expire normally. Approved jobs may already be printing. Check the physical output and spooler before resolving any job in review. Previously issued PDF download links remain valid for up to 120 seconds.
 
 ### Command-line installation and upgrades
 
@@ -110,8 +124,10 @@ Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\x-printer\setup.log"
 | `--register` | Copy and register without launching. Useful for provisioning. |
 | `--uninstall` | Remove the owned startup entry and installed binary. Run from the downloaded copy after quitting the tray. Settings and print history remain. |
 | `--background` | Run the tray worker using saved settings. A configured worker starts hidden. |
-| `--headless` | Use `X_PRINTER_URL`, `X_PRINTER_DEVICE_ID`, `DEVICE_TOKEN` and the exact Windows queue name in `X_PRINTER_PRINTER`. |
+| `--headless` | Supply `X_PRINTER_URL`, `X_PRINTER_DEVICE_ID`, the station's `X_PRINTER_DEVICE_TOKEN` and the exact Windows queue name in `X_PRINTER_PRINTER`. Restart the process after changing the token. |
 | `--headless --once` | Report pending receipts, perform one claim cycle and exit. |
+
+If several printers on one PC need independently revocable tokens, run a separate `--headless` process for each printer. Give each process its own device name, token, `X_PRINTER_DB` file and `X_PRINTER_PRINTER` queue. Set these values in the process environment and exclude those queues from any other worker. Each device processes its own jobs in order. Keep a single station for queues that must share one serial print order.
 
 For upgrades, drain current work, quit from the tray, back up the station data while stopped and run the new downloaded copy with `--install`. Keep the same Windows account, device ID and local printer names. The existing SQLite profile and pending receipts are reused. Do not copy the profile to another account. `X_PRINTER_DB` overrides the local database location for isolated tests. The default is `%LOCALAPPDATA%\x-printer\queue.sqlite3`. A lock prevents two workers using the same database.
 
@@ -201,11 +217,13 @@ docker compose up -d --wait
 bash deploy/verify.sh
 ```
 
-Verify the administrator login, printer names, QR validity and historical jobs. Review all nonterminal jobs against actual Windows output. Reconnect one station, run a test print and then resume the remaining stations.
+Verify the administrator login, printer names, QR validity and historical jobs. A restored database also restores the device authorizations present at backup time. Revoke or reset affected tokens before exposing the restored service. Review all nonterminal jobs against actual Windows output. Reconnect one station, run a test print and then resume the remaining stations.
 
 ### Upgrade or roll back
 
 Before upgrading, drain the queues, take a cold backup and keep the previous release and environment file. Older jobs without a destination ID cannot be safely assigned to a location. Cancel such jobs and have users resubmit them to an explicit destination. Deploy the new checkout or pinned image, run the startup and verification commands, then upgrade one Windows station at a time. Compare a test print before expanding the rollout.
+
+**Upgrading from the shared token** requires a one-time change on every station. Remove `DEVICE_TOKEN` from the server environment. The new server ignores it even if present. Startup preserves existing device IDs, printer settings, QR assignments and history, and takes devices without a token offline. In **Device access**, select **Generate token** for each existing device marked **Awaiting authorization**. Keep its name and Windows queue names unchanged. Update its Windows settings or headless environment, reconnect and verify the next report. Creating a new device name would leave the original assignments behind.
 
 If the new release fails and the schema is compatible, restore the previous checkout and image reference and start Compose again. If migrations changed compatibility, restore the matching backup into fresh volumes. Never run two active servers with the same public identity. Never reuse a PostgreSQL data directory across incompatible major versions.
 
@@ -216,7 +234,8 @@ If the new release fails and the schema is compatible, restore the previous chec
 | Server restarts repeatedly | Run `docker compose logs --tail=100 server`. Check required values, disk space, existing database password and access to the volume. A second instance cannot own `/data`. |
 | HTTPS unavailable | Inspect `docker compose logs --tail=100 gateway`, DNS, both firewalls, port conflicts and system time. Check that IPv6 reaches the same host. |
 | Admin login fails after editing `.env` | Use the original account created on the first boot. Check the configured HTTPS origin. Preserve the existing volume. |
-| No printer in the dashboard | Check the station's origin and shared token, local selection and Windows spooler. Check that a compatible driver is installed for that account. |
+| No printer in the dashboard | Check the station's origin, authorization, local selection and Windows spooler. Check that a compatible driver is installed for that account. |
+| Check device name and token | Confirm the exact name and authorization in **Device access**. Generate or reset the token if needed, update the Windows client and click **Save and enable**. |
 | Printer appears only in admin | Set the public name, enable selection and verify the last heartbeat. Inspect offline, paused, out-of-paper or user-intervention flags. |
 | Jobs reach the wrong site | Pause the stations and check for duplicated device names. Review the device and local queue pair on each directory entry. |
 | Download fails with 403 or hash mismatch | Run `bash deploy/verify.sh`. Check time synchronization, bucket, public hostname and whether a proxy rewrites signed query strings or the Host header. |

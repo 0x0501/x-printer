@@ -4,13 +4,15 @@ Scan a QR code, choose a destination, preview a document, and send it to a Windo
 
 ## Deploy on a VPS
 
-Point a DNS hostname at the server and allow inbound TCP 80 and 443. From a clean copy of the repository, copy `.env.example` to `.env` and set the domain and five independent secrets. Then run
+Point a DNS hostname at the server and allow inbound TCP 80 and 443. From a clean copy of the repository, copy `.env.example` to `.env` and set the domain and four independent secrets. Then run
 
 ```sh
 docker compose up -d --wait
 ```
 
-Open `https://YOUR_DOMAIN/admin`. Install the Windows app on each print station, select local printers, then give each printer a unique public name and enable it in the dashboard. Create a QR code for one printer or all published printers, choose a color mode and run a test job.
+Open `https://YOUR_DOMAIN/admin`. Under **Device access**, add a device for each Windows station. Copy the server URL, device name and one-time token into the Windows app. Select the local printers, then give each printer a unique public name and enable it under **Printers**. Create a QR code for one printer or all published printers, choose a color mode and run a test job.
+
+Each station has an independent token. Reset or revoke it under **Device access**. All queues on that station go offline until it reconnects with a valid token. To pause just one queue, disable that printer under **Printers**. When upgrading from a shared `DEVICE_TOKEN`, generate a token on each existing device row before resuming printing. The server ignores the old secret.
 
 The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery.
 
@@ -33,7 +35,7 @@ The [deployment guide](deploy/README.md) covers configuration, updates, backups,
 
 ## Design and icons
 
-The header has separate language and theme menus on the web and Windows. Choose Simplified Chinese or English to change the interface in place. Auto follows the system appearance, including changes while the app is open. Light and Dark override it until Auto is selected again. Paper previews and QR codes keep their white backgrounds in both modes.
+On the web and Windows, the language menu marks the current language with a checkmark. The theme button cycles through Auto → Light → Dark → Auto and remembers the selection. Auto is the default and follows system changes while the app is open. Paper previews and QR codes keep their white backgrounds in both modes.
 
 Each browser stores its choices locally and shares them across tabs. Each Windows station saves preferences separately from the encrypted printer profile in SQLite. Changing either preference leaves pending edits and the print queue intact.
 
@@ -45,6 +47,8 @@ Navigation, document previews, job state updates and keyboard focus change in pl
 
 After changing `assets/brand/app-icon.svg` or the Lucide selection in `apps/web/scripts/icons.tsx`, run `bun run icons` at the root and include the generated resources with the change. The script renders the same SVG at nine sizes for the Windows ICO, produces separate PNGs for the tray, window and browser, and serializes the Lucide components for MyGo. The Go release build consumes the generated files directly.
 
+Windows uses the ICO for the executable. For the running app, Go resamples the 256 px PNG before creating the window icons. At 100% scaling the small icon is 16 px and the large icon is 48 px, twice the 24 px taskbar size. This preserves smooth diagonal edges when the shell scales the icon. Window icons follow the window's display scale and the tray icon follows the primary display.
+
 ## Desktop and Web
 
 - The Windows x64 download is `x-printer.exe`. One Go application runs the frameless MyGo window, tray, goprint worker and SQLite outbox. Windows DPAPI protects the saved settings. The app connects outbound and listens on no local HTTP port.
@@ -53,11 +57,17 @@ After changing `assets/brand/app-icon.svg` or the Lucide selection in `apps/web/
 
 | Input | Browser processing | Available settings |
 | --- | --- | --- |
-| Word `.docx` | canvas-editor with DOCX import, editing and paginated raster export | Paper, orientation, pages, copies, duplex, uniform margins and color |
+| Word `.docx` | canvas-editor with DOCX import, editing and paginated raster export | Paper, orientation, pages, copies, duplex, uniform or custom margins and color |
 | PDF | PDF.js preview and pdf-lib export, preserving vectors where possible | Paper, orientation and pages |
 | PNG, JPEG, WebP | Browser image decoding and scaled PDF export | Paper, orientation and pages |
 
 Each QR code allows **Monochrome and color**, **Monochrome only** or **Color only**. A link for a specific printer selects it automatically. If it goes offline or is disabled, the link cannot send a job to another printer. All-printer links show every enabled, healthy destination compatible with the link. See [printer and QR access](deploy/README.md#5-publish-printers-and-qr-codes).
+
+For Word files, select text or place the cursor on the page to format text and paragraphs, insert images and tables, or find and replace text. The document outline opens on the left and lists headings or, for documents without headings, page numbers. Edits stay in the browser and are included in the submitted PDF. Replacing or closing the file discards the edits.
+
+Hold Ctrl or Command and scroll over the preview to zoom, or choose a scale from the percentage menu. On small screens, swipe across the editing toolbar for more tools. Tap **Print** to choose a printer, review settings, complete verification and submit. Closing the drawer preserves the settings and any unexpired verification.
+
+DOCX margins start at 20 mm on all sides. Choose **Custom** under **Margins** to adjust the top, bottom, left and right independently in whole millimeters from 0 to 50. The first switch copies the uniform value to all four sides. Switching back and forth keeps both sets of values for the current document. The preview and exported PDF use the selected margins.
 
 PDF and image jobs use one single-sided copy, monochrome by default and color on color-only links. Word options reflect the link and the selected printer. Supported paper sizes are A3, A4, A5 and Letter. The local driver must accept the requested size. Pages are one-based, for example `1-3,5,8`. Files and generated PDFs are limited to 30 MiB each, 200 pages per document and 500 pages including copies. Convert legacy `.doc` files to `.docx` first. Check the preview for complex layouts, text boxes, missing fonts and page breaks. Unlock encrypted PDFs before importing them.
 
@@ -79,7 +89,7 @@ bun run start
 
 On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. The script runs the MyGo CLI pinned in `go.mod`. It rebuilds the app when Go sources change. Stop it with Ctrl+C or **Quit** in the tray menu.
 
-The development app stores its settings, logs and queue under `apps/native/.mygo/`. Configure the development server address, a distinct device name and the development device token in the window. Use a test printer and leave startup registration to the release executable. `bun run native` still starts the ordinary client without the watcher.
+The development app stores its settings, logs and queue under `apps/native/.mygo/`. Register a separate device on the development server under **Device access** and copy its connection settings into the window. Use a test printer and leave startup registration to the release executable. `bun run native` still starts the ordinary client without the watcher.
 
 ## Build Windows x64
 
@@ -114,7 +124,9 @@ go test -tags virtual -count=1 ./...
 Set-Location ../..
 ```
 
-`apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
+Run `bun run e2e --editor` for a focused check of DOCX formatting, heading and page navigation, find and replace, wheel zoom, touch input and the mobile print drawer.
+
+`apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks device registration, token rotation and revocation, HTTP and WebSocket isolation, keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
 
 The native suite starts two MyGo tray clients with separate SQLite files and temporary Windows queues using the Microsoft Print to PDF driver. `apps/web/e2e/desktop.ts` builds the matching MyGo Automation CLI, connects to distinct local sockets, inspects the native control trees and drives settings, validation, printer selection, pause, resume and history. It also captures both languages. The combined test checks routing, PDF output, pixels, orientation and receipt replay. Find local screenshots and test artifacts under `.local/e2e/`. The release excludes the automation plugin, inspector and virtual queue creation.
 
