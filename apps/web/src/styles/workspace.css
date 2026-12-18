@@ -124,6 +124,7 @@ cap-widget {
   .drop p span { display: none; }
   .destination, .settings fieldset { margin-top: var(--group-gap); }
   .settings fieldset { gap: var(--control-pad); }
+  .option label { min-height: var(--button-target); }
   .settings legend { padding-block: var(--control-pad); }
   .send { padding-bottom: calc(var(--control-pad) + env(safe-area-inset-bottom)); gap: var(--field-gap); }
 }

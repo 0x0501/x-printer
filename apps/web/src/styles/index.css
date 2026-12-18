@@ -97,14 +97,17 @@
   .topbar nav { margin-left: var(--group-gap); --tab-gap: 0px; }
   .topbar nav a { padding-inline: var(--field-gap); }
   .topbar nav::before, .admin-link span { display: none; }
-  .admin-link { padding: 0; width: var(--control-height); }
+  .admin-link { padding: 0; width: var(--button-target); }
   .tools { gap: 0; }
-  [data-slot="button"]:not(.qr) { position: relative; margin-block: var(--spacing); }
-  [data-slot="button"]:not(.qr):not([data-size="sm"]), .admin-nav [data-slot="button"] { margin-inline: var(--spacing); }
+  [data-slot="button"][data-size="icon"] { --button-inset: var(--spacing); }
+  [data-slot="button"]:not(.qr) { position: relative; margin-block: var(--button-inset); }
+  [data-slot="button"]:not(.qr):not([data-size="sm"]), .admin-nav [data-slot="button"] { margin-inline: var(--button-inset); }
   :is([data-slot="button"]:not(.qr), [data-slot="dialog-close"])::after {
-    content: ""; position: absolute; inset: calc(-1 * var(--spacing));
+    content: ""; position: absolute; inset: calc(-1 * var(--button-inset));
   }
   [data-slot="button"][data-size="sm"]:not(.admin-nav button)::after { inset-inline: 0; }
+  :is([data-slot="select-trigger"], [data-slot="date-trigger"]) { position: relative; }
+  :is([data-slot="select-trigger"], [data-slot="date-trigger"])::after { content: ""; position: absolute; inset: -3px 0; }
   [data-slot="input"] { min-height: var(--control-height); }
 }
 @media (max-width: 428px) {

@@ -72,8 +72,8 @@
   :root {
     --gutter: var(--group-gap);
     --panel-pad: var(--group-gap);
-    --control-height: calc(var(--spacing) * 11);
-    --button-height: calc(var(--spacing) * 9);
-    --button-target: var(--control-height);
+    --control-height: calc(var(--spacing) * 10);
+    --button-target: calc(var(--spacing) * 11);
+    --button-inset: calc((var(--button-target) - var(--button-height)) / 2);
   }
 }

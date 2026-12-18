@@ -20,8 +20,8 @@ const buttonVariants = cva(
       },
       size: {
         icon: "size-9",
-        "icon-sm": "size-8 max-[681px]:size-9",
-        sm: "h-8 gap-1.5 px-3 has-[>svg]:px-2.5 text-[13px] font-medium whitespace-nowrap max-[681px]:h-9 max-[681px]:gap-2 max-[681px]:px-4 max-[681px]:py-2 max-[681px]:has-[>svg]:px-3",
+        "icon-sm": "size-8",
+        sm: "h-8 gap-1.5 px-3 has-[>svg]:px-2.5 text-[13px] font-medium whitespace-nowrap",
       },
     },
     defaultVariants: {
