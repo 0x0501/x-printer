@@ -64,8 +64,7 @@
 .device, .code-form { display: grid; gap: var(--group-gap); min-width: 0; }
 .device [data-slot="dialog-description"] { overflow-wrap: anywhere; }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--control-pad); }
-.field-pair label { display: grid; gap: var(--field-gap); min-width: 0; }
-.field-pair select { text-overflow: ellipsis; font-weight: 400; }
+.field-pair > div { display: grid; gap: var(--field-gap); min-width: 0; }
 [data-slot="dialog-overlay"] { background: var(--scrim); }
 [data-slot="dialog-content"] { box-shadow: var(--shadow-modal); }
 [data-slot="dialog-header"] { margin: 0 var(--control-height) var(--field-gap) 0; text-align: left; }

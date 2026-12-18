@@ -6,18 +6,14 @@ import { colorModes, type Code, type ColorMode, type Dashboard } from "../../../
 import { CopyButton, ErrorText, useCopy } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { NativeSelect } from "@/components/ui/native-select"
+import { DateTimePicker } from "@/components/ui/date-time-picker"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Switch } from "@/components/ui/switch"
 import { ApiError, explain, post } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 import { getLocale } from "@/paraglide/runtime.js"
 import { RowActions } from "./row-actions"
-
-function localTime(iso: string) {
-  const date = new Date(iso)
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
-}
 
 export function date(iso: string) {
   return new Date(iso).toLocaleString(getLocale(), { dateStyle: "medium", timeStyle: "short" })
@@ -66,22 +62,24 @@ export function CodeForm({ code, printers, close, change }: {
 }) {
   const [error, setError] = useState("")
   const [waiting, setWaiting] = useState(false)
-  const [printerId, setPrinterId] = useState(code?.printerId ?? "")
+  const [printerId, setPrinterId] = useState(code?.printerId ?? "all")
   const [colorMode, setColorMode] = useState<ColorMode>(code?.colorMode ?? "both")
+  const [startsAt, setStartsAt] = useState(() => new Date(code?.startsAt ?? Math.floor(Date.now() / 60_000) * 60_000))
+  const [expiresAt, setExpiresAt] = useState(() => code?.expiresAt ? new Date(code.expiresAt) : undefined)
+  const invalidExpiry = expiresAt && expiresAt <= startsAt
   const selected = printers.find(printer => printer.id === printerId)
   const choices = printers.filter(printer => printer.enabled || printer.id === code?.printerId || printer.id === printerId)
     .sort((left, right) => left.name.localeCompare(right.name, getLocale()))
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
-    const startsAt = new Date(String(data.get("startsAt"))).toISOString()
-    const expiresAt = data.get("expiresAt") ? new Date(String(data.get("expiresAt"))).toISOString() : null
-    if (expiresAt && expiresAt <= startsAt) return setError(m.invalid())
+    if (invalidExpiry) return
     setWaiting(true)
     try {
       await change(code ? `codes/${code.id}` : "codes", {
-        name: data.get("name"), enabled: code?.enabled ?? true, startsAt, expiresAt,
-        printerId: printerId || null, colorMode
+        name: data.get("name"), enabled: code?.enabled ?? true,
+        startsAt: startsAt.toISOString(), expiresAt: expiresAt?.toISOString() ?? null,
+        printerId: printerId === "all" ? null : printerId, colorMode
       }, code ? "PUT" : "POST")
       close()
     } catch (error) {
@@ -94,30 +92,39 @@ export function CodeForm({ code, printers, close, change }: {
     <DialogHeader><DialogTitle>{code ? m.edit() : m.new_code()}</DialogTitle><DialogDescription className="sr-only">{m.access_hint()}</DialogDescription></DialogHeader>
     <label>{m.name()}<Input required name="name" maxLength={64} defaultValue={code?.name} /></label>
     <div className="field-pair">
-      <label>{m.printer()}
-        <NativeSelect name="printerId" value={printerId} onChange={event => {
-          const next = printers.find(printer => printer.id === event.target.value)
-          setPrinterId(event.target.value)
+      <div>
+        <label htmlFor="printerId">{m.printer()}</label>
+        <Select value={printerId} onValueChange={id => {
+          const next = printers.find(printer => printer.id === id)
+          setPrinterId(id)
           if (next && !next.color) setColorMode("mono")
         }}>
-          <option value="">{m.all_printers()}</option>
-          {choices.map(printer => <option key={printer.id} value={printer.id}>{printerLabel(printer)}</option>)}
-        </NativeSelect>
-      </label>
-      <label>{m.mode()}
-        <NativeSelect name="colorMode" value={colorMode} onChange={event => setColorMode(event.target.value as ColorMode)}>
-          {colorModes.map(mode => <option key={mode} value={mode} disabled={selected?.color === false && mode !== "mono"}>
-            {m[`mode_${mode}`]()}
-          </option>)}
-        </NativeSelect>
-      </label>
+          <SelectTrigger id="printerId"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">{m.all_printers()}</SelectItem>
+            {choices.map(printer => <SelectItem key={printer.id} value={printer.id}>{printerLabel(printer)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+      <div>
+        <label htmlFor="colorMode">{m.mode()}</label>
+        <Select value={colorMode} onValueChange={mode => setColorMode(mode as ColorMode)}>
+          <SelectTrigger id="colorMode"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {colorModes.map(mode => <SelectItem key={mode} value={mode} disabled={selected?.color === false && mode !== "mono"}>
+              {m[`mode_${mode}`]()}
+            </SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
     </div>
     <div className="field-pair">
-      <label>{m.starts()}<Input required type="datetime-local" name="startsAt" defaultValue={localTime(code?.startsAt ?? new Date().toISOString())} /></label>
-      <label>{m.expires()}<Input type="datetime-local" name="expiresAt" defaultValue={code?.expiresAt ? localTime(code.expiresAt) : ""} /></label>
+      <DateTimePicker id="startsAt" label={m.starts()} value={startsAt} onChange={setStartsAt} />
+      <DateTimePicker id="expiresAt" label={m.expires()} value={expiresAt} defaultDate={startsAt}
+        onChange={setExpiresAt} onClear={() => setExpiresAt(undefined)} />
     </div>
-    <ErrorText text={error} />
-    <DialogFooter><Button label={m.save()} caption disabled={waiting} type="submit"><Check /></Button></DialogFooter>
+    <ErrorText text={invalidExpiry ? m.invalid_expiry() : error} />
+    <DialogFooter><Button label={m.save()} caption disabled={waiting || invalidExpiry} type="submit"><Check /></Button></DialogFooter>
   </form>
 }
 
