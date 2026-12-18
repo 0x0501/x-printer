@@ -16,7 +16,7 @@ trap 'cleanup "$?"' EXIT
 start() {
     container=$(docker run -d --volume "$volume:/data" --health-interval 2s \
         -e APP_URL=http://localhost:3000 -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD="$secret" \
-        -e BETTER_AUTH_SECRET="$secret" -e DEVICE_TOKEN="$secret" -e POSTGRES_PASSWORD="$secret" \
+        -e BETTER_AUTH_SECRET="$secret" -e POSTGRES_PASSWORD="$secret" \
         -e S3_BUCKET=smoke -e S3_ACCESS_KEY_ID=xprinter -e S3_SECRET_ACCESS_KEY="$secret" "$image")
     local deadline=$((SECONDS + 120))
     while (( SECONDS < deadline )); do

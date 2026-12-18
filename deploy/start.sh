@@ -2,7 +2,7 @@
 set -euo pipefail
 
 : "${POSTGRES_PASSWORD:?}" "${S3_ACCESS_KEY_ID:?}" "${S3_SECRET_ACCESS_KEY:?}" "${S3_BUCKET:?}"
-: "${APP_URL:?}" "${BETTER_AUTH_SECRET:?}" "${DEVICE_TOKEN:?}" "${ADMIN_USERNAME:?}" "${ADMIN_PASSWORD:?}"
+: "${APP_URL:?}" "${BETTER_AUTH_SECRET:?}" "${ADMIN_USERNAME:?}" "${ADMIN_PASSWORD:?}"
 if [[ ! $S3_BUCKET =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ || $S3_BUCKET == *..* ]]; then
     echo 'Invalid S3_BUCKET' >&2
     exit 1

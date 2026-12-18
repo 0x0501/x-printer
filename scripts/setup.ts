@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { writeFile } from "node:fs/promises"
 
-const passwords = ["POSTGRES_PASSWORD", "ADMIN_PASSWORD", "BETTER_AUTH_SECRET", "DEVICE_TOKEN", "S3_SECRET_ACCESS_KEY"]
+const passwords = ["POSTGRES_PASSWORD", "ADMIN_PASSWORD", "BETTER_AUTH_SECRET", "S3_SECRET_ACCESS_KEY"]
 let config = (await Bun.file(".env.dev.example").text()).replaceAll("\r\n", "\n")
 for (const key of passwords) {
   const value = randomBytes(24).toString("hex")
