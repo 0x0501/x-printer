@@ -1,0 +1,103 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/geist";
+@import "./tokens.css";
+@import "./entry.css";
+@import "./workspace.css";
+@import "./admin.css";
+@import "./motion.css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover { @slot; }
+  }
+}
+
+@layer base {
+  * { border-color: var(--color-border); }
+  body { min-height: 100dvh; font: 14px/20px var(--font-sans); color: var(--color-foreground); background: var(--color-secondary); }
+  button, select, a { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  button:disabled, select:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
+  h1, h2, h3, strong { font-weight: 600; }
+  h1 { font-size: 24px; letter-spacing: -.04em; line-height: 32px; }
+  h2 { font-size: 16px; letter-spacing: -.02em; line-height: 24px; }
+  :lang(zh) :is(h1, h2) { letter-spacing: 0; }
+  label, legend { font-size: 13px; font-weight: 500; }
+  label:has([data-slot="input"]) { display: grid; gap: var(--field-gap); min-width: 0; }
+  .lucide { stroke-width: 1.75; flex-shrink: 0; }
+}
+
+.boot { height: 100dvh; display: grid; place-items: center; }
+.topbar, .brand, .tools, .topbar nav, .topbar nav a { display: flex; align-items: center; }
+.topbar { padding-inline: var(--gutter); height: var(--header); border-bottom: 1px solid var(--color-border); background: var(--color-background); }
+.brand { gap: var(--field-gap); font-size: 17px; font-weight: 600; letter-spacing: -.04em; white-space: nowrap; border-radius: var(--radius-md); }
+.brand img { border-radius: 22%; box-shadow: var(--shadow-tile); }
+.topbar nav { margin-left: var(--section-gap); gap: var(--spacing); }
+.topbar nav::before { content: ""; height: 20px; width: 1px; transform: rotate(20deg); background: var(--color-input); margin-right: var(--control-pad); }
+.topbar nav a, .tools { color: var(--color-muted-foreground); font-weight: 500; }
+.topbar nav a, .admin-link {
+  display: inline-flex; align-items: center; justify-content: center; position: relative;
+  padding-inline: var(--control-pad); height: var(--control-height); border-radius: var(--radius-md); gap: var(--field-gap);
+}
+@media (hover: hover) and (pointer: fine) {
+  .topbar nav a:hover, .admin-link:hover { color: var(--color-foreground); background: var(--color-muted); }
+}
+.topbar a.active { color: var(--color-foreground); }
+.topbar nav a.active::after, .admin-link.active::after {
+  content: ""; position: absolute; inset-inline: var(--field-gap); height: 2px; background: currentColor;
+  bottom: calc((var(--control-height) - var(--header)) / 2);
+}
+.tools { margin-left: auto; gap: var(--spacing); }
+:is(.tools, .row-actions) [aria-expanded="true"] { color: var(--color-foreground); background: var(--color-muted); }
+[data-slot="dropdown-menu-content"] { box-shadow: var(--menu-shadow); }
+[data-slot="button"][data-size="sm"] svg { width: 14px; height: 14px; }
+.action-tip {
+  z-index: 100; color: var(--color-primary-foreground); background: var(--color-foreground); font-size: 12px; font-weight: 500;
+  padding: var(--spacing) var(--field-gap); border-radius: var(--radius-md); box-shadow: var(--shadow-tile);
+}
+.icon-input { position: relative; min-width: 0; }
+.icon-input > svg { position: absolute; top: 50%; transform: translateY(-50%); left: var(--control-pad); width: 16px; color: var(--color-muted-foreground); pointer-events: none; }
+.icon-input input { padding-left: calc(9 * var(--spacing)); }
+.error { display: flex; gap: var(--field-gap); color: var(--color-destructive); font-size: 13px; overflow-wrap: anywhere; text-align: left; }
+.error svg { margin-top: 2px; }
+.caption, .subtitle, .hint { color: var(--color-muted-foreground); }
+.caption, .hint { font-size: 12px; }
+.hint { display: flex; align-items: center; gap: var(--field-gap); }
+.status { display: inline-flex; align-items: center; gap: var(--field-gap); font-size: 13px; color: var(--color-muted-foreground); white-space: nowrap; }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--color-input-hover); }
+.status.good { color: var(--color-foreground); }
+.status.good::before { background: #00a66a; }
+.status.warning { color: var(--color-warning); }
+.status.warning::before { background: #f5a623; }
+.status.failed, .entry .unavailable { color: var(--color-destructive); }
+.status.failed::before { background: currentColor; }
+.panel { background: var(--color-background); border-radius: var(--radius-lg); box-shadow: var(--shadow-tile); }
+.panel-footer { background: var(--color-secondary); border-top: 1px solid var(--color-border); border-radius: 0 0 var(--radius-lg) var(--radius-lg); padding: var(--group-gap) var(--panel-pad); }
+[data-slot="button"][data-variant="default"]:disabled { opacity: 1; color: var(--color-muted-foreground); background: var(--color-accent); }
+@media (max-width: 680px) {
+  .topbar { padding-right: var(--field-gap); }
+  .topbar nav { margin-left: var(--group-gap); gap: 0; }
+  .topbar nav a { padding-inline: var(--field-gap); }
+  .topbar nav::before, .admin-link span { display: none; }
+  .admin-link { padding: 0; width: var(--control-height); }
+  .tools { gap: 0; }
+  [data-slot="button"]:not(.qr) { position: relative; margin-block: var(--spacing); }
+  [data-slot="button"]:not(.qr):not([data-size="sm"]), .admin-nav [data-slot="button"] { margin-inline: var(--spacing); }
+  :is([data-slot="button"]:not(.qr), [data-slot="dialog-close"])::after {
+    content: ""; position: absolute; inset: calc(-1 * var(--spacing));
+  }
+  [data-slot="button"][data-size="sm"]:not(.admin-nav button)::after { inset-inline: 0; }
+  [data-slot="input"], [data-slot="native-select"] { min-height: var(--control-height); }
+  [data-slot="native-select"] { font-size: 16px; }
+}
+@media (max-width: 428px) {
+  .brand span { display: none; }
+}
+@media (max-width: 352px) {
+  .topbar { padding-left: var(--field-gap); }
+  .topbar nav { margin-left: var(--field-gap); }
+  .topbar nav a { padding-inline: var(--spacing); font-size: 13px; white-space: nowrap; }
+}
