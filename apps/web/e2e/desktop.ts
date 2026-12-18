@@ -61,7 +61,7 @@ export function desktop(session: string) {
         assert.equal(bounds.height, bounds.width, `Expected a square control on ${key}`)
       } else {
         assert.equal(bounds.height, 32, `Unexpected height on ${key}`)
-        if (key === "language" || key === "theme") assert.equal(bounds.width, bounds.height)
+        if (key === "language" || key === "theme" || key === "token-visibility") assert.equal(bounds.width, bounds.height)
         else assert(bounds.width > bounds.height, `Missing room for the text on ${key}`)
       }
     }
@@ -76,46 +76,82 @@ export function desktop(session: string) {
     assert.equal(boundsFor("toggle").y, boundsFor(actions.some(node => node.key === "save") ? "save" : "tray").y)
   }
   async function waitFor(check: () => boolean, message: string) {
-    for (let count = 0; count < 60; count++) {
+    for (let count = 0; count < 90; count++) {
       if (check()) return
       await Bun.sleep(150)
     }
     assert.fail(message)
   }
-  function openPreference(key: "theme" | "language", expected: string, options: string[]) {
-    run("click", `key=${key}`, "--settle")
+  function openLanguage(expected: "zh" | "en") {
+    run("click", "key=language", "--settle")
     const choices = tree().filter(node => node.role === "menuItemRadio")
-    assert.deepEqual(choices.map(node => node.label), options)
-    assert.deepEqual(choices.filter(node => node.states?.includes("checked")).map(node => node.key), [`${key}-${expected}`])
+    assert.deepEqual(choices.map(node => node.label), [zh["Simplified Chinese"], "English"])
+    assert.deepEqual(choices.filter(node => node.states?.includes("checked")).map(node => node.key), [`language-${expected}`])
+  }
+  function checkTheme(current: string, next: string) {
+    const nodes = tree()
+    const button = control("theme", nodes)
+    assert.equal(button.role, "button")
+    assert(button.label?.includes(current) && button.label.endsWith(next), `Unexpected theme label ${button.label}`)
+    assert(!nodes.some(node => node.role === "menu"))
+  }
+  async function tokenVisibility(original: string) {
+    const example = "sample-token-for-testing-long-text-and-caret-position"
+    const token = control("token").bounds
+    run("fill", "key=token", example, "--settle")
+    run("focus", "key=token", "--settle")
+    run("key", "Home", "Right", "Right", "--settle")
+    run("click", "key=token-visibility", "--settle")
+    assert.equal(control("token-visibility").label, zh["Hide device token"])
+    assert(!control("token").states?.includes("password"))
+    assert.equal(control("token").value, example)
+    assert.deepEqual(control("token").bounds, token)
+    run("type", "X", "--settle")
+    const edited = example.slice(0, 2) + "X" + example.slice(2)
+    assert.equal(control("token").value, edited)
+    await shot("token-visible")
+    run("key", "Tab", "Enter", "--settle")
+    assert(control("token").states?.includes("password"))
+    assert(!control("token").value?.includes(edited))
+    assert.equal(control("token-visibility").label, zh["Show device token"])
+    press("token-visibility")
+    assert.equal(control("token").value, edited)
+    press("history")
+    press("settings")
+    assert(control("token").states?.includes("password"))
+    run("fill", "key=token", original, "--settle")
+    console.log("PASS MyGo token visibility, caret, keyboard control and masking after navigation")
   }
   async function preferences() {
-    const themes = [zh.Auto, zh.Light, zh.Dark]
-    const languages = [zh["Simplified Chinese"], "English"]
     run("fill", "key=device", "Unsaved", "--settle")
-    openPreference("theme", "system", themes)
-    run("click", "key=theme-dark", "--settle")
+    checkTheme(zh.Auto, zh.Light)
+    run("click", "key=theme", "--settle")
+    checkTheme(zh.Light, zh.Dark)
+    press("theme")
+    checkTheme(zh.Dark, zh.Auto)
     await shot("dark")
-    openPreference("theme", "dark", themes)
-    run("screenshot", resolve(folder, "native-theme-menu.png"))
-    run("click", "key=theme-light", "--settle")
-    openPreference("theme", "light", themes)
-    run("click", "key=theme-system", "--settle")
-    openPreference("language", "zh", languages)
+    press("theme")
+    checkTheme(zh.Auto, zh.Light)
+    openLanguage("zh")
     run("screenshot", resolve(folder, "native-language-menu.png"))
     run("click", "key=language-en", "--settle")
     await waitFor(() => control("save").label === "Save and enable", "Language did not change")
     assert.equal(control("device").value, "Unsaved")
     assert.equal(control("connection").label, "Connected printers · 1")
-    openPreference("theme", "system", ["Auto", "Light", "Dark"])
-    run("click", "key=theme-dark", "--settle")
+    checkTheme("Auto", "Light")
+    press("theme")
+    checkTheme("Light", "Dark")
+    press("theme")
+    checkTheme("Dark", "Auto")
     await shot("dark-en")
-    openPreference("language", "en", languages)
+    openLanguage("en")
+    run("screenshot", resolve(folder, "native-language-menu-dark.png"))
     run("click", "key=language-zh", "--settle")
     assert.equal(control("save").label, zh["Save and enable"])
     assert.equal(control("device").value, "Unsaved")
     run("fill", "key=device", "North", "--settle")
     assert(control("printer-0").states?.includes("checked"))
-    console.log("PASS MyGo language and theme menus, live connection text and unsaved fields")
+    console.log("PASS MyGo theme cycle, language menu, live connection text and unsaved fields")
   }
   return {
     socket,
@@ -131,13 +167,18 @@ export function desktop(session: string) {
       assert.equal(control("device").value, site)
       if (site === "South") assert.equal(control("history").label, "Job history")
       assert(control("token").states?.includes("password"))
+      assert.equal(control("token-visibility").label, site === "South" ? "Show device token" : zh["Show device token"])
       assert(control("printer-0").states?.includes("checked"))
       assert.equal(control("logo").bounds.width, 28)
       assert.equal(control("save").label, site === "South" ? "Save and enable" : zh["Save and enable"])
       const save = control("save").bounds
       const field = control("device").bounds
       const token = control("token").bounds
-      assert.equal(field.y, token.y)
+      const eye = control("token-visibility").bounds
+      assert.equal(field.y + field.height / 2, token.y + token.height / 2)
+      assert.equal(eye.y + eye.height / 2, token.y + token.height / 2)
+      assert(token.x + token.width <= eye.x)
+      assert.equal(eye.x + eye.width, control("url").bounds.x + control("url").bounds.width - 2)
       assert(control("history").bounds.y >= control("settings").bounds.y + 36)
       assert(control("settings").bounds.x + control("settings").bounds.width < field.x)
       assert(control("toggle").bounds.y > field.y)
@@ -146,14 +187,24 @@ export function desktop(session: string) {
       await shot(restored ? `${site}-restored` : site)
       checkActions()
       if (restored) {
-        openPreference("theme", "dark", [zh.Auto, zh.Light, zh.Dark])
-        run("click", "key=theme-dark", "--settle")
-        openPreference("language", "zh", [zh["Simplified Chinese"], "English"])
+        checkTheme(zh.Dark, zh.Auto)
+        openLanguage("zh")
         run("click", "key=language-zh", "--settle")
         console.log("PASS MyGo restored language and appearance after restart")
       }
     },
-    async exercise(origin: string) {
+    async waitForRevocation() {
+      await waitFor(() => control("connection").label === zh["Check device name and token"], "Missing authorization warning")
+    },
+    async reconnect(token: string) {
+      run("fill", "key=token", token, "--settle")
+      press("save")
+      await waitFor(() => control("connection").label === `${zh["Connected printers"]} · 1`, "Station did not reconnect")
+      assert(control("token").states?.includes("password"))
+      console.log("PASS MyGo live device revocation and reconnection with a new token")
+    },
+    async exercise(origin: string, token: string) {
+      await tokenVisibility(token)
       await preferences()
       await shot("hover", "save")
       await shot("hide-hover", "hide")

@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises"
 import { resolve } from "node:path"
 import { S3Client } from "bun"
 import { Database } from "bun:sqlite"
-import { Document, Packer, Paragraph } from "docx"
+import { Document, HeadingLevel, Packer, PageBreak, Paragraph } from "docx"
 import { PDFDocument } from "pdf-lib"
 import postgres from "postgres"
 import type { Access } from "../domain"
@@ -34,7 +34,7 @@ const origin = `http://127.0.0.1:${port}`
 const env = {
   ...process.env, PORT: port, APP_URL: origin, DATABASE_URL: dbUrl.href,
   S3_PUBLIC_ENDPOINT: endpoint.origin, ADMIN_USERNAME: "tester", ADMIN_PASSWORD: crypto.randomUUID(),
-  BETTER_AUTH_SECRET: crypto.randomUUID(), DEVICE_TOKEN: crypto.randomUUID(), AGENT_BROWSER_SESSION: unique
+  BETTER_AUTH_SECRET: crypto.randomUUID(), AGENT_BROWSER_SESSION: unique
 }
 if (native) await buildDesktop()
 const executable = resolve("../../node_modules/.bin/agent-browser" + (process.platform === "win32" ? ".exe" : ""))
@@ -69,6 +69,9 @@ function checkLayout(name: string) {
   assert.equal(evaluate("document.title"), "X Printer")
   assert(evaluate(`innerWidth <= 1080 || !document.querySelector('.admin-nav') ||
     document.querySelector('.brand').getBoundingClientRect().right === document.querySelector('.admin-nav').getBoundingClientRect().right`), `${name} has misaligned dividers`)
+  assert(evaluate(`Array.from(document.querySelectorAll('.admin-nav a')).every(link =>
+    link.offsetHeight <= parseFloat(getComputedStyle(link).minHeight) && link.scrollWidth <= link.offsetWidth
+  )`), `${name} has a wrapped or clipped navigation label`)
   assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('button, a[data-slot="button"]'))
     .filter(node => node.getClientRects().length)
     .flatMap(node => {
@@ -120,27 +123,37 @@ async function checkTheme(mode: "light" | "dark") {
     mode === "dark" ? "rgb(17, 17, 17)" : "rgb(255, 255, 255)")
   assert.equal(evaluate("getComputedStyle(document.body).color"), mode === "dark" ? "rgb(237, 237, 237)" : "rgb(23, 23, 23)")
 }
+function themeButtons(labels: typeof zh) {
+  const button = (current: string, next: string) =>
+    `.tools button[aria-label="${labels.theme.replace("{current}", current).replace("{next}", next)}"]`
+  return {
+    system: button(labels.theme_system, labels.theme_light),
+    light: button(labels.theme_light, labels.theme_dark),
+    dark: button(labels.theme_dark, labels.theme_system)
+  }
+}
 async function checkPreferences() {
-  const modes = [zh.theme_system, zh.theme_light, zh.theme_dark]
+  const theme = themeButtons(zh)
   browser("set", "media", "dark")
   await checkTheme("dark")
-  openPreference(zh.theme, modes, zh.theme_system)
+  browser("wait", `${theme.system}:not([aria-haspopup]) .lucide-sun-moon`)
   checkLayout("home-auto-dark")
-  click(zh.theme_light)
+  browser("click", theme.system)
   await checkTheme("light")
   browser("set", "media", "light")
   browser("set", "media", "dark")
   await checkTheme("light")
-  openPreference(zh.theme, modes, zh.theme_light)
-  browser("press", "End")
+  browser("wait", `${theme.light} .lucide-sun`)
+  browser("focus", theme.light)
   browser("press", "Enter")
+  browser("wait", `${theme.dark} .lucide-moon`)
   await checkTheme("dark")
   browser("set", "media", "light")
   browser("reload")
-  waitAction(zh.theme)
+  browser("wait", theme.dark)
   await checkTheme("dark")
-  openPreference(zh.theme, modes, zh.theme_dark)
-  click(zh.theme_system)
+  browser("click", theme.dark)
+  browser("wait", theme.system)
   await checkTheme("light")
   browser("set", "media", "dark")
   await checkTheme("dark")
@@ -152,7 +165,7 @@ async function checkPreferences() {
   assert.equal(evaluate("document.querySelector('#link').value"), "Draft")
   await changeLanguage("zh")
   browser("fill", "#link", "")
-  console.log("PASS theme override, reload, live system changes, keyboard and language menus")
+  console.log("PASS theme cycle, reload, live system changes, keyboard and language menu")
 }
 
 async function checkFeedback() {
@@ -183,7 +196,8 @@ async function checkTouch() {
   browser("tap", "button[type=submit]")
   browser("wait", ".code-row img")
   checkLayout("admin-touch")
-  for (const selector of [".admin-title button", codeMenu, `.tools button[aria-label="${en.theme}"]`, `.tools button[aria-label="${en.language}"]`]) {
+  const theme = themeButtons(en)
+  for (const selector of [".admin-title button", codeMenu, theme.system, `.tools button[aria-label="${en.language}"]`]) {
     assert(evaluate(`(() => {
       const button = document.querySelector('${selector}')
       const rect = button.getBoundingClientRect()
@@ -193,9 +207,9 @@ async function checkTouch() {
         document.elementFromPoint(centerX + dx, centerY + dy)?.closest('button') === button)
     })()`), "Mobile button has a dead edge: " + selector)
   }
-  browser("tap", `.tools button[aria-label="${en.theme}"]`)
-  browser("wait", "[role=menuitemradio]")
-  browser("tap", "[role=menuitemradio]:last-child")
+  browser("tap", theme.system)
+  await checkTheme("light")
+  browser("tap", theme.light)
   await checkTheme("dark")
   browser("tap", `.tools button[aria-label="${en.language}"]`)
   browser("wait", "[role=menuitemradio]")
@@ -204,6 +218,8 @@ async function checkTouch() {
   waitAction(zh.new_code)
   await checkTheme("dark")
   await changeLanguage("en")
+  browser("tap", theme.dark)
+  browser("wait", theme.system)
   browser("tap", codeMenu)
   browser("wait", "[role=menu]")
   checkLayout("admin-menu-touch")
@@ -263,10 +279,16 @@ async function dismissMenu() {
   assert(evaluate("document.activeElement.matches('[aria-haspopup=menu]')"), "Menu did not return focus")
 }
 const printed = () => until(() => evaluate("document.querySelector('.result')?.dataset.state === 'completed'"), "Job completion was not shown")
-const device = async (method: string, data: object) => fetch(`${origin}/api/device/${method}`, {
-  method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${env.DEVICE_TOKEN}` },
-  body: JSON.stringify({ deviceId: unique, ...data })
+const tokens = new Map<string, string>()
+const device = async (method: string, data: { deviceId: string } & Record<string, unknown>, token = tokens.get(data.deviceId)) => fetch(`${origin}/api/device/${method}`, {
+  method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+  body: JSON.stringify(data)
 })
+
+function socketFor(token: string) {
+  const BunSocket = WebSocket as typeof WebSocket & (new (url: string, options: Bun.WebSocketOptions) => WebSocket)
+  return new BunSocket(`${origin.replace("http:", "ws:")}/api/device/ws`, { headers: { Authorization: `Bearer ${token}` } })
+}
 
 const east = unique + "_east"
 const west = unique + "_west"
@@ -278,7 +300,7 @@ function launch(site: string, language = site === "South" ? "en" : "zh") {
   const ui = desktop(`${unique}-${site}`)
   const output = resolve(folder, `${unique}-${site}.pdf`)
   const sqlite = resolve(folder, `${unique}-${site}.sqlite3`)
-  const profile = { ...env, X_PRINTER_URL: origin, X_PRINTER_DEVICE_ID: site, X_PRINTER_DB: sqlite, X_PRINTER_OUTPUT: output }
+  const profile = { ...env, X_PRINTER_URL: origin, X_PRINTER_DEVICE_ID: site, X_PRINTER_DEVICE_TOKEN: tokens.get(site)!, X_PRINTER_DB: sqlite, X_PRINTER_OUTPUT: output }
   const child = Bun.spawn([nativeExecutable, "--background", "--virtual-printer"], {
     env: { ...profile, MYGO_AUTOMATION: ui.socket, X_PRINTER_TEST_LANGUAGE: language },
     stdin: "pipe", stdout: "inherit", stderr: "inherit"
@@ -307,6 +329,366 @@ async function makeFiles() {
   await Bun.write(resolve(folder, "pages.pdf"), await pdf.save())
   const doc = new Document({ sections: [{ children: [new Paragraph(`X Printer ${zh.doc_preview}`), new Paragraph("Printing from a browser")] }] })
   await Bun.write(resolve(folder, "test.docx"), await Packer.toBuffer(doc))
+  const outline = new Document({ sections: [{ children: [
+    new Paragraph({ text: "Release plan", heading: HeadingLevel.HEADING_1 }),
+    new Paragraph("First draft"),
+    new Paragraph({ text: "Schedule", heading: HeadingLevel.HEADING_2 }),
+    new Paragraph("Second draft"),
+    new Paragraph({ children: [new PageBreak()] }),
+    new Paragraph({ text: "Appendix", heading: HeadingLevel.HEADING_1 }),
+    new Paragraph("Final version"),
+  ] }] })
+  await Bun.write(resolve(folder, "outline.docx"), await Packer.toBuffer(outline))
+}
+
+async function openSettings() {
+  browser("wait", ".print-trigger")
+  browser("click", ".print-trigger")
+  browser("wait", "dialog.settings:modal")
+  await until(() => evaluate(`document.querySelector('.send button').getBoundingClientRect().bottom <= innerHeight`), "Submit out of view")
+}
+
+const customMargins = { top: 12, bottom: 28, left: 32, right: 16 }
+function setCustomMargins() {
+  browser("click", ".page-margins .option label:last-child")
+  for (const [side, value] of Object.entries(customMargins)) browser("fill", `#margin-${side}`, String(value))
+}
+
+function checkMarginPreview(width: number, height: number) {
+  const { top, bottom, left, right } = customMargins
+  const corners = [[left, top], [width - right, top], [left, height - bottom], [width - right, height - bottom]]
+  assert(evaluate(`(() => {
+    const page = document.querySelector('.xp-editor canvas[data-index]')
+    const context = page.getContext('2d')
+    return ${JSON.stringify(corners)}.every(([horizontal, vertical]) => {
+      const pixels = context.getImageData(horizontal * page.width / ${width} - 4, vertical * page.height / ${height} - 4, 9, 9).data
+      for (let index = 0; index < pixels.length; index += 4) {
+        if (pixels[index + 2] > pixels[index] + 8 && pixels[index + 3] > 100) return true
+      }
+      return false
+    })
+  })()`), `Missing DOCX margin guides on ${width} × ${height} mm paper`)
+}
+
+function checkExportedMargins() {
+  browser("upload", "#file", resolve(folder, "docx-output.pdf"))
+  browser("wait", ".xp-paper canvas")
+  const [left, top] = evaluate(`(() => {
+    const page = document.querySelector('.xp-paper canvas')
+    const pixels = page.getContext('2d').getImageData(0, 0, page.width, page.height).data
+    let left = page.width, top = page.height
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index] >= 100 || pixels[index + 3] < 200) continue
+      left = Math.min(left, index / 4 % page.width)
+      top = Math.min(top, Math.floor(index / 4 / page.width))
+    }
+    return [210 * left / page.width, 297 * top / page.height]
+  })()`)
+  assert(Math.abs(left - customMargins.left) < 2 && top >= customMargins.top - 1 && top < customMargins.top + 5,
+    `Unexpected text origin in the exported PDF at ${left}, ${top} mm`)
+  click(zh.remove_file)
+  waitAction(zh.choose)
+  console.log("PASS custom DOCX margins in the stored PDF")
+}
+
+async function checkEditorTouch() {
+  const id = crypto.randomUUID()
+  await database`INSERT INTO access_codes (id, name, enabled, starts_at) VALUES (${id}, 'Office', true, now())`
+  browser("set", "device", "iPhone 14")
+  browser("open", `${origin}/#access=${id}`)
+  browser("wait", ".intake-title")
+  const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
+  const button = (label: string) => `button[aria-label="${label}"]`
+  browser("upload", "#file", resolve(folder, "test.docx"))
+  browser("wait", ".xp-toolbar button")
+  assert(evaluate(`navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches`))
+  browser("tap", button(labels.doc_outline))
+  browser("wait", ".xp-outline a")
+  assert.equal(evaluate(`document.querySelector('.xp-outline a').innerText`), labels.doc_page_number.replace("{page}", "1"))
+  browser("tap", ".xp-outline a")
+  await until(() => !evaluate(`!!document.querySelector('.xp-outline')`), "Outline did not dismiss")
+  browser("tap", ".xp-editor canvas[data-index]")
+  await until(() => evaluate("document.activeElement.matches('.ce-inputarea')"), "Touch did not focus the document")
+  browser("press", "End")
+  browser("press", "z")
+  await until(() => evaluate(`!document.querySelector('${button(labels.doc_undo)}').disabled`), "Touch editing failed")
+  browser("tap", button(labels.doc_select_all))
+  browser("tap", `.xp-type [aria-description="${labels.doc_size}"]`)
+  browser("wait", ".xp-menu")
+  checkLayout("editor-size-touch")
+  browser("tap", ".xp-menu [role=menuitemradio]:nth-child(8)")
+  await menuClosed()
+  assert.equal(evaluate(`document.querySelector('.xp-type [aria-description="${labels.doc_size}"]').innerText`), "20")
+  browser("tap", button(labels.doc_search))
+  browser("fill", ".xp-search input", "z")
+  await until(() => evaluate(`document.querySelector('.xp-search output').innerText === '1/1'`), "Inserted text not found")
+  assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('.xp-search input'), input => input.offsetHeight)`), [36, 36])
+  checkLayout("editor-search-touch")
+  browser("tap", `.xp-search ${button(labels.doc_close)}`)
+  browser("tap", ".print-trigger")
+  browser("wait", "dialog.settings:modal")
+  checkLayout("editor-settings-touch")
+  browser("tap", ".print-close")
+  assert(evaluate("!document.querySelector('dialog.settings').open"))
+  console.log("PASS touch editing, page navigation, font selection, search and print drawer")
+}
+
+async function checkEditor() {
+  browser("upload", "#file", resolve(folder, "outline.docx"))
+  browser("wait", ".xp-toolbar button")
+  await until(() => evaluate(`document.querySelectorAll('.xp-editor canvas[data-index]').length === 2`), "Missing page break")
+  const zoom = () => evaluate(`parseInt(document.querySelector('.xp-zoom [aria-haspopup]').innerText)`)
+  function wheel(key: "ctrlKey" | "metaKey" | "none", deltaY: number) {
+    return evaluate(`(() => {
+      const area = document.querySelector('.xp-viewport')
+      const rect = area.getBoundingClientRect()
+      return area.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true, cancelable: true, ${key}: true, deltaY: ${deltaY},
+        clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2
+      }))
+    })()`)
+  }
+  const original = zoom()
+  const center = () => evaluate(`(() => {
+    const scroll = document.querySelector('.xp-viewport').getBoundingClientRect()
+    const paper = document.querySelector('.xp-editor canvas').getBoundingClientRect()
+    return [(scroll.left + scroll.width / 2 - paper.left) / paper.width, (scroll.top + scroll.height / 2 - paper.top) / paper.height]
+  })()`)
+  const point = center()
+  assert(wheel("none", -100))
+  assert.equal(zoom(), original)
+  assert(!wheel("ctrlKey", -100))
+  await until(() => zoom() > original, "Control + wheel did not zoom in")
+  assert(center().every((value: number, index: number) => Math.abs(value - point[index]) < 0.005), "Wheel zoom lost its anchor")
+  assert(!wheel("metaKey", 100))
+  await until(() => zoom() === original, "Command + wheel did not zoom out")
+  click(zh.doc_fit)
+  checkLayout("editor-desktop")
+  assert.equal(evaluate("document.querySelector('#margin').value"), "20")
+  browser("fill", "#margin", "18")
+  click(zh.margin_custom)
+  assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('.margin-grid input'), input => input.value)`), ["18", "18", "18", "18"])
+  click(zh.margin_uniform)
+  setCustomMargins()
+  checkMarginPreview(210, 297)
+  checkLayout("editor-margins")
+  click(zh.landscape)
+  checkMarginPreview(297, 210)
+  click(zh.portrait)
+  click(zh.margin_uniform)
+  assert.equal(evaluate("document.querySelector('#margin').value"), "18")
+  click(zh.margin_custom)
+  checkMarginPreview(210, 297)
+  click(zh.doc_next_tools)
+  await until(() => evaluate(`document.querySelector('.xp-strip [data-slot=scroll-area-viewport]').scrollLeft > 0`), "Toolbar did not scroll")
+  click(zh.doc_previous_tools)
+  await until(() => evaluate(`document.querySelector('.xp-strip [data-slot=scroll-area-viewport]').scrollLeft === 0`), "Toolbar did not reset")
+  click(zh.doc_search)
+  browser("fill", ".xp-search input", "draft")
+  await until(() => evaluate(`document.querySelector('.xp-search output').innerText === '1/2'`), "Cannot search DOCX")
+  browser("fill", `.xp-search input[aria-label="${zh.doc_replace_with}"]`, "edition")
+  click(zh.doc_replace)
+  await until(() => evaluate(`document.querySelector('.xp-search output').innerText === '1/1'`), "Replace changed the wrong number of matches")
+  click(zh.doc_replace_all)
+  await until(() => evaluate(`document.querySelector('.xp-search output').innerText === '0/0'`), "Replace all failed")
+  browser("click", `.xp-search button[aria-label="${zh.doc_close}"]`)
+  click(zh.doc_width)
+  browser("set", "viewport", "360", "780")
+  await until(() => evaluate("document.querySelector('.xp-viewport').clientHeight > innerHeight * .65"), "Document preview is too short")
+  checkLayout("editor-mobile")
+  click(zh.doc_outline)
+  browser("wait", ".xp-outline nav a")
+  checkLayout("editor-outline")
+  assert.equal(evaluate("getComputedStyle(document.querySelector('.xp-outline')).transitionDuration"), "0.24s")
+  assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('.xp-outline a span'), item => item.innerText)`), ["Release plan", "Schedule", "Appendix"])
+  click("Appendix")
+  await until(() => evaluate(`document.querySelector('.xp-pager input').value === '2'`), "Outline navigation failed")
+  browser("click", `[aria-label="${zh.doc_select_all}"]`)
+  assert(evaluate(`document.querySelector('.xp-strip [data-slot=scroll-area-viewport]').scrollLeft > 0`))
+  browser("click", `[aria-label="${zh.doc_bold}"]`)
+  await until(() => evaluate(`document.querySelector('[aria-label="${zh.doc_bold}"]').ariaPressed === 'true'`), "Bold did not apply")
+  click(zh.doc_undo)
+  await openSettings()
+  assert.equal(evaluate("getComputedStyle(document.querySelector('dialog.settings')).transitionDuration"), "0.24s")
+  assert(evaluate(`document.querySelector('dialog.settings:modal').getBoundingClientRect().top >= innerHeight / 4 - 1`),
+    "The print drawer should leave at least a quarter of the screen visible")
+  browser("click", "#margin-right")
+  checkLayout("editor-margins-mobile")
+  assert.equal(evaluate("document.querySelector('#margin-right').value"), String(customMargins.right))
+  browser("select", "#paper", "Letter")
+  browser("click", ".print-close")
+  browser("set", "media", "reduced-motion")
+  await openSettings()
+  assert.equal(evaluate("getComputedStyle(document.querySelector('dialog.settings')).transitionDuration"), "0s")
+  browser("set", "media")
+  assert.equal(evaluate(`document.querySelector('#paper').value`), "Letter")
+  browser("set", "viewport", "320", "568")
+  const settings = ".settings-scroll [data-slot=scroll-area-viewport]"
+  assert(evaluate(`document.querySelector('${settings}').scrollHeight > document.querySelector('${settings}').clientHeight`))
+  browser("click", "#copies")
+  assert(evaluate(`document.querySelector('${settings}').scrollTop > 0 &&
+    document.querySelector('#copies').getBoundingClientRect().bottom <= document.querySelector('.send').getBoundingClientRect().top`),
+    "Cannot reach the last option in a short drawer")
+  checkLayout("editor-print-small")
+  browser("press", "Escape")
+  browser("set", "viewport", "1280", "800")
+  click(zh.remove_file)
+  console.log("PASS DOCX formatting, outline, search, replace, wheel zoom and mobile print settings")
+}
+
+async function insertPageBreak() {
+  browser("wait", ".xp-toolbar button")
+  browser("click", ".xp-editor canvas[data-index]")
+  browser("press", "End")
+  browser("click", `[aria-label="${zh.doc_break}"]`)
+  browser("press", "x")
+  await until(() => evaluate("document.querySelectorAll('.xp-editor canvas[data-index]').length === 2"), "Page break not applied")
+}
+
+async function checkInsertions() {
+  browser("upload", "#file", resolve(folder, "test.docx"))
+  browser("wait", ".xp-toolbar button")
+  const canvas = ".xp-editor canvas[data-index]"
+  browser("click", canvas)
+  browser("press", "End")
+  browser("upload", ".xp-format input[type=file]", resolve("public/app-icon.png"))
+  await until(() => evaluate(`(() => {
+    const page = document.querySelector('${canvas}')
+    const pixels = page.getContext('2d').getImageData(0, 0, page.width, page.height).data
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index + 2] - pixels[index] > 80 && pixels[index + 3] > 200) return true
+    }
+    return false
+  })()`), "Image was not drawn on the page")
+  browser("click", `[aria-label="${zh.doc_undo}"]`)
+  browser("click", canvas)
+  browser("press", "End")
+  browser("click", `[aria-label="${zh.doc_table}"]`)
+  browser("wait", ".xp-menu")
+  click("3 × 3")
+  await menuClosed()
+  await until(() => evaluate(`(() => {
+    const page = document.querySelector('${canvas}')
+    const pixels = page.getContext('2d').getImageData(0, 0, page.width, page.height).data
+    for (let row = 0; row < page.height; row++) {
+      let dark = 0
+      for (let column = 0; column < page.width; column++) {
+        if (pixels[(row * page.width + column) * 4] < 220) dark++
+      }
+      if (dark > page.width * .6) return true
+    }
+    return false
+  })()`), "Table borders not drawn")
+  checkLayout("editor-table")
+  click(zh.remove_file)
+  browser("upload", "#file", resolve(folder, "test.docx"))
+  await insertPageBreak()
+  click(zh.remove_file)
+  console.log("PASS DOCX image, table and page break insertion")
+}
+
+async function submitDevice(id: string) {
+  const dialog = "[role=dialog]"
+  browser("click", `${dialog} button[type=submit]`)
+  browser("wait", `${dialog} input[readonly]`)
+  const fields = evaluate(`Array.from(document.querySelectorAll('${dialog} input'), input => input.value)`)
+  assert.equal(fields[0], origin)
+  assert.equal(fields[1], id)
+  assert(/^xp_[A-Za-z0-9_-]{43}$/.test(fields[2]))
+  tokens.set(id, fields[2])
+  browser("click", `${dialog} [data-slot=dialog-footer] button`)
+  await until(() => evaluate(`!document.querySelector('${dialog}')`), "Token dialog did not close")
+  browser("wait", `[data-station="${id}"]`)
+}
+
+async function checkDeviceAccess() {
+  section("devices")
+  await text(zh.no_stations)
+  const row = `[data-station="${east}"]`
+  const dialog = "[role=dialog]"
+  for (const id of [east, west, ...nativeSites]) {
+    click(zh.add_device)
+    browser("wait", `${dialog} input[name=deviceId]`)
+    browser("fill", `${dialog} input[name=deviceId]`, id)
+    if (id === east) checkLayout("device-new")
+    await submitDevice(id)
+  }
+  assert.equal(new Set(tokens.values()).size, tokens.size)
+  const initial = tokens.get(east)!
+  const [stored] = await database`SELECT token_hash FROM devices WHERE id=${east}`
+  assert(stored.token_hash === new Bun.CryptoHasher("sha256").update(initial).digest("hex"))
+  const overview = evaluate(`fetch('/api/admin').then(response => response.text())`)
+  assert(!overview.includes(initial) && !overview.includes(stored.token_hash))
+  assert.equal((await fetch(`${origin}/api/admin/devices`, { method: "POST", body: "{}" })).status, 401)
+  const adminStatus = (path: string, data: object) => evaluate(`fetch('/api/admin/devices${path}', {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(${JSON.stringify(data)})
+  }).then(response => response.status)`)
+  assert.equal(adminStatus("", { deviceId: east }), 409)
+  const spoof = { deviceId: west, enabled: true, printers: drivers(true) }
+  assert.equal((await device("heartbeat", spoof, initial)).status, 401)
+  assert.equal((await device("claim", { deviceId: west }, initial)).status, 401)
+  assert.equal((await device("heartbeat", { ...spoof, deviceId: "unknown" }, initial)).status, 401)
+  assert.equal((await device("claim", { deviceId: east }, crypto.randomUUID())).status, 401)
+  assert((await publish(east, false)).ok)
+  assert((await publish(west, true)).ok)
+  const first = socketFor(initial)
+  const other = socketFor(tokens.get(west)!)
+  await until(() => first.readyState === WebSocket.OPEN && other.readyState === WebSocket.OPEN, "Device sockets did not open")
+  browser("click", `${row} button[aria-label="${zh.rotate_key}"]`)
+  await text(zh.rotate_warning)
+  await submitDevice(east)
+  await until(() => first.readyState === WebSocket.CLOSED, "Reset left the old socket open")
+  const replacement = tokens.get(east)!
+  assert(initial !== replacement)
+  assert.equal((await device("claim", { deviceId: east }, initial)).status, 401)
+  assert.equal(adminStatus("/revoke", { deviceId: east, version: 1 }), 409)
+  assert((await publish(east, false)).ok)
+  const current = socketFor(replacement)
+  await until(() => current.readyState === WebSocket.OPEN, "Replacement token failed")
+  browser("set", "viewport", "360", "780")
+  browser("click", `${row} button[aria-label="${zh.revoke_access}"]`)
+  await text(zh.revoke_warning)
+  checkLayout("device-revoke-mobile")
+  browser("click", `${dialog} button[type=submit]`)
+  await text(zh.revoked)
+  await until(() => current.readyState === WebSocket.CLOSED, "Revoke left the old socket open")
+  assert.equal(other.readyState, WebSocket.OPEN)
+  other.close()
+  const rejected = socketFor(replacement)
+  await until(() => rejected.readyState === WebSocket.CLOSED, "Revoked socket reconnected")
+  assert.equal((await device("heartbeat", { ...spoof, deviceId: east })).status, 401)
+  assert.equal((await device("claim", { deviceId: east })).status, 401)
+  assert((await publish(west, true)).ok)
+  const rows = await database`SELECT device_id, ready FROM printers`
+  assert(rows.some(row => row.device_id === east && !row.ready))
+  assert(rows.some(row => row.device_id === west && row.ready))
+  checkLayout("devices-mobile")
+  browser("set", "viewport", "320", "640")
+  await changeLanguage("en")
+  checkLayout("devices-en-small")
+  await changeLanguage("zh")
+  browser("set", "viewport", "1280", "800")
+  checkLayout("devices")
+  browser("click", `${row} button[aria-label="${zh.issue_key}"]`)
+  await submitDevice(east)
+  assert.equal((await device("claim", { deviceId: east }, replacement)).status, 401)
+  section("codes")
+  console.log("PASS per-device issuance, identity binding, rotation, revocation, WebSocket isolation and reauthorization")
+}
+
+async function reconnectStation(client: ReturnType<typeof launch>) {
+  section("devices")
+  const row = `[data-station="${client.site}"]`
+  browser("click", `${row} button[aria-label="${zh.revoke_access}"]`)
+  browser("click", "[role=dialog] button[type=submit]")
+  await text(zh.revoked)
+  await client.ui.waitForRevocation()
+  browser("click", `${row} button[aria-label="${zh.issue_key}"]`)
+  await submitDevice(client.site)
+  const token = tokens.get(client.site)!
+  await client.ui.reconnect(token)
+  client.profile.X_PRINTER_DEVICE_TOKEN = token
+  section("codes")
 }
 
 async function signIn() {
@@ -328,6 +710,14 @@ async function signIn() {
   await text(zh.signin)
   checkLayout("login-mobile")
   browser("set", "viewport", "1280", "800")
+  browser("open", origin + "/admin")
+  await text(zh.signin)
+  checkLayout("login")
+  browser("fill", "input[name=username]", env.ADMIN_USERNAME)
+  browser("fill", "input[name=password]", env.ADMIN_PASSWORD)
+  browser("click", "button[type=submit]")
+  waitAction(zh.new_code)
+  await checkDeviceAccess()
   assert((await publish(east, false)).ok)
   assert((await publish(west, true)).ok)
   for (const site of nativeSites) clients.push(launch(site))
@@ -345,16 +735,12 @@ async function signIn() {
   assert.equal(targets.size, 2 + nativeSites.length)
   for (const client of clients) await client.ui.connect(client.site)
   if (native) {
-    await clients[0].ui.exercise(origin)
+    await reconnectStation(clients[0])
+    await clients[0].ui.exercise(origin, tokens.get("North")!)
     await publish(east, false)
     await publish(west, true)
   }
   browser("open", origin + "/admin")
-  await text(zh.signin)
-  checkLayout("login")
-  browser("fill", "input[name=username]", env.ADMIN_USERNAME)
-  browser("fill", "input[name=password]", env.ADMIN_PASSWORD)
-  browser("click", "button[type=submit]")
   waitAction(zh.new_code)
   recordOverlays()
   click(zh.new_code)
@@ -532,6 +918,22 @@ async function configureRestrictedCode() {
   console.log("PASS QR printer and color configuration, validation, edit and toggle")
 }
 
+async function checkNoPrinters(view: "upload" | "preview") {
+  await text(zh.offline)
+  assert.equal(evaluate(`document.querySelector('.desk').textContent.split(${JSON.stringify(zh.offline)}).length - 1`), 1)
+  assert.equal(evaluate("document.querySelector('output#destination')?.innerText"), zh.offline)
+  assert(!evaluate("!!document.querySelector('.desk .status, .desk .error, select#destination')"))
+  if (view === "preview") assert(evaluate("document.querySelector('.send button').disabled && !!document.querySelector('.xp-document canvas')"))
+  checkLayout(`${view}-offline`)
+  browser("set", "viewport", "360", "780")
+  if (view === "preview") {
+    await openSettings()
+    assert.equal(evaluate("document.querySelector('output#destination')?.innerText"), zh.offline)
+  }
+  checkLayout(`${view}-offline-mobile`)
+  browser("set", "viewport", "1280", "800")
+}
+
 async function checkPrintPolicy() {
   const [{ id }] = await database`SELECT id FROM access_codes WHERE name='West'`
   const headers = { "x-print-access": id }
@@ -543,10 +945,12 @@ async function checkPrintPolicy() {
   assert.deepEqual((await read()).printers, [])
   await database`UPDATE printers SET enabled=true, seen=now()-interval '2 minutes' WHERE device_id=${west}`
   assert.deepEqual((await read()).printers, [])
-  await publish(west, true)
   browser("open", `${origin}/#access=${id}`)
   waitAction(zh.choose)
+  await checkNoPrinters("upload")
+  await publish(west, true)
   await text(`West desk · ${zh.mono}`)
+  assert.equal(evaluate("document.querySelector('.intake-title .status')?.innerText"), zh.online.replace("{count}", "1"))
   assert(!evaluate("!!document.querySelector('select#destination')"))
   browser("upload", "#file", resolve(folder, "test.docx"))
   const color = (label: string, state: string) => evaluate(`Array.from(document.querySelectorAll('.option input'))
@@ -598,6 +1002,13 @@ async function checkPrintPolicy() {
   assert(allowed.printers.some(item => item.id === targets.get(west)))
   assert(allowed.printers.every(item => item.color && item.id !== targets.get(east)))
   browser("select", "#destination", targets.get(west)!)
+  await database`UPDATE printers SET enabled=false WHERE color`
+  await checkNoPrinters("preview")
+  await database`UPDATE printers SET enabled=true WHERE color`
+  await publish(west, true)
+  await until(() => evaluate("document.querySelector('select#destination')?.value") === targets.get(west), "Selected printer did not recover")
+  assert(evaluate("!!document.querySelector('.settings-title .status.good') && !!document.querySelector('.xp-document canvas')"))
+  console.log("PASS single offline message and automatic printer recovery on upload and preview")
   browser("upload", "#file", resolve(folder, "test.docx"))
   await until(() => color(zh.mono, "disabled") && color(zh.color, "checked"), "Color policy missing")
   await restricted(await submit(await verify(), west, false))
@@ -712,9 +1123,11 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     select(kind === "docx" ? east : deviceId)
   }
   browser("upload", "#file", resolve(file))
+  if (evaluate("innerWidth <= 840")) await openSettings()
   const summary = (pages: number) => zh.summary.replace("{pages}", String(pages)).replace("{copies}", "1")
   await until(() => evaluate(`!!document.querySelector('.xp-document canvas') && document.querySelector('.send').innerText.includes(${JSON.stringify(summary(kind === "pdf" ? 3 : 1))})`), "Preview failed")
   assert.equal(evaluate("!!document.querySelector('#copies')"), kind === "docx")
+  assert.equal(evaluate("!!document.querySelector('.page-margins')"), kind === "docx")
   if (kind === "pdf") {
     click(zh.custom)
     browser("fill", ".settings input[data-slot=input]", "2-4")
@@ -728,6 +1141,9 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     await text(summary(2))
   }
   if (kind === "docx") {
+    await insertPageBreak()
+    setCustomMargins()
+    await text(summary(2))
     const disabled = (name: string) => evaluate(`Array.from(document.querySelectorAll('.option input')).find(input=>input.labels[0].innerText===${JSON.stringify(name)}).disabled`)
     assert.equal(disabled(zh.color), true)
     assert.equal(disabled(zh.double), false)
@@ -759,7 +1175,13 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     await changeLanguage("zh")
     browser("set", "viewport", "360", "780")
     checkLayout("docx-mobile")
-    assert(evaluate(`document.querySelector('label[for=margin]').getBoundingClientRect().height <= 24`))
+    await openSettings()
+    checkLayout("docx-mobile-print")
+    assert.equal(evaluate("document.querySelector('#margin-left').value"), String(customMargins.left))
+    browser("click", ".print-close")
+    await openSettings()
+    assert(evaluate(`document.querySelector('cap-widget').token && !document.querySelector('.send button').disabled`))
+    assert.equal(evaluate("document.querySelector('#copies').value"), "2")
     browser("set", "viewport", "1280", "800")
     browser("set", "media")
   }
@@ -770,9 +1192,12 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
   const [row] = await database`SELECT * FROM print_jobs WHERE id=${id}`
   assert.equal(row.device_id, deviceId)
   assert.equal(row.target, targets.get(deviceId))
-  const pdf = await PDFDocument.load(await storage.file(row.object_key).arrayBuffer())
-  assert.equal(pdf.getPageCount(), kind === "pdf" ? 2 : 1)
+  const bytes = await storage.file(row.object_key).arrayBuffer()
+  if (kind === "docx") await Bun.write(resolve(folder, "docx-output.pdf"), bytes)
+  const pdf = await PDFDocument.load(bytes)
+  assert.equal(pdf.getPageCount(), kind === "image" ? 1 : 2)
   assert.equal(row.settings.copies, kind === "docx" ? 2 : 1)
+  assert.deepEqual(row.settings.margin, kind === "docx" ? customMargins : 0)
   assert.equal(row.settings.color, kind === "docx" || deviceId === "South")
   assert.equal(pdf.getPage(0).getWidth() > pdf.getPage(0).getHeight(), kind === "pdf")
   console.log(`PASS ${kind} → Cap → RustFS, ${pdf.getPageCount()} pages, ${id}`)
@@ -783,7 +1208,7 @@ async function checkQueue(ids: string[]) {
   await publish(east, false)
   await publish(west, true)
   const claim = async (deviceId: string) => (await (await device("claim", { deviceId })).json()).job
-  assert.equal(await claim("unregistered"), null)
+  assert.equal((await device("claim", { deviceId: "unregistered" })).status, 401)
   await database`UPDATE printers SET enabled=false WHERE device_id=${east}`
   assert.equal(await claim(east), null)
   await publish(east, false)
@@ -803,6 +1228,13 @@ async function checkQueue(ids: string[]) {
       parallel = await claim(west)
       assert.equal(parallel?.id, ids[1])
       assert.equal((await device("event", { deviceId: west, id, lease: job.lease, state: "printing" })).status, 409)
+      const forged = { deviceId: east, id, lease: job.lease, state: "printing" }
+      assert.equal((await device("event", forged, tokens.get(west))).status, 401)
+      const socket = socketFor(tokens.get(west)!)
+      await until(() => socket.readyState === WebSocket.OPEN, "Missing test socket")
+      socket.send(JSON.stringify(forged))
+      await until(() => socket.readyState === WebSocket.CLOSED, "Cross-device event was not rejected")
+      assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, "leased")
       assert.equal(await pending(), null)
     }
     const download = await fetch(job.url)
@@ -896,6 +1328,7 @@ async function windowsPrint() {
   clients.push(restarted)
   await restarted.ui.connect(restarted.site, true)
   await stopClients()
+  browser("set", "viewport", "1280", "800")
   click(zh.another)
   waitAction(zh.choose)
   browser("upload", "#file", path)
@@ -916,14 +1349,7 @@ async function windowsPrint() {
   console.log(`PASS two concurrent MyGo clients, Windows routing, recovery and output → ${path}`)
 }
 
-await admin`CREATE DATABASE ${admin(unique)}`
-const server = Bun.spawn([process.execPath, "server.ts"], { env, stdout: "inherit", stderr: "inherit" })
-try {
-  await makeFiles()
-  for (let tries = 0; tries < 50; tries++) {
-    if (await fetch(`${origin}/api/health`).then(response => response.ok).catch(() => false)) break
-    await Bun.sleep(250)
-  }
+async function checkApplication() {
   const url = await signIn()
   const access = new URL(url).hash.slice(8)
   await checkAccessWindow(access)
@@ -939,14 +1365,14 @@ try {
   browser("set", "viewport", "360", "780")
   checkLayout("upload-mobile")
   browser("set", "viewport", "1280", "800")
+  await checkEditor()
+  await publish(east, false)
+  await publish(west, true)
   browser("upload", "#file", resolve("public/app-icon.png"))
   waitAction(zh.replace)
   click(zh.remove_file)
   waitAction(zh.choose)
-  const BunSocket = WebSocket as typeof WebSocket & (new (url: string, options: Bun.WebSocketOptions) => WebSocket)
-  const socket = new BunSocket(`${origin.replace("http:", "ws:")}/api/device/ws`, {
-    headers: { Authorization: `Bearer ${env.DEVICE_TOKEN}` }
-  })
+  const socket = socketFor(tokens.get(east)!)
   let wakes = 0
   socket.onmessage = message => { if (message.data === "wake") wakes++ }
   await until(() => wakes > 0, "Missing WS connection")
@@ -957,7 +1383,10 @@ try {
   for (const [path, kind] of [[resolve(folder, "test.docx"), "docx"], [resolve("public/app-icon.png"), "image"]]) {
     click(zh.another)
     waitAction(zh.choose)
-    if (kind === "image") browser("set", "viewport", "390", "844")
+    if (kind === "image") {
+      checkExportedMargins()
+      browser("set", "viewport", "390", "844")
+    }
     ids.push(await send(path, kind))
   }
   await checkAdminQueue(ids[2])
@@ -989,6 +1418,26 @@ try {
   await checkRateLimit(ids[0])
   await checkTouch()
   console.log("PASS admin access, QR revocation, job lookup, polling, language and mobile layout")
+}
+
+await admin`CREATE DATABASE ${admin(unique)}`
+const server = Bun.spawn([process.execPath, "server.ts"], { env, stdout: "inherit", stderr: "inherit" })
+try {
+  await makeFiles()
+  for (let tries = 0; tries < 50; tries++) {
+    if (await fetch(`${origin}/api/health`).then(response => response.ok).catch(() => false)) break
+    await Bun.sleep(250)
+  }
+  if (process.argv.includes("--editor")) {
+    const id = crypto.randomUUID()
+    await database`INSERT INTO access_codes (id, name, enabled, starts_at) VALUES (${id}, 'Office', true, now())`
+    browser("open", `${origin}/#access=${id}`)
+    waitAction(zh.choose)
+    browser("set", "viewport", "1280", "800")
+    await checkEditor()
+    await checkInsertions()
+  } else await checkApplication()
+  await checkEditorTouch()
 } catch (error) {
   try { shot("failure") } catch {}
   throw error
