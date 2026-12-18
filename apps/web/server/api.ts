@@ -1,0 +1,217 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { S3Client } from "bun"
+import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm"
+import { PDFDocument } from "pdf-lib"
+import { z } from "zod"
+import { colorModes, permitsJob, settingsSchema } from "../domain"
+import { handleAuth, isAdmin } from "./auth"
+import { handleCap, verifyCap } from "./cap"
+import { codes, db, jobs, printers as registry, required } from "./db"
+import { catalog, claim, claimSchema, destination, eventSchema, heartbeat, heartbeatSchema, HttpError, onlinePrinters, report, resolve, status } from "./queue"
+
+const origin = new URL(required("APP_URL")).origin
+const deviceSecret = Buffer.from(`Bearer ${required("DEVICE_TOKEN")}`)
+if (deviceSecret.length < 39) throw new Error("Set DEVICE_TOKEN to at least 32 random characters")
+const storage = {
+  endpoint: required("S3_ENDPOINT"), region: process.env.S3_REGION || "us-east-1",
+  accessKeyId: required("S3_ACCESS_KEY_ID"), secretAccessKey: required("S3_SECRET_ACCESS_KEY"),
+  bucket: required("S3_BUCKET")
+}
+const bucket = new S3Client(storage)
+const downloads = new S3Client({ ...storage, endpoint: process.env.S3_PUBLIC_ENDPOINT || storage.endpoint })
+const codeSchema = z.strictObject({
+  name: z.string().trim().min(1).max(64), enabled: z.boolean(),
+  printerId: z.uuid().nullable(), colorMode: z.enum(colorModes),
+  startsAt: z.iso.datetime(), expiresAt: z.iso.datetime().nullable()
+}).refine(value => !value.expiresAt || Date.parse(value.expiresAt) > Date.parse(value.startsAt))
+const idSchema = z.string().regex(/^[0-9A-F]{16}$/)
+const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control": "no-store" } })
+const ok = () => json({ ok: true })
+export const maxPdf = 30 * 1024 * 1024
+
+export function authorizeDevice(request: Request) {
+  const value = Buffer.from(request.headers.get("authorization") ?? "")
+  if (value.length !== deviceSecret.length || !timingSafeEqual(value, deviceSecret)) throw new HttpError(401, "unauthorized")
+}
+
+async function access(request: Request, executor: Pick<typeof db, "select"> = db) {
+  const id = z.uuid().safeParse(request.headers.get("x-print-access"))
+  if (!id.success) throw new HttpError(403, "expired")
+  const [code] = await executor.select().from(codes).where(and(
+    eq(codes.id, id.data), eq(codes.enabled, true),
+    lte(codes.startsAt, sql`clock_timestamp()`),
+    or(isNull(codes.expiresAt), gt(codes.expiresAt, sql`clock_timestamp()`))
+  )).for("share")
+  if (!code) throw new HttpError(403, "expired")
+  return code
+}
+
+async function submit(request: Request) {
+  const code = await access(request)
+  const submission = z.uuid().parse(request.headers.get("idempotency-key"))
+  const [known] = await db.select({ id: jobs.id }).from(jobs)
+    .where(and(eq(jobs.submission, submission), eq(jobs.access, code.id)))
+  if (known) return json(known)
+  if (!await verifyCap(request.headers.get("x-cap-token") ?? "")) throw new HttpError(403, "captcha")
+  const settings = settingsSchema.parse(JSON.parse(request.headers.get("x-print-settings") ?? "{}"))
+  const target = z.uuid().parse(request.headers.get("x-printer-id")).toLowerCase()
+  if (!permitsJob(code, target, settings)) throw new HttpError(403, "restricted")
+  const selected = await db.transaction(tx => destination(tx, target, settings))
+  const data = new Uint8Array(await request.arrayBuffer())
+  if (data.length > maxPdf) throw new HttpError(413, "large")
+  if (request.headers.get("content-type") !== "application/pdf" || Buffer.from(data.subarray(0, 5)).toString() !== "%PDF-") {
+    throw new HttpError(400, "pdf")
+  }
+  let pages: number
+  try {
+    const pdf = await PDFDocument.load(data, { throwOnInvalidObject: true, updateMetadata: false })
+    pages = pdf.getPages().length
+  } catch {
+    throw new HttpError(400, "pdf")
+  }
+  if (!pages || pages > 200 || pages * settings.copies > 500) throw new HttpError(400, "pages")
+  const id = randomBytes(8).toString("hex").toUpperCase()
+  const objectKey = `jobs/${crypto.randomUUID()}.pdf`
+  const sha256 = createHash("sha256").update(data).digest("hex")
+  const file = bucket.file(objectKey)
+  await file.write(data, { type: "application/pdf" })
+  try {
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${selected.deviceId}))`)
+      const current = await access(request, tx)
+      if (!permitsJob(current, target, settings)) throw new HttpError(403, "restricted")
+      const printer = await destination(tx, target, settings)
+      const [inserted] = await tx.insert(jobs).values({
+        id, submission, access: code.id, objectKey, sha256, settings, pages, state: "queued",
+        target, destination: printer.name, deviceId: printer.deviceId, printer: printer.localName
+      }).onConflictDoNothing({ target: jobs.submission }).returning({ id: jobs.id })
+      if (inserted) return inserted
+      const [prior] = await tx.select({ id: jobs.id }).from(jobs)
+        .where(and(eq(jobs.submission, submission), eq(jobs.access, code.id)))
+      if (!prior) throw new HttpError(409, "stale")
+      return prior
+    })
+    if (result.id !== id) await file.delete()
+    return json(result)
+  } catch (error) {
+    if (error instanceof HttpError) await file.delete()
+    throw error
+  }
+}
+
+async function admin(request: Request, path: string) {
+  if (!await isAdmin(request)) throw new HttpError(401, "unauthorized")
+  if (request.method === "GET" && path === "/api/admin") {
+    const [allCodes, printers, recent, blocked] = await Promise.all([
+      db.select().from(codes).orderBy(desc(codes.startsAt)),
+      catalog(),
+      db.select().from(jobs).orderBy(desc(jobs.seq)).limit(50),
+      db.selectDistinctOn([jobs.deviceId]).from(jobs).where(sql`${jobs.state} in ('queued','review','printing','leased')`).orderBy(jobs.deviceId, jobs.seq)
+    ])
+    const visible = [...blocked.filter(head => !recent.some(job => job.id === head.id)), ...recent]
+    return json({
+      codes: allCodes.map(code => ({ ...code, url: `${origin}/#access=${code.id}` })),
+      printers,
+      jobs: visible.map(({ id, printer, destination, state, createdAt, detail, attempt }) => ({ id, printer: destination ?? printer, state, createdAt, detail, attempt }))
+    })
+  }
+  if (request.method === "PUT" && path.startsWith("/api/admin/printers/")) {
+    const id = z.uuid().parse(path.slice("/api/admin/printers/".length))
+    const values = z.strictObject({
+      name: z.string().trim().max(80), enabled: z.boolean(), timeoutSeconds: z.int().min(20).max(3600)
+    }).refine(input => !input.enabled || input.name.length > 0).parse(await request.json())
+    try {
+      const [updated] = await db.update(registry).set(values).where(eq(registry.id, id)).returning({ id: registry.id })
+      if (!updated) throw new HttpError(404, "missing")
+    } catch (error) {
+      if (error instanceof Error && (error.cause as { code?: string })?.code === "23505") throw new HttpError(409, "duplicate_name")
+      throw error
+    }
+    return ok()
+  }
+  if (request.method === "POST" && path === "/api/admin/resolve") {
+    const input = z.object({ id: idSchema, attempt: z.int(), state: z.enum(["queued", "completed", "failed"]) }).parse(await request.json())
+    await resolve(input.id, input.attempt, input.state)
+    return ok()
+  }
+  if (request.method === "PATCH" && path.startsWith("/api/admin/codes/")) {
+    const id = z.uuid().parse(path.slice("/api/admin/codes/".length))
+    const values = z.strictObject({ enabled: z.boolean() }).parse(await request.json())
+    const [updated] = await db.update(codes).set(values).where(eq(codes.id, id)).returning()
+    if (!updated) throw new HttpError(404, "missing")
+    return json(updated)
+  }
+  if (request.method === "POST" && path === "/api/admin/codes" || request.method === "PUT" && path.startsWith("/api/admin/codes/")) {
+    const code = codeSchema.parse(await request.json())
+    if (code.printerId) {
+      const [printer] = await db.select({ color: registry.color }).from(registry).where(eq(registry.id, code.printerId))
+      if (!printer || (code.colorMode === "color" && !printer.color)) throw new HttpError(409, "capability")
+    }
+    const values = { ...code, startsAt: new Date(code.startsAt), expiresAt: code.expiresAt ? new Date(code.expiresAt) : null }
+    if (request.method === "POST") {
+      return json((await db.insert(codes).values({ id: crypto.randomUUID(), ...values }).returning())[0])
+    }
+    const id = z.uuid().parse(path.slice("/api/admin/codes/".length))
+    const [updated] = await db.update(codes).set(values).where(eq(codes.id, id)).returning()
+    if (!updated) throw new HttpError(404, "missing")
+    return json(updated)
+  }
+  throw new HttpError(404, "missing")
+}
+
+export async function api(request: Request, path: string, wake: () => void) {
+  const method = request.method
+  if (request.headers.has("origin") && request.headers.get("origin") !== origin && method !== "GET") {
+    throw new HttpError(403, "origin")
+  }
+  if (path === "/api/health") {
+    await db.execute(sql`select 1`)
+    return ok()
+  }
+  if (path.startsWith("/api/auth/")) return handleAuth(request)
+  if (path.startsWith("/api/cap/")) return handleCap(request)
+  if (path.startsWith("/api/admin")) {
+    const response = await admin(request, path)
+    if (path.endsWith("/resolve") || path.includes("/printers/")) wake()
+    return response
+  }
+  if (path === "/api/access" && method === "GET") {
+    const code = await access(request)
+    const printers = await onlinePrinters(code)
+    return json({ name: code.name, expiresAt: code.expiresAt, fixedPrinter: code.printerId !== null, colorMode: code.colorMode, printers })
+  }
+  if (path === "/api/jobs" && method === "POST") {
+    const result = await submit(request)
+    wake()
+    return result
+  }
+  if (path.startsWith("/api/jobs/") && method === "GET") return json(await status(idSchema.parse(path.slice(10))))
+  if (path.startsWith("/api/device/") && method === "POST") {
+    authorizeDevice(request)
+    const body = await request.json()
+    if (path === "/api/device/heartbeat") {
+      await heartbeat(heartbeatSchema.parse(body))
+      return ok()
+    }
+    if (path === "/api/device/claim") {
+      const claimed = await claim(claimSchema.parse(body).deviceId)
+      if (!claimed) return json({ job: null })
+      const { objectKey, ...job } = claimed
+      return json({ job: { ...job, url: downloads.file(objectKey).presign({ expiresIn: 120 }) } })
+    }
+    if (path === "/api/device/event") {
+      const event = eventSchema.parse(body)
+      if (!await report(event)) throw new HttpError(409, "stale")
+      if (event.state === "completed" || event.state === "retry") wake()
+      return ok()
+    }
+  }
+  throw new HttpError(404, "missing")
+}
+
+export function failure(error: unknown) {
+  if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status })
+  if (error instanceof z.ZodError || error instanceof SyntaxError) return Response.json({ error: "invalid" }, { status: 400 })
+  console.error("Request failed", error instanceof Error ? error.name : "unknown")
+  return Response.json({ error: "server" }, { status: 500 })
+}
