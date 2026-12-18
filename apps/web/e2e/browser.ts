@@ -53,11 +53,32 @@ function click(text: string) {
 }
 const shot = (name: string) => browser("screenshot", "--full", resolve(folder, `${name}.png`))
 const waitAction = (label: string) => browser("wait", `[data-slot=button][aria-label="${label}"]`)
+function chooseOption(trigger: string, value: string) {
+  browser("click", trigger)
+  const option = `[role=listbox] [role=option][data-value="${value}"]`
+  browser("wait", option)
+  const expected = evaluate(`document.querySelector('${option}').innerText.trim()`)
+  browser("click", option)
+  assert.equal(evaluate(`document.querySelector('${trigger}').innerText.trim()`), expected)
+}
+
+function radioState(label: string, state: "checked" | "disabled") {
+  return evaluate(`Array.from(document.querySelectorAll('.option [role=radio]'))
+    .find(item => item.labels[0].innerText.trim() === ${JSON.stringify(label)})?.${state === "checked" ? "ariaChecked === 'true'" : "disabled"}`)
+}
+
 function checkLayout(name: string) {
   evaluate(`Promise.allSettled(document.getAnimations()
     .filter(animation => animation.effect.getTiming().iterations !== Infinity)
     .map(animation => animation.finished)).then(() => true)`)
   assert(evaluate("document.documentElement.scrollWidth <= innerWidth"), `${name} overflows horizontally`)
+  assert(evaluate(`(() => {
+    const panel = document.querySelector('.settings[data-slot=sheet-content]')
+    if (!panel || innerWidth <= 840) return true
+    const rect = panel.getBoundingClientRect()
+    const preview = document.querySelector('.upload').getBoundingClientRect()
+    return rect.left === preview.right && rect.top === preview.top && rect.bottom <= innerHeight
+  })()`), `${name} has a misplaced print sidebar`)
   assert(evaluate(`(() => {
     const mark = document.querySelector('.brand img')
     const style = getComputedStyle(mark)
@@ -106,6 +127,16 @@ function checkLayout(name: string) {
       const mobile = innerWidth <= 680
       const target = mobile ? 44 : 32
       const minimum = mobile ? 36 : 32
+      if (node.matches('[role=radio]')) {
+        return label && width === 16 && height === 16 && node.labels[0].offsetHeight >= target ? [] : [{ label, width, height }]
+      }
+      if (node.matches('[role=combobox], [data-slot=date-trigger]')) {
+        return label && width >= target && height >= target && node.querySelector('svg') && style.borderRadius === '6px'
+          ? [] : [{ label, width, height }]
+      }
+      if (node.closest('[data-slot=calendar]')) {
+        return label && width >= 32 && height >= 32 ? [] : [{ label, width, height }]
+      }
       const sized = caption
         ? width > height && height === minimum && node.innerText.trim() === label && node.querySelector("svg") && node.scrollWidth <= width
           && style.paddingInlineStart === (mobile ? "12px" : "10px") && style.paddingInlineEnd === style.paddingInlineStart
@@ -287,6 +318,14 @@ async function checkTouch() {
   browser("tap", ".admin-title button")
   browser("wait", ".code-form")
   checkLayout("admin-form-touch")
+  browser("tap", "#colorMode")
+  browser("wait", "[role=listbox]")
+  browser("tap", "[role=option][data-value=mono]")
+  assert.equal(evaluate("document.querySelector('#colorMode').innerText"), en.mode_mono)
+  browser("tap", "#startsAt")
+  browser("wait", "[data-slot=popover-content] [role=grid]")
+  checkLayout("admin-date-touch")
+  browser("tap", `[data-slot=popover-content] [aria-label="${en.step_done}"]`)
   browser("tap", "[data-slot=dialog-close]")
   await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Touch close failed")
   console.log("PASS touch emulation, button hit targets, menu and dialog")
@@ -403,7 +442,7 @@ async function makeFiles() {
 async function openSettings() {
   browser("wait", ".print-trigger")
   browser("click", ".print-trigger")
-  browser("wait", "dialog.settings:modal")
+  browser("wait", ".settings[role=dialog][data-open]")
   await until(() => evaluate(`document.querySelector('.send button').getBoundingClientRect().bottom <= innerHeight`), "Submit out of view")
 }
 
@@ -485,10 +524,10 @@ async function checkEditorTouch() {
   checkLayout("editor-search-touch")
   browser("tap", `.xp-search ${button(labels.doc_close)}`)
   browser("tap", ".print-trigger")
-  browser("wait", "dialog.settings:modal")
+  browser("wait", ".settings[role=dialog][data-open]")
   checkLayout("editor-settings-touch")
   browser("tap", ".print-close")
-  assert(evaluate("!document.querySelector('dialog.settings').open"))
+  assert(evaluate("!document.querySelector('.settings[data-open]')"))
   console.log("PASS touch editing, page navigation, font selection, search and print drawer")
 }
 
@@ -568,19 +607,23 @@ async function checkEditor() {
   await until(() => evaluate(`document.querySelector('[aria-label="${zh.doc_bold}"]').ariaPressed === 'true'`), "Bold did not apply")
   click(zh.doc_undo)
   await openSettings()
-  assert.equal(evaluate("getComputedStyle(document.querySelector('dialog.settings')).transitionDuration"), "0.24s")
-  assert(evaluate(`document.querySelector('dialog.settings:modal').getBoundingClientRect().top >= innerHeight / 4 - 1`),
+  assert.equal(evaluate("getComputedStyle(document.querySelector('.settings')).transitionDuration"), "0.24s")
+  assert(evaluate(`document.querySelector('.settings[data-open]').getBoundingClientRect().top >= innerHeight / 4 - 1`),
     "The print drawer should leave at least a quarter of the screen visible")
   browser("click", "#margin-right")
   checkLayout("editor-margins-mobile")
   assert.equal(evaluate("document.querySelector('#margin-right').value"), String(customMargins.right))
-  browser("select", "#paper", "Letter")
+  browser("click", "#paper")
+  browser("wait", "[role=listbox]")
+  browser("press", "Escape")
+  assert(evaluate("!!document.querySelector('.settings[data-open]') && !document.querySelector('[role=listbox]')"))
+  chooseOption("#paper", "Letter")
   browser("click", ".print-close")
   browser("set", "media", "reduced-motion")
   await openSettings()
-  assert.equal(evaluate("getComputedStyle(document.querySelector('dialog.settings')).transitionDuration"), "0s")
+  assert.equal(evaluate("getComputedStyle(document.querySelector('.settings')).transitionDuration"), "0s")
   browser("set", "media")
-  assert.equal(evaluate(`document.querySelector('#paper').value`), "Letter")
+  assert.equal(evaluate(`document.querySelector('#paper').innerText`), "Letter")
   browser("set", "viewport", "320", "568")
   const settings = ".settings-scroll [data-slot=scroll-area-viewport]"
   assert(evaluate(`document.querySelector('${settings}').scrollHeight > document.querySelector('${settings}').clientHeight`))
@@ -933,8 +976,8 @@ async function signIn() {
 }
 
 async function configureRestrictedCode() {
-  const printer = ".code-form select[name=printerId]"
-  const mode = ".code-form select[name=colorMode]"
+  const printer = ".code-form #printerId"
+  const mode = ".code-form #colorMode"
   const trigger = `[aria-label="${zh.actions.replace("{name}", "West")}"]`
   const close = () => until(() => evaluate("!document.querySelector('[role=dialog]')"), "QR settings did not save")
   const action = async (label: string) => {
@@ -948,11 +991,34 @@ async function configureRestrictedCode() {
   click(zh.new_code)
   browser("wait", printer)
   browser("fill", ".code-form input[name=name]", "West")
-  browser("select", printer, targets.get(east)!)
-  assert.equal(evaluate(`document.querySelector('${mode}').value`), "mono")
-  assert(evaluate(`document.querySelector('${mode} option[value=color]').disabled`))
-  browser("select", printer, targets.get(west)!)
-  browser("select", mode, "color")
+  chooseOption(printer, targets.get(east)!)
+  assert.equal(evaluate(`document.querySelector('${mode}').innerText`), zh.mode_mono)
+  browser("click", mode)
+  browser("wait", "[role=listbox]")
+  assert(evaluate(`!!document.querySelector('[role=option][data-value=color][aria-disabled=true]')`))
+  assert(evaluate(`!!document.querySelector('[role=option][data-value=mono] .lucide-check')`))
+  browser("screenshot", resolve(folder, "admin-code-select.png"))
+  browser("press", "Escape")
+  assert(evaluate(`!!document.querySelector('.code-form') && !document.querySelector('[role=listbox]')`))
+  chooseOption(printer, targets.get(west)!)
+  chooseOption(mode, "color")
+  browser("click", "#expiresAt")
+  browser("wait", "[role=grid] [data-today] button")
+  browser("click", "[role=grid] [data-today] button")
+  browser("press", "Escape")
+  await text(zh.invalid_expiry)
+  assert(evaluate("document.querySelector('.code-form button[type=submit]').disabled"))
+  browser("click", "#expiresAt")
+  browser("wait", "[role=grid] [data-selected] button")
+  browser("focus", "[role=grid] [data-selected] button")
+  browser("press", "ArrowRight")
+  browser("press", "Enter")
+  const day = evaluate("document.querySelector('[role=grid] [data-selected]').dataset.day")
+  chooseOption(`[role=combobox][aria-label="${zh.hour}"]`, "9")
+  chooseOption(`[role=combobox][aria-label="${zh.minute}"]`, "5")
+  checkLayout("admin-date")
+  click(zh.step_done)
+  const expiry = evaluate(`new Date('${day}T09:05').toISOString()`)
   checkLayout("admin-code-color")
   browser("click", ".code-form button[type=submit]")
   await close()
@@ -965,6 +1031,7 @@ async function configureRestrictedCode() {
   assert.equal(code.printer_id, targets.get(west))
   assert.equal(code.color_mode, "color")
   assert(code.enabled)
+  assert.equal(code.expires_at.toISOString(), expiry)
   const invalid = (printerId: string) => evaluate(`fetch('/api/admin/codes', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: 'Invalid', enabled: true, startsAt: new Date().toISOString(), expiresAt: null,
@@ -975,23 +1042,30 @@ async function configureRestrictedCode() {
   browser("set", "viewport", "360", "780")
   await action(zh.edit)
   browser("wait", printer)
-  assert.equal(evaluate(`document.querySelector('${printer}').value`), targets.get(west))
-  assert.equal(evaluate(`document.querySelector('${mode}').value`), "color")
-  browser("select", mode, "mono")
+  assert(evaluate(`document.querySelector('${printer}').innerText.startsWith("West desk")`))
+  assert.equal(evaluate(`document.querySelector('${mode}').innerText`), zh.mode_color)
+  chooseOption(mode, "mono")
+  browser("click", "#expiresAt")
+  browser("wait", "[role=grid] [data-selected]")
+  assert.equal(evaluate("document.querySelector('[role=grid] [data-selected]').dataset.day"), day)
+  checkLayout("admin-date-mobile")
+  click(zh.clear_expiry)
+  assert.equal(evaluate("document.querySelector('#expiresAt').innerText"), zh.forever)
   checkLayout("admin-code-mono-mobile")
   browser("click", ".code-form button[type=submit]")
   await close()
+  assert.equal((await database`SELECT expires_at FROM access_codes WHERE id=${code.id}`)[0].expires_at, null)
   await text(`West desk · ${zh.mode_mono}`)
   checkLayout("admin-code-scope-mobile")
   browser("set", "viewport", "1280", "800")
-  console.log("PASS QR printer and color configuration, validation, edit and toggle")
+  console.log("PASS QR printer, color, local date and time selection, validation, edit and toggle")
 }
 
 async function checkNoPrinters(view: "upload" | "preview") {
   await text(zh.offline)
   assert.equal(evaluate(`document.querySelector('.desk').textContent.split(${JSON.stringify(zh.offline)}).length - 1`), 1)
   assert.equal(evaluate("document.querySelector('output#destination')?.innerText"), zh.offline)
-  assert(!evaluate("!!document.querySelector('.desk .status, .desk .error, select#destination')"))
+  assert(!evaluate("!!document.querySelector('.desk .status, .desk .error, #destination[role=combobox]')"))
   if (view === "preview") assert(evaluate("document.querySelector('.send button').disabled && !!document.querySelector('.xp-document canvas')"))
   checkLayout(`${view}-offline`)
   browser("set", "viewport", "360", "780")
@@ -1020,11 +1094,9 @@ async function checkPrintPolicy() {
   await publish(west, true)
   await text(`West desk · ${zh.mono}`)
   assert.equal(evaluate("document.querySelector('.intake-title .status')?.innerText"), zh.online.replace("{count}", "1"))
-  assert(!evaluate("!!document.querySelector('select#destination')"))
+  assert(!evaluate("!!document.querySelector('#destination[role=combobox]')"))
   browser("upload", "#file", resolve(folder, "test.docx"))
-  const color = (label: string, state: string) => evaluate(`Array.from(document.querySelectorAll('.option input'))
-    .find(input => input.labels[0].innerText === '${label}')?.${state}`)
-  await until(() => color(zh.color, "disabled") && color(zh.mono, "checked"), "Monochrome policy missing")
+  await until(() => radioState(zh.color, "disabled") && radioState(zh.mono, "checked"), "Monochrome policy missing")
   checkLayout("print-fixed-mono")
   const verify = async () => {
     browser("upload", "#file", resolve(folder, "pages.pdf"))
@@ -1064,22 +1136,22 @@ async function checkPrintPolicy() {
   })
   await restricted(await pending!)
   assert.equal((await database`SELECT id FROM print_jobs WHERE access=${id}`).length, 0)
-  await until(() => evaluate("!!document.querySelector('select#destination')"), "Printer policy did not refresh")
+  await until(() => evaluate("!!document.querySelector('#destination[role=combobox]')"), "Printer policy did not refresh")
   assert(evaluate("!!document.querySelector('.xp-document canvas')"))
   const allowed = await read()
   assert(!allowed.fixedPrinter)
   assert(allowed.printers.some(item => item.id === targets.get(west)))
   assert(allowed.printers.every(item => item.color && item.id !== targets.get(east)))
-  browser("select", "#destination", targets.get(west)!)
+  chooseOption("#destination", targets.get(west)!)
   await database`UPDATE printers SET enabled=false WHERE color`
   await checkNoPrinters("preview")
   await database`UPDATE printers SET enabled=true WHERE color`
   await publish(west, true)
-  await until(() => evaluate("document.querySelector('select#destination')?.value") === targets.get(west), "Selected printer did not recover")
+  await until(() => evaluate("document.querySelector('#destination[role=combobox]')?.innerText.startsWith('West desk')"), "Selected printer did not recover")
   assert(evaluate("!!document.querySelector('.settings-title .status.good') && !!document.querySelector('.xp-document canvas')"))
   console.log("PASS single offline message and automatic printer recovery on upload and preview")
   browser("upload", "#file", resolve(folder, "test.docx"))
-  await until(() => color(zh.mono, "disabled") && color(zh.color, "checked"), "Color policy missing")
+  await until(() => radioState(zh.mono, "disabled") && radioState(zh.color, "checked"), "Color policy missing")
   await restricted(await submit(await verify(), west, false))
   await verify()
   browser("click", ".send button")
@@ -1221,7 +1293,7 @@ async function checkRateLimit(id: string) {
 }
 
 async function send(file: string, kind: string, deviceId = kind === "docx" ? west : east) {
-  const select = (client: string) => browser("select", "#destination", targets.get(client)!)
+  const select = (client: string) => chooseOption("#destination", targets.get(client)!)
   if (nativeSites.includes(deviceId)) {
     const mode = deviceId === "South" ? zh.color : zh.mono
     await text(`${deviceId} · ${mode}`)
@@ -1251,7 +1323,7 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     await insertPageBreak()
     setCustomMargins()
     await text(summary(2))
-    const disabled = (name: string) => evaluate(`Array.from(document.querySelectorAll('.option input')).find(input=>input.labels[0].innerText===${JSON.stringify(name)}).disabled`)
+    const disabled = (name: string) => radioState(name, "disabled")
     assert.equal(disabled(zh.color), true)
     assert.equal(disabled(zh.double), false)
     select(west)
@@ -1275,7 +1347,7 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     await checkTheme("dark")
     await changeLanguage("en")
     assert.equal(evaluate("document.querySelector('#copies').value"), "2")
-    assert.equal(evaluate("document.querySelector('#destination').value"), targets.get(west))
+    assert(evaluate("document.querySelector('#destination').innerText.startsWith('West desk')"))
     assert(evaluate(`document.querySelector("cap-widget").token && !document.querySelector(".send button").disabled`))
     assert.equal(evaluate("getComputedStyle(document.querySelector('.xp-editor canvas')).backgroundColor"), "rgb(255, 255, 255)")
     checkLayout("docx-dark")
