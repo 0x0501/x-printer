@@ -4,7 +4,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, FileWarning, LoaderCircle, Maximize,
   Minus, MoveHorizontal, Plus, RotateCw,
 } from 'lucide-react'
-import { paperSize, pixelsPerPoint, type DocumentPreviewProps } from './paper'
+import { MissingGlyphError, paperSize, pixelsPerPoint, type DocumentPreviewProps } from './paper'
 import { configureEditor, openFile, renderPage, type Source } from './source'
 import { m } from '../paraglide/messages.js'
 import { Button } from '../components/ui/button'
@@ -37,6 +37,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
 
   const [loaded, setLoaded] = useState<{ file: File; source: Source; signal: AbortSignal } | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
+  const [loadingFonts, setLoadingFonts] = useState(false)
   const [pages, setPages] = useState(0)
   const [page, setPage] = useState(1)
   const [draft, setDraft] = useState<string | null>(null)
@@ -67,6 +68,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     const { signal } = controller
     const mount = host.current!
     setLoaded(null)
+    setLoadingFonts(false)
     setFailure(null)
     setPages(0)
     setPage(1)
@@ -76,8 +78,15 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     setZoom('page')
     viewport.current!.scrollTo(0, 0)
     latest.current.onReady(null)
-    openFile(file, mount, viewportId, signal).then(result => {
+    openFile(file, mount, viewportId, signal, source => {
+      setLoadingFonts(true)
+      setZoom('width')
+      setLoaded({ file, source, signal })
+    }, () => {
+      if (!signal.aborted) latest.current.onError('doc_font_failed')
+    }).then(result => {
       if (signal.aborted) return
+      setLoadingFonts(false)
       if (result.kind === 'docx') {
         result.editor.listener.rangeStyleChange = setStyle
         result.editor.listener.pageSizeChange = count => {
@@ -142,7 +151,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
       latest.current.onError(error)
       return
     }
-    if (!source || !loaded || !sheet || !pages) return
+    if (!source || !loaded || !sheet || !pages || loadingFonts) return
     const { signal } = loaded
     latest.current.onReady({
       pages,
@@ -156,12 +165,13 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
           return await exportPdf(source, selection)
         } catch (reason) {
           signal.throwIfAborted()
+          if (reason instanceof MissingGlyphError) throw reason
           latest.current.onError('doc_export')
           throw new Error(m.doc_export(), { cause: reason })
         }
       },
     })
-  }, [source, loaded, sheet, pages, rotations, error])
+  }, [source, loaded, sheet, pages, rotations, error, loadingFonts])
 
   function goTo(number: number) {
     const target = Math.max(1, Math.min(pages, number))
@@ -185,12 +195,15 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
   const rotate = () => setRotations({ ...rotations, [page]: (rotation + 90) % 360 })
   return (
     <section className="xp-document" aria-label={m.doc_preview()} lang={locale}>
-      {editor && !error && <Suspense fallback={<div className="xp-toolbar" />}>
-        <Toolbar editor={editor} style={style} pages={pages} page={page} goTo={goTo} />
+      {loadingFonts && !error && <div className="xp-toolbar" role="status">
+        <LoaderCircle size={16} className="xp-spinner" />{m.doc_font_loading()}
+      </div>}
+      {source?.kind === 'docx' && !loadingFonts && !error && <Suspense fallback={<div className="xp-toolbar" />}>
+        <Toolbar editor={source.editor} fonts={source.fonts} style={style} pages={pages} page={page} goTo={goTo} />
       </Suspense>}
       <ScrollArea className="xp-scroll" orientation="both" contentClassName="xp-sheets"
         viewportProps={{ className: 'xp-viewport', id: viewportId, ref: viewport, onScroll: trackPage, 'aria-label': m.doc_preview() }}>
-        <div ref={host} className="xp-editor" hidden={!editor || !showPaper} />
+        <div ref={host} className="xp-editor" inert={loadingFonts} hidden={!editor || !showPaper} />
         <div className="xp-paper" ref={pageContent} hidden={!!editor || !showPaper} role="img"
           aria-label={`${file.name} · ${m.doc_page()} ${page} / ${pages}`}
           style={sheet ? { width: sheet.width * pixelsPerPoint * scale, height: sheet.height * pixelsPerPoint * scale } : undefined} />

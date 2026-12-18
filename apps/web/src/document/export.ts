@@ -2,7 +2,7 @@ import { degrees, PDFDocument } from 'pdf-lib'
 import { fit, type Sheet } from './paper'
 import { renderPage, type FixedSource, type Source } from './source'
 
-type Selection = {
+export type Selection = {
   sheet: Sheet
   pages: number[]
   rotations: Record<number, number>
@@ -63,27 +63,12 @@ async function vectorPdf(source: Extract<Source, { kind: 'pdf' }>, selection: Se
   return output.save()
 }
 
-async function rasterPdf(source: Source, selection: Selection) {
-  const { sheet, pages, signal } = selection
+async function rasterPdf(source: FixedSource, selection: Selection) {
+  const { pages, signal } = selection
   const output = await PDFDocument.create()
-  if (source.kind === 'docx') {
-    const { EditorMode } = await import('@hufe921/canvas-editor')
+  for (const number of pages) {
     signal.throwIfAborted()
-    const { command } = source.editor
-    const { scale } = command.getOptions()
-    const images = await command.getImage({ mode: EditorMode.PRINT, pixelRatio: 2 / scale })
-    for (const number of pages) {
-      signal.throwIfAborted()
-      const image = await output.embedPng(images[number - 1])
-      output.addPage([sheet.width, sheet.height]).drawImage(image, {
-        width: sheet.width, height: sheet.height, x: 0, y: 0,
-      })
-    }
-  } else {
-    for (const number of pages) {
-      signal.throwIfAborted()
-      await addBitmap(output, source, number, selection)
-    }
+    await addBitmap(output, source, number, selection)
   }
   return output.save()
 }
@@ -92,7 +77,9 @@ export async function exportPdf(source: Source, selection: Selection) {
   selection.signal.throwIfAborted()
   const vectors = source.kind === 'pdf' ? await vectorPdf(source, selection).catch(() => null) : null
   selection.signal.throwIfAborted()
-  const bytes = vectors ?? await rasterPdf(source, selection)
+  const bytes = source.kind === 'docx'
+    ? await (await import('./wordPdf')).wordPdf(source, selection)
+    : vectors ?? await rasterPdf(source, selection)
   selection.signal.throwIfAborted()
   return new Blob([new Uint8Array(bytes)], { type: 'application/pdf' })
 }

@@ -3,13 +3,15 @@ import { mkdir, readdir } from "node:fs/promises"
 import { resolve } from "node:path"
 import { S3Client } from "bun"
 import { Database } from "bun:sqlite"
-import { Document, HeadingLevel, Packer, PageBreak, Paragraph } from "docx"
-import { PDFDocument } from "pdf-lib"
+import { Document, Footer, Header, HeadingLevel, ImageRun, Packer, PageBreak, Paragraph, Table, TableCell, TableRow, TextRun } from "docx"
+import { PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib"
 import postgres from "postgres"
 import type { Access, JobHistory, JobRecord } from "../domain"
 import zh from "../messages/zh.json"
 import en from "../messages/en.json"
 import { buildDesktop, desktop, folder, nativeExecutable } from "./desktop"
+import { fontTables, type FontInfo } from "../server/trueType"
+import { fontCatalogue } from "../server/fonts"
 
 const windowsQueues = process.argv.includes("--native")
 await mkdir(folder, { recursive: true })
@@ -491,6 +493,41 @@ async function makeFiles() {
     new Paragraph("Final version"),
   ] }] })
   await Bun.write(resolve(folder, "outline.docx"), await Packer.toBuffer(outline))
+  const styled = new Document({ sections: [{ children: [
+    new Paragraph({ children: [new TextRun({ text: "Vector PDF", font: "Liberation Sans", bold: true, italics: true })] }),
+    new Paragraph({ children: [new TextRun({
+      text: `X ${zh.doc_preview}`, font: { ascii: "Liberation Sans", eastAsia: "Noto Sans SC" }
+    })] }),
+    new Paragraph({ children: [new ImageRun({
+      data: await Bun.file("public/app-icon.png").arrayBuffer(), transformation: { width: 32, height: 32 }
+    })] }),
+    new Paragraph({ children: [new PageBreak()] }),
+    new Paragraph({ children: [new TextRun({ text: "Excluded", font: "Liberation Sans", italics: true })] }),
+  ] }] })
+  await Bun.write(resolve(folder, "fonts.docx"), await Packer.toBuffer(styled))
+}
+
+async function checkEmbeddedFonts(path: string) {
+  const bytes = await Bun.file(path).arrayBuffer()
+  const pdf = await PDFDocument.load(bytes)
+  const fonts = []
+  for (const [, object] of pdf.context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFDict) || !object.has(PDFName.of("FontFile2"))) continue
+    const name = object.lookup(PDFName.of("FontName"), PDFName).decodeText()
+    assert.match(name, /^[A-Z]{6}\+/)
+    const stream = object.lookup(PDFName.of("FontFile2"))
+    assert(stream instanceof PDFRawStream)
+    const data = decodePDFRawStream(stream).decode()
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+    const tables = fontTables(view, data.byteLength)
+    const glyphs = view.getUint16(tables.get("maxp")!.offset + 4)
+    assert(glyphs > 1 && glyphs < 100 && data.length < 64 * 1024, `Expected a subset of ${name}, got ${glyphs} glyphs`)
+    fonts.push(name.slice(7))
+  }
+  assert(fonts.length > 0 && bytes.byteLength < 128 * 1024)
+  assert.equal(pdf.getPage(0).node.Resources()!.lookup(PDFName.Font, PDFDict).keys().length, fonts.length)
+  console.log(`PASS ${bytes.byteLength} byte PDF with ${fonts.join(", ")} subsets`)
+  return { pdf, fonts }
 }
 
 async function openSettings() {
@@ -565,6 +602,13 @@ async function checkEditorTouch() {
   browser("press", "z")
   await until(() => evaluate(`!document.querySelector('${button(labels.doc_undo)}').disabled`), "Touch editing failed")
   browser("tap", button(labels.doc_select_all))
+  browser("tap", ".xp-font-trigger")
+  browser("wait", ".xp-font-menu")
+  browser("fill", ".xp-font-menu input", "Liberation")
+  checkLayout("editor-font-touch")
+  browser("tap", ".xp-font-menu [role=menuitemradio]")
+  await menuClosed()
+  await until(() => evaluate("document.querySelector('.xp-font-trigger').innerText.trim() === 'Liberation Sans'"), "Font selection failed")
   browser("tap", `.xp-type [aria-description="${labels.doc_size}"]`)
   browser("wait", ".xp-menu")
   checkLayout("editor-size-touch")
@@ -707,7 +751,7 @@ async function checkInsertions() {
   const canvas = ".xp-editor canvas[data-index]"
   browser("click", canvas)
   browser("press", "End")
-  browser("upload", ".xp-format input[type=file]", resolve("public/app-icon.png"))
+  browser("upload", ".xp-format input[accept*=image]", resolve("public/app-icon.png"))
   await until(() => evaluate(`(() => {
     const page = document.querySelector('${canvas}')
     const pixels = page.getContext('2d').getImageData(0, 0, page.width, page.height).data
@@ -1327,7 +1371,7 @@ async function checkPrintPolicy() {
     browser("upload", "#file", resolve(folder, "pages.pdf"))
     await until(() => evaluate("!!document.querySelector('cap-widget')?.shadowRoot"), "Missing Cap")
     browser("click", "cap-widget")
-    await until(() => evaluate("!document.querySelector('.send button').disabled"), "Cap failed for restricted code")
+    await until(() => evaluate("document.querySelector('.send button')?.disabled === false"), "Cap failed for restricted code")
     return evaluate("document.querySelector('cap-widget').token")
   }
   const submit = (token: string, client: string, color: boolean) => fetch(origin + "/api/jobs", {
@@ -1651,7 +1695,11 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
   assert.equal(row.client.userAgent, evaluate("navigator.userAgent"))
   assert.equal(row.client.timeZone, evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone"))
   const bytes = await storage.file(row.object_key).arrayBuffer()
-  if (kind === "docx") await Bun.write(resolve(folder, "docx-output.pdf"), bytes)
+  if (kind === "docx") {
+    const output = resolve(folder, "docx-output.pdf")
+    await Bun.write(output, bytes)
+    await checkEmbeddedFonts(output)
+  }
   const pdf = await PDFDocument.load(bytes)
   assert.equal(pdf.getPageCount(), kind === "image" ? 1 : 2)
   assert.equal(row.settings.copies, kind === "docx" ? 2 : 1)
@@ -1820,6 +1868,157 @@ async function desktopPrint() {
   console.log(`PASS two concurrent MyGo clients, ${windowsQueues ? "Windows" : "goprint"} routing, recovery and output → ${path}`)
 }
 
+async function checkFonts(address: string, site: string, link: string) {
+  const missing = await fontCatalogue(resolve(folder, unique, "no-fonts"))
+  assert.deepEqual(await (await missing("GET", "/api/fonts")).json(), [])
+  const catalogue: FontInfo[] = await (await fetch(`${address}/api/fonts`)).json()
+  assert(catalogue.every(font => /^\/api\/fonts\/[\da-f]+\.ttf$/.test(font.url)))
+  assert.equal((await fetch(`${address}/api/fonts/fonts.json`)).status, 404)
+  assert.equal((await fetch(`${address}/api/fonts`, { method: "POST" })).status, 405)
+  browser("open", `${address}/#access=${link}`)
+  browser("wait", ".intake-title")
+  const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
+  evaluate(`(() => {
+    const original = window.fetch
+    const gate = new Promise(resolve => window.releaseFonts = resolve)
+    window.fontRequests = []
+    window.printUploads = []
+    window.fetch = async (resource, options) => {
+      const path = new URL(resource, location.href).pathname
+      if (path.endsWith('.ttf')) {
+        window.fontRequests.push(path)
+        await gate
+      }
+      if (options?.body instanceof Blob) window.printUploads.push([path, options.body.type])
+      return original(resource, options)
+    }
+    return true
+  })()`)
+  const upload = async () => {
+    browser("upload", "#file", resolve(folder, "fonts.docx"))
+    await until(() => evaluate("window.fontRequests.length >= 4 && !!document.querySelector('.xp-editor canvas')"), "Fonts did not load concurrently")
+    assert.equal(evaluate("new Set(window.fontRequests).size"), 4)
+  }
+  await upload()
+  browser("upload", "#file", resolve(folder, "pages.pdf"))
+  browser("wait", ".xp-paper canvas")
+  assert(evaluate("!document.querySelector('.xp-editor canvas') && !document.querySelector('.xp-editor').inert"))
+  evaluate("window.fontRequests = []")
+  await upload()
+  assert(evaluate("document.querySelector('.send button').disabled && document.querySelector('.xp-editor').inert"))
+  evaluate("window.releaseFonts()")
+  browser("wait", ".xp-font-trigger")
+  await until(() => evaluate("document.querySelectorAll('.xp-editor canvas[data-index]').length === 2"), "Expected two styled pages")
+  const requests = evaluate("window.fontRequests.length")
+  assert.equal(requests, 4)
+  assert.equal(evaluate("Array.from(document.fonts).filter(face => face.family.toLowerCase().includes('liberation sans') && face.status === 'loaded').length"), 3)
+  browser("click", ".xp-font-trigger")
+  browser("fill", ".xp-font-menu input", "Liberation")
+  browser("wait", ".xp-font-menu [role=menuitemradio]")
+  assert.equal(evaluate("window.fontRequests.length"), requests)
+  assert.equal(evaluate("document.querySelector('.xp-font-menu [role=menuitemradio]').innerText.trim()"), "Liberation Sans")
+  browser("press", "Escape")
+  await menuClosed()
+  click(labels.custom)
+  browser("fill", ".range-input input", "1")
+  click(labels.landscape)
+  browser("click", "cap-widget")
+  await until(() => evaluate("!document.querySelector('.send button').disabled"), "Font test Cap failed")
+  browser("click", ".send button")
+  await until(() => evaluate("!!document.querySelector('.result strong')"), "Cannot print selected styled page")
+  const id = evaluate("document.querySelector('.result strong').innerText")
+  assert.deepEqual(evaluate("window.printUploads"), [["/api/jobs", "application/pdf"]])
+  await printNext(site, id, address)
+  await printed()
+  const { fonts, pdf } = await checkEmbeddedFonts(simulationOutput(site, id))
+  assert.equal(pdf.getPageCount(), 1)
+  assert(pdf.getPage(0).getWidth() > pdf.getPage(0).getHeight())
+  assert.deepEqual(fonts.sort(), ["LiberationSans", "LiberationSansBoldItalic", "NotoSansSC"])
+  assert(pdf.getPage(0).node.Resources()!.lookup(PDFName.XObject, PDFDict).keys().length > 0)
+  console.log("PASS replacement during parallel font loading, selected page, bold italic, mixed-script run, original image and PDF-only submission")
+}
+
+async function checkLocalFonts() {
+  const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
+  evaluate(`(() => {
+    const original = window.fetch
+    window.fontRequests = []
+    window.fetch = (resource, options) => {
+      const path = new URL(resource, location.href).pathname
+      if (path === '/api/fonts') return Promise.resolve(Response.json([]))
+      if (path.endsWith('.ttf')) window.fontRequests.push(path)
+      return original(resource, options)
+    }
+    window.queryLocalFonts = async () => { throw new DOMException('Denied', 'NotAllowedError') }
+    return true
+  })()`)
+  browser("upload", "#file", resolve(folder, "test.docx"))
+  browser("wait", ".xp-font-trigger")
+  assert.equal(evaluate("window.fontRequests.length"), 2)
+  browser("click", ".xp-font-trigger")
+  click(labels.doc_font_local)
+  await text(labels.doc_font_denied)
+  browser("press", "Escape")
+  await menuClosed()
+  browser("click", ".xp-font-error button")
+  browser("click", ".xp-editor canvas[data-index]")
+  browser("click", `[aria-label="${labels.doc_select_all}"]`)
+  browser("upload", ".xp-format input[accept*=ttf]", resolve("node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf"))
+  await until(() => evaluate("document.querySelector('.xp-font-trigger').innerText.trim() === 'Liberation Sans'"), "Local font was not applied")
+  assert.equal(evaluate("window.fontRequests.length"), 2)
+  click(labels.remove_file)
+  console.log("PASS empty catalogue, bundled fallback, denied font permission and local TTF selection")
+}
+
+async function checkDocumentFamilies(address: string, site: string, link: string) {
+  const catalogue: FontInfo[] = await (await fetch(`${address}/api/fonts`)).json()
+  const face = (family: string, weight: number, italic = false) =>
+    catalogue.find(entry => entry.family === family && entry.weight === weight && entry.italic === italic)
+  const regular = face("Microsoft YaHei", 400)
+  const bold = face("Microsoft YaHei", 700)
+  const italic = face("Arial", 400, true)
+  const supplied = regular && bold && italic
+  const family = supplied ? regular.label : "X Printer Missing Family"
+  const header = new Paragraph({ children: [new TextRun({ text: zh.doc_preview, font: family, bold: true })] })
+  const footer = new Paragraph({ children: [new TextRun({ text: "Footer", font: supplied ? italic.family : "Liberation Sans", italics: true })] })
+  const cell = new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: zh.doc_print, font: family })] })] })
+  const document = new Document({ sections: [{
+    headers: { default: new Header({ children: [header] }) },
+    footers: { default: new Footer({ children: [footer] }) },
+    children: [new Table({ rows: [new TableRow({ children: [cell] })] })]
+  }] })
+  const path = resolve(folder, "families.docx")
+  await Bun.write(path, await Packer.toBuffer(document))
+  browser("open", `${address}/#access=${link}`)
+  browser("wait", ".intake-title")
+  evaluate(`(() => {
+    const original = window.fetch
+    window.faces = []
+    window.fetch = (resource, options) => {
+      const path = new URL(resource, location.href).pathname
+      if (path.endsWith('.ttf')) window.faces.push(path)
+      return original(resource, options)
+    }
+    return true
+  })()`)
+  browser("upload", "#file", path)
+  browser("wait", ".xp-font-trigger")
+  if (supplied) assert.deepEqual(evaluate("window.faces.sort()"), [regular.url, bold.url, italic.url].sort())
+  checkLayout("document-families")
+  browser("click", "cap-widget")
+  await until(() => evaluate("document.querySelector('.send button')?.disabled === false"), "Font family test Cap failed")
+  browser("click", ".send button")
+  await until(() => evaluate("!!document.querySelector('.result strong')"), "Cannot print table and page furniture")
+  const id = evaluate("document.querySelector('.result strong').innerText")
+  await printNext(site, id, address)
+  await printed()
+  const { fonts } = await checkEmbeddedFonts(simulationOutput(site, id))
+  assert.deepEqual(fonts.sort(), supplied
+    ? ["ArialItalic", "MicrosoftYaHei", "MicrosoftYaHeiBold"]
+    : ["LiberationSansItalic", "NotoSansSC", "NotoSansSCBold"])
+  console.log(`PASS header, table cell and footer with ${supplied ? "localized server fonts" : "bundled fallback fonts"}`)
+}
+
 async function checkEdge() {
   const site = "Edge"
   const deviceId = crypto.randomUUID()
@@ -1846,11 +2045,11 @@ async function checkEdge() {
     }
     assert.equal((await fetch(`${privateUrl}/api/admin`)).status, 401)
     assert.equal((await fetch(`${address}/api/admin`)).status, 401)
-    const heartbeat = await fetch(`${address}/api/device/heartbeat`, {
+    const heartbeat = () => fetch(`${address}/api/device/heartbeat`, {
       method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ deviceId: site, enabled: true, printers: [{ name: simulatorName, color: true, duplex: true }] })
     })
-    assert(heartbeat.ok)
+    assert((await heartbeat()).ok)
     const [printer] = await database`UPDATE printers SET enabled=true, name=${site} WHERE device_id=${deviceId} RETURNING id`
     const link = crypto.randomUUID()
     await database`INSERT INTO access_codes (id, name, enabled, starts_at, printer_id)
@@ -1875,7 +2074,12 @@ async function checkEdge() {
     assert.equal(row.client.region, "TW / Taipei")
     await printNext(site, id, address)
     await printed()
+    await checkEmbeddedFonts(simulationOutput(site, id))
     console.log("PASS Worker → local VPC stub → private Web API → signed RustFS download → color duplex simulator")
+    assert((await heartbeat()).ok)
+    await checkFonts(address, site, link)
+    assert((await heartbeat()).ok)
+    await checkDocumentFamilies(address, site, link)
   } finally {
     gateway.kill()
     await gateway.exited
@@ -1972,6 +2176,7 @@ try {
     browser("set", "viewport", "1280", "800")
     await checkEditor()
     await checkInsertions()
+    await checkLocalFonts()
     await checkEditorTouch()
   } else {
     await checkApplication()
@@ -1980,6 +2185,7 @@ try {
   }
 } catch (error) {
   try { shot("failure") } catch {}
+  try { console.error(browser("errors").errors) } catch {}
   throw error
 } finally {
   await stopClients().catch(error => console.error(error))

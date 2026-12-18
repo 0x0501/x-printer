@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import { maxMargin, pageMargins, type Margins, type Settings } from '../../domain'
 
+export class MissingGlyphError extends Error {}
+
 export type DocumentPreviewProps = {
   file: File
   paper: 'A4' | 'Letter' | 'A3' | 'A5'
@@ -9,7 +11,7 @@ export type DocumentPreviewProps = {
   locale: 'zh' | 'en'
   action: ReactNode
   onReady: (api: { pages: number; exportPdf: (pages: number[]) => Promise<Blob> } | null) => void
-  onError: (message: 'bad_file' | 'doc_locked' | 'doc_invalid' | 'doc_export') => void
+  onError: (message: 'bad_file' | 'doc_locked' | 'doc_invalid' | 'doc_export' | 'doc_font_failed' | 'doc_font_missing') => void
 }
 
 const sizes = {

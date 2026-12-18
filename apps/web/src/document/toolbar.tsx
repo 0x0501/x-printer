@@ -4,7 +4,7 @@ import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, Baseline, Bold, ChevronDown, ChevronLeft, ChevronRight, Columns2, Eraser,
   Highlighter, ImagePlus, IndentDecrease, IndentIncrease, Italic, List, ListOrdered, ListTree, AArrowDown, AArrowUp,
   Minus, PaintRoller, ListChevronsUpDown, Redo2, Rows2, ScanText, ScissorsLineDashed, Search, Strikethrough,
-  Subscript, Superscript, Table2, Trash2, Underline, Undo2, X, type LucideIcon,
+  Subscript, Superscript, Table2, Trash2, Underline, Undo2, X, Monitor, FilePlus2, type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -16,16 +16,17 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { m } from '@/paraglide/messages.js'
 import { Tool } from './tool'
 import { Outline, SearchBar } from './navigation'
+import type { DocumentFonts } from './fonts'
 
 type ToolbarProps = {
   editor: Editor
+  fonts: DocumentFonts
   style: IRangeStyle | null
   page: number
   pages: number
   goTo: (page: number) => void
 }
 
-const fonts = ['Microsoft YaHei', 'SimSun', 'SimHei', 'KaiTi', 'FangSong', 'PingFang SC', 'Arial', 'Calibri', 'Georgia', 'Times New Roman', 'Verdana']
 const sizes = [8, 9, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 42, 48, 56, 64, 72]
 const levels = Object.values(TitleLevel)
 
@@ -52,9 +53,110 @@ function Menu({ label, icon: Icon, caption, children, onOpen }: {
   </DropdownMenu>
 }
 
-function TextTools({ editor: { command }, style }: Pick<ToolbarProps, 'editor' | 'style'>) {
+function FontMenu({ editor: { command }, fonts, style }: Pick<ToolbarProps, 'editor' | 'fonts' | 'style'>) {
+  const current = style?.font || command.getOptions().defaultFont
+  const selected = fonts.match(current)?.family ?? current
+  const input = useRef<HTMLInputElement>(null)
+  const [search, setSearch] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [open, setOpen] = useState(false)
+  const choices = open ? fonts.list(current).filter(({ family, label }) =>
+    `${family} ${label}`.toLowerCase().includes(search.trim().toLowerCase())) : []
+
+  function refresh() {
+    if (fonts.signal.aborted) return
+    const range = { ...command.getRange() }
+    command.executeForceUpdate({ isSubmitHistory: false })
+    command.executeReplaceRange(range)
+  }
+
+  useEffect(() => {
+    if (!style || !fonts.needsPreview(current, style.bold, style.italic)) return
+    fonts.preview(current, style.bold, style.italic).then(refresh, () => {
+      if (!fonts.signal.aborted) setError(m.doc_font_failed())
+    })
+  }, [current, style?.bold, style?.italic, fonts])
+
+  async function apply(value: string | File) {
+    const range = { ...command.getRange() }
+    const selection = command.getRangeContext()?.selectionElementList
+    setBusy(true)
+    setError('')
+    try {
+      const family = typeof value === 'string' ? value : await fonts.addFile(value)
+      if (selection?.length) {
+        await fonts.prepare({ main: selection.map(element => ({ ...element, font: family })) }, family)
+      } else {
+        await fonts.preview(family, style?.bold, style?.italic)
+      }
+      fonts.signal.throwIfAborted()
+      const next = command.getRange()
+      if (range.startIndex === next.startIndex && range.endIndex === next.endIndex && range.tableId === next.tableId) {
+        command.executeFont(family)
+      }
+    } catch {
+      if (!fonts.signal.aborted) setError(m.doc_font_failed())
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function enableLocal() {
+    setBusy(true)
+    setError('')
+    try {
+      await fonts.enableLocal()
+      await fonts.prepare(command.getValue().data, command.getOptions().defaultFont)
+      fonts.signal.throwIfAborted()
+      refresh()
+    } catch {
+      if (!fonts.signal.aborted) setError(fonts.localEnabled ? m.doc_font_failed() : m.doc_font_denied())
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <>
+    <DropdownMenu modal={false} open={open} onOpenChange={next => { setOpen(next); setSearch('') }}>
+      <DropdownMenuTrigger asChild>
+        <Button className="xp-font-trigger" variant="ghost" aria-haspopup="menu" title={m.doc_font()}
+          label={selected} caption aria-description={m.doc_font()} aria-busy={busy} disabled={busy && !open}><ChevronDown /></Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent editor-component="menu" className="xp-menu xp-font-menu" align="start"
+        onCloseAutoFocus={event => event.preventDefault()}>
+        <div className="sticky top-0 z-10 bg-background p-1">
+          <Input type="search" aria-label={m.doc_font_search()} placeholder={m.doc_font_search()} value={search}
+            onChange={event => setSearch(event.target.value)}
+            onKeyDown={event => { if (!['Escape', 'ArrowDown', 'ArrowUp', 'Tab'].includes(event.key)) event.stopPropagation() }} />
+        </div>
+        {!search && <>
+          {fonts.canAccessLocal && !fonts.localEnabled && <DropdownMenuItem disabled={busy}
+            onSelect={event => { event.preventDefault(); void enableLocal() }}><Monitor />{m.doc_font_local()}</DropdownMenuItem>}
+          <DropdownMenuItem disabled={busy} onSelect={() => input.current?.click()}><FilePlus2 />{m.doc_font_file()}</DropdownMenuItem>
+          <DropdownMenuSeparator />
+        </>}
+        <DropdownMenuRadioGroup value={selected} onValueChange={value => void apply(value)}>
+          {choices.map(({ family, label }) =>
+            <DropdownMenuRadioItem key={family} value={family} disabled={busy} textValue={family}>
+              <span className="truncate">{label}</span>
+              {family !== label && <small className="truncate text-muted-foreground">{family}</small>}
+            </DropdownMenuRadioItem>)}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+    <Input hidden ref={input} type="file" accept=".ttf,font/ttf" onChange={event => {
+      const file = event.target.files?.[0]
+      if (file) void apply(file)
+      event.target.value = ''
+    }} />
+    {error && <div className="error xp-font-error" role="alert">{error}<Tool icon={X} label={m.doc_close()} onClick={() => setError('')} /></div>}
+  </>
+}
+
+function TextTools({ editor, fonts, style }: Pick<ToolbarProps, 'editor' | 'fonts' | 'style'>) {
+  const { command } = editor
   const defaults = command.getOptions()
-  const font = style?.font || defaults.defaultFont
   const size = style?.size || defaults.defaultSize
   const title = (level: TitleLevel) => m.doc_heading({ level: levels.indexOf(level) + 1 })
   return <div className="xp-text-tools">
@@ -65,12 +167,7 @@ function TextTools({ editor: { command }, style }: Pick<ToolbarProps, 'editor' |
           {levels.map(level => <DropdownMenuRadioItem key={level} value={level}>{title(level)}</DropdownMenuRadioItem>)}
         </DropdownMenuRadioGroup>
       </Menu>
-      <Menu label={m.doc_font()} caption={font}>
-        <DropdownMenuRadioGroup value={font} onValueChange={value => command.executeFont(value)}>
-          {Array.from(new Set([font, ...fonts])).map(name =>
-            <DropdownMenuRadioItem key={name} value={name} style={{ fontFamily: name }}>{name}</DropdownMenuRadioItem>)}
-        </DropdownMenuRadioGroup>
-      </Menu>
+      <FontMenu editor={editor} fonts={fonts} style={style} />
       <Menu label={m.doc_size()} caption={String(size)}>
         <DropdownMenuRadioGroup value={String(size)} onValueChange={value => command.executeSize(Number(value))}>
           {sizes.map(value => <DropdownMenuRadioItem key={value} value={String(value)}>{value}</DropdownMenuRadioItem>)}
@@ -155,7 +252,7 @@ function InsertImage({ editor }: { editor: Editor }) {
   </>
 }
 
-export default function Toolbar({ editor, style, page, pages, goTo }: ToolbarProps) {
+export default function Toolbar({ editor, fonts, style, page, pages, goTo }: ToolbarProps) {
   const { command } = editor
   const defaults = command.getOptions()
   const [outline, setOutline] = useState(false)
@@ -198,7 +295,7 @@ export default function Toolbar({ editor, style, page, pages, goTo }: ToolbarPro
         <Tool icon={Undo2} label={m.doc_undo()} disabled={!style?.undo} onClick={() => command.executeUndo()} />
         <Tool icon={Redo2} label={m.doc_redo()} disabled={!style?.redo} onClick={() => command.executeRedo()} />
         <span className="xp-divider" />
-        <TextTools editor={editor} style={style} />
+        <TextTools editor={editor} fonts={fonts} style={style} />
         <Tool icon={Strikethrough} label={m.doc_strike()} pressed={!!style?.strikeout} onClick={() => command.executeStrikeout()} />
         <Palette command={command} value={style?.color} />
         <Palette command={command} highlight value={style?.highlight} />

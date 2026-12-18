@@ -65,6 +65,36 @@ The Worker reads [Cloudflare visitor headers](https://developers.cloudflare.com/
 
 In direct mode Caddy overwrites the private client address header using its network peer. Keep Bun reachable only from the gateway when `BEHIND_CADDY=true`. A standalone development server uses its own TCP peer. Incoming `X-Forwarded-For`, `X-Real-IP` and `CF-Connecting-IP` are ignored by Bun.
 
+### Optional document fonts
+
+The application works with an empty `fonts/` directory. To make additional fonts available to every browser, create the directory beside `compose.yaml` and place standalone TrueType files directly inside it. An example deployment looks like this.
+
+```text
+x-printer/
+  .env
+  compose.yaml
+  fonts/
+    Example-Regular.ttf
+    Example-Bold.ttf
+    Example-Italic.ttf
+    Example-BoldItalic.ttf
+```
+
+Compose mounts this directory read-only at `/app/fonts`. Allow the container's `bun` user to traverse the directory and read the files. A directory mode of `0755` and file modes of `0644` work for public fonts. Keep a separate copy for redeployments. Git, the Docker build context and the database volume exclude these files.
+
+**The catalogue and individual font downloads are public.** Only install files licensed for web distribution and PDF embedding. The server checks TrueType embedding flags and skips restricted, bitmap-only and no-subsetting faces. Check the actual license terms as well. The included fallback fonts ship with their notices at `/licenses/liberation-sans.txt` and `/licenses/noto-sans-sc.txt`.
+
+On startup the server reads the family names, weight and italic flag from each `.ttf`. It ignores subdirectories, symbolic links and manifests. Use separate static TrueType files for each style. Collections, CFF outlines and web font containers are unsupported. After adding, replacing or removing fonts, run `docker compose restart server` during a maintenance window. Reopen the document to fetch the current catalogue. Browsers can privately cache a font file for one day. Its URL changes with its filename, size or modification time.
+
+After startup, check the catalogue and startup logs with the following commands. Replace the hostname with your own.
+
+```sh
+curl -fsS https://print.example.org/api/fonts
+docker compose logs --tail=80 server
+```
+
+An empty array means no optional faces were discovered. For a functional check, import a DOCX that uses two installed families. The browser should request the corresponding faces in parallel, then update the preview and page count. Print one page and verify the appearance on the target station. Users can also grant local font access in a supporting browser on HTTPS or select a local `.ttf` from the editor. The browser submits only the PDF with the glyph subsets needed for the selected pages.
+
 ## 3. Start and verify
 
 Once `.env` is complete, deployment takes one command.

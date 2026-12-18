@@ -1,24 +1,35 @@
 import type Editor from '@hufe921/canvas-editor'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { fit, pixelsPerPoint, type Sheet } from './paper'
+import type { DocumentFonts } from './fonts'
 
 export type FixedSource =
   | { kind: 'image'; bitmap: ImageBitmap }
   | { kind: 'pdf'; pdf: PDFDocumentProxy; file: File }
 
-export type Source = FixedSource | { kind: 'docx'; editor: Editor }
+export type Source = FixedSource | { kind: 'docx'; editor: Editor; fonts: DocumentFonts }
 
-export async function openFile(file: File, host: HTMLDivElement, viewportId: string, signal: AbortSignal): Promise<Source> {
+type WordSource = Extract<Source, { kind: 'docx' }>
+
+export async function openFile(
+  file: File, host: HTMLDivElement, viewportId: string, signal: AbortSignal,
+  onPreview: (source: WordSource) => void, onFontError: () => void,
+): Promise<Source> {
   if (/\.docx$/i.test(file.name) || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-    const [canvas, { default: docx }, arrayBuffer] = await Promise.all([
+    const [canvas, { default: docx }, { DocumentFonts }, { docxFonts }, input] = await Promise.all([
       import('@hufe921/canvas-editor'),
       import('@hufe921/canvas-editor-plugin-docx'),
+      import('./fonts'),
+      import('./docxFonts'),
       file.arrayBuffer(),
     ])
     signal.throwIfAborted()
+    const fonts = new DocumentFonts(signal)
+    const [{ arrayBuffer, split }] = await Promise.all([docxFonts(input, signal), fonts.discover().catch(onFontError)])
+    signal.throwIfAborted()
     const container = document.createElement('div')
     host.append(container)
-    const editor = new canvas.Editor(container, [], {
+    let editor = new canvas.Editor(container, [], {
       scrollContainerSelector: `#${CSS.escape(viewportId)}`,
       pageNumber: { disabled: true },
       lineBreak: { disabled: true },
@@ -26,26 +37,48 @@ export async function openFile(file: File, host: HTMLDivElement, viewportId: str
       marginIndicatorColor: '#ccd5e2',
       shortcutDisableKeys: [canvas.INTERNAL_SHORTCUT_KEY.PAGE_SCALE],
     })
+    let disposed = false
+    const dispose = () => {
+      if (disposed) return
+      disposed = true
+      editor.destroy()
+    }
+    signal.addEventListener('abort', dispose, { once: true })
     try {
       editor.use(docx)
       await editor.command.executeImportDocx({ arrayBuffer })
       signal.throwIfAborted()
       const { data, options } = editor.command.getValue()
-      editor.command.executeUpdateOptions({
+      const defaultFont = editor.command.getOptions().defaultFont
+      const configuration = {
         ...options,
+        defaultFont: split?.(data, defaultFont) ?? defaultFont,
         header: { ...options.header, disabled: !data.header?.length },
         footer: { ...options.footer, disabled: !data.footer?.length },
-      })
+      }
+      editor.command.executeUpdateOptions(configuration)
       editor.command.executePaperDirection(canvas.PaperDirection.VERTICAL)
       const breaks = data.main.filter(element => element.type === canvas.ElementType.PAGE_BREAK && !element.value)
-      if (breaks.length) {
+      if (breaks.length || split) {
         for (const element of breaks) element.value = '\n'
         editor.command.executeSetValue(data)
       }
-      signal.addEventListener('abort', editor.destroy, { once: true })
-      return { kind: 'docx', editor }
+      const typefaces = fonts.prepare(data, configuration.defaultFont)
+      onPreview({ kind: 'docx', editor, fonts })
+      const loaded = await typefaces.catch(() => { onFontError(); return true })
+      signal.throwIfAborted()
+      if (loaded) {
+        dispose()
+        const target = document.createElement('div')
+        host.replaceChildren(target)
+        editor = new canvas.Editor(target, data, { ...configuration, paperDirection: canvas.PaperDirection.VERTICAL })
+        disposed = false
+        editor.use(docx)
+      }
+      return { kind: 'docx', editor, fonts }
     } catch (error) {
-      editor.destroy()
+      signal.removeEventListener('abort', dispose)
+      if (!signal.aborted) dispose()
       throw error
     }
   }

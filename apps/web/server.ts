@@ -3,6 +3,7 @@ import { api, maxPdf } from "./server/api"
 import { initAuth } from "./server/auth"
 import { migrate } from "./server/db"
 import { authorizeDevice, deviceHash } from "./server/devices"
+import { fontCatalogue } from "./server/fonts"
 import { failure, HttpError } from "./server/http"
 import { eventSchema, reap, report } from "./server/queue"
 import { visitor } from "./server/visitor"
@@ -10,6 +11,7 @@ import { visitor } from "./server/visitor"
 const root = resolve(import.meta.dir, "dist/client")
 const entry = "./dist/server/server.js"
 const start = (await import(entry)).default
+const fonts = await fontCatalogue(resolve(import.meta.dir, "../../fonts"))
 await migrate()
 await initAuth()
 
@@ -54,6 +56,7 @@ const server = Bun.serve({
         }
         const peer = source.ip ?? "unknown"
         if (!path.startsWith("/api/device/")) limit(peer, path, request.method)
+        if (path === "/api/fonts" || path.startsWith("/api/fonts/")) return fonts(request.method, path)
         request.headers.set("x-printer-peer", peer)
         return await api(request, path, wake, disconnect, source)
       }

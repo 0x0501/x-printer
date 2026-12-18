@@ -60,7 +60,7 @@ Windows uses the ICO for the executable. For the running app, Go resamples the 2
 
 | Input | Browser processing | Available settings |
 | --- | --- | --- |
-| Word `.docx` | canvas-editor with DOCX import, editing and paginated raster export | Paper, orientation, pages, copies, duplex, uniform or custom margins and color |
+| Word `.docx` | canvas-editor editing and browser-side vector PDF export with embedded font subsets | Paper, orientation, pages, copies, duplex, uniform or custom margins and color |
 | PDF | PDF.js preview and pdf-lib export, preserving vectors where possible | Paper, orientation and pages |
 | PNG, JPEG, WebP | Browser image decoding and scaled PDF export | Paper, orientation and pages |
 
@@ -73,6 +73,18 @@ Hold Ctrl or Command and scroll over the preview to zoom, or choose a scale from
 DOCX margins start at 20 mm on all sides. Choose **Custom** under **Margins** to adjust the top, bottom, left and right independently in whole millimeters from 0 to 50. The first switch copies the uniform value to all four sides. Switching back and forth keeps both sets of values for the current document. The preview and exported PDF use the selected margins.
 
 PDF and image jobs use one single-sided copy, monochrome by default and color on color-only links. Word options reflect the link and the selected printer. Supported paper sizes are A3, A4, A5 and Letter. The local driver must accept the requested size. Pages are one-based, for example `1-3,5,8`. Files and generated PDFs are limited to 30 MiB each, 200 pages per document and 500 pages including copies. Convert legacy `.doc` files to `.docx` first. Check the preview for complex layouts, text boxes, missing fonts and page breaks. Unlock encrypted PDFs before importing them.
+
+### Word fonts and PDF output
+
+To provide more fonts, put standalone `.ttf` files directly in `fonts/` at the repository root, beside `compose.yaml`. Include separate regular, bold, italic and bold italic faces where available. Restart Bun after changing the files. The server reads family names and styles from the files. No manifest or frontend rebuild is needed. Git ignores this directory. Only provide fonts you may distribute to browsers and embed in PDFs. See [deploying optional fonts](deploy/README.md#optional-document-fonts).
+
+Opening a DOCX starts a preview. X Printer resolves the imported font names, including localized aliases, and downloads the required faces in parallel. The editor measures and paginates the document again before enabling editing and submission. Searching the font menu does not download the catalogue's font files.
+
+The font menu includes the canvas-editor choices and any fonts available from this deployment. On a supported browser over HTTPS or localhost, choose **Use installed fonts** to grant access to local fonts. You can also select text and choose **Open a TTF font**. The original DOCX and local font files stay in the browser. The job API receives one PDF containing subsets of the faces used on the requested pages.
+
+Liberation Sans and Noto Sans SC provide fallback glyphs. Check the final preview when a face is unavailable. Complex scripts, layout features and missing styles may differ from Word. The subsetter accepts standalone TrueType outlines and supports characters in the Unicode Basic Multilingual Plane. If a character cannot be embedded, export the document to PDF in the original editor and submit that PDF.
+
+`apps/web/src/document/wordPdf.ts` uses the page operations and renderer of `canvas-editor-pdf` to collect only the required glyphs before writing each selected page. This adapter depends on internal backend APIs. Keep the dependency pinned and verify the adapter, PDF font streams, images and pagination when upgrading.
 
 ## Local development
 
@@ -139,7 +151,7 @@ go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
 
-Run `bun run e2e --editor` for a focused check of DOCX formatting, heading and page navigation, find and replace, wheel zoom, touch input and the mobile print drawer.
+Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-language runs, selected-page subsetting, PDF-only uploads and simulator output.
 
 `apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks device registration, token rotation and revocation, HTTP and WebSocket isolation, keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
 

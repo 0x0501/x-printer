@@ -49,6 +49,12 @@
 .xp-type button, .xp-zoom [aria-haspopup] { flex-direction: row-reverse; }
 .xp-type [aria-haspopup] svg, .xp-zoom [aria-haspopup] svg { color: var(--color-muted-foreground); }
 .xp-menu [data-slot="scroll-area-viewport"] { max-height: min(320px, var(--radix-dropdown-menu-content-available-height)); }
+.xp-font-trigger span { max-width: 136px; overflow: hidden; text-overflow: ellipsis; }
+.xp-font-menu { width: min(272px, calc(100vw - 16px)); }
+.xp-font-menu [data-slot="scroll-area-viewport"] { scroll-padding-top: 44px; }
+.xp-font-menu input { height: var(--button-height); min-height: 0; }
+.xp-font-menu [role="menuitemradio"] { max-width: min(264px, calc(100vw - 24px)); }
+.xp-font-error { align-items: center; max-width: 280px; white-space: normal; }
 .xp-format-controls { display: contents; }
 .xp-format-controls > button { display: none; }
 @media (hover: hover) and (pointer: fine) and (min-width: 841px) {

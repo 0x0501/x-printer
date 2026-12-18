@@ -20,6 +20,7 @@ services:
       BEHIND_CADDY: "true"
     volumes:
       - data:/data
+      - ./fonts:/app/fonts:ro
     logging: &logging
       driver: local
       options:

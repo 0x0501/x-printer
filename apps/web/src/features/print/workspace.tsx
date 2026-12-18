@@ -12,6 +12,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Sheet, SheetClose, SheetContent } from "@/components/ui/sheet"
 import type { DocumentPreviewProps } from "@/document"
+import { MissingGlyphError } from "@/document/paper"
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 import { getLocale, type Locale } from "@/paraglide/runtime.js"
@@ -227,7 +228,8 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
       localStorage.setItem("recent", result.id)
       await navigate({ to: "/jobs", search: { id: result.id } })
     } catch (error) {
-      setError(error instanceof ApiError || error instanceof TypeError ? error : "doc_export")
+      setError(error instanceof MissingGlyphError ? "doc_font_missing"
+        : error instanceof ApiError || error instanceof TypeError ? error : "doc_export")
       setToken("")
       setChallenge(value => value + 1)
     } finally {

@@ -8,6 +8,7 @@ apps/edge/.dev.vars*
 .env
 .env.local
 .local/
+/fonts/
 .tanstack/
 apps/web/src/paraglide/
 apps/web/src/routeTree.gen.ts
