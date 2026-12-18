@@ -1,0 +1,172 @@
+package controls
+
+import (
+	"time"
+
+	"x-printer/assets"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	Unit         = 4
+	Field        = 2 * Unit
+	Inset        = 3 * Unit
+	Group        = 4 * Unit
+	Section      = 6 * Unit
+	ButtonHeight = 8 * Unit
+	ButtonInset  = 10
+	ButtonGap    = 6
+	Height       = 9 * Unit
+	CaptionSize  = 12 * Unit
+	SidebarWidth = 49 * Unit
+	Radius       = 6
+)
+
+func pair(light, dark string) style.Color {
+	return style.LightDark(style.Hex(light), style.Hex(dark))
+}
+
+var (
+	Ink      = pair("#171717", "#ededed")
+	Muted    = pair("#666666", "#a1a1a1")
+	Paper    = pair("#ffffff", "#111111")
+	Surface  = pair("#fafafa", "#0a0a0a")
+	Hover    = pair("#f2f2f2", "#1f1f1f")
+	Selected = pair("#ebebeb", "#292929")
+	Border   = pair("#eaeaea", "#2b2b2b")
+	Stroke   = pair("#d6d6d6", "#444444")
+	Subtle   = pair("#a3a3a3", "#808080")
+	Focus    = pair("#0070f3", "#52a8ff")
+	Success  = pair("#00a66a", "#47d7a1")
+	Error    = pair("#c50000", "#ff8080")
+
+	Row      = style.Of(style.Width(style.Fill), style.Align(style.Center), style.Gap(Field))
+	Fill     = style.Of(style.Grow(1), style.Basis(0), style.MinWidth(0))
+	Label    = style.Of(style.FontSize(13), style.FontWeight(style.Medium), style.TextColor(Ink))
+	Small    = style.Of(style.FontSize(13), style.TextColor(Muted))
+	Heading  = style.Of(style.FontSize(16), style.FontWeight(style.Semibold), style.TextColor(Ink))
+	Title    = style.Of(Heading, style.FontSize(20), style.LetterSpacing(-.4))
+	quick    = ui.Animation{Duration: 100 * time.Millisecond, Ease: ui.CubicBezier(.25, .1, .25, 1)}
+	Feedback = ui.Animate(&ui.Transition{Animation: quick, Colors: true})
+	MarkFade = ui.Animate(&ui.Transition{Animation: quick, Opacity: true})
+
+	Input = style.Of(style.Width(style.Fill), style.Height(Height), style.Radius(Radius), style.Background(Paper),
+		style.TextColor(Ink), style.FontSize(14), style.BorderWidth(1), style.BorderColor(Stroke),
+		style.Hover(style.BorderColor(Subtle)), style.Focused(style.BorderColor(Focus)))
+	focusRing = style.FocusVisible(ui.Animate(nil), style.BorderWidth(1), style.BorderColor(Focus))
+	Target    = style.Of(style.Cursor(style.CursorPointer), style.Radius(Radius), style.Hover(style.Background(Hover)),
+		style.Pressed(style.Opacity(.8)), focusRing)
+	Button  = style.Of(Target, style.Height(ButtonHeight), style.NoShrink(true), style.Padding(0, ButtonInset), style.Gap(ButtonGap))
+	Sidebar = style.Of(style.Width(SidebarWidth), style.Height(style.Fill), style.NoShrink(true),
+		style.BorderWidth(0, 1, 0, 0), style.BorderColor(Border))
+	Outline   = style.Of(style.Background(Paper), style.BorderWidth(1), style.BorderColor(Stroke))
+	Primary   = style.Of(style.Background(Ink), style.Hover(style.Background(pair("#383838", "#cccccc"))))
+	icons     = loadIcons()
+	menuIcons = loadMenuIcons()
+)
+
+func loadIcons() map[string]*ui.SVG {
+	loaded := map[string]*ui.SVG{}
+	for name, svg := range assets.Icons() {
+		icon, err := ui.ParseSVG([]byte(svg))
+		if err != nil {
+			panic(err)
+		}
+		loaded[name] = icon
+	}
+	return loaded
+}
+
+func loadMenuIcons() map[string]*mygo.MenuIcon {
+	loaded := map[string]*mygo.MenuIcon{}
+	for _, name := range []string{"Monitor", "Sun", "Moon"} {
+		icon, err := mygo.NewMenuIconSVG(icons[name], true)
+		if err != nil {
+			panic(err)
+		}
+		loaded[name] = icon
+	}
+	return loaded
+}
+
+type Choice struct {
+	Value, Label, Icon string
+}
+
+func Preference(key, label string, symbol, current func() string, choices []Choice, change func(string)) {
+	ui.ButtonBase().Group().Key(key).Label(label).Tooltip(label).PopoverMenuButton(func(menu *ui.Menu) {
+		for _, choice := range choices {
+			item := menu.Item(choice.Label).ID(key + "-" + choice.Value).Radio(current() == choice.Value)
+			if choice.Icon != "" {
+				item.Icon(menuIcons[choice.Icon])
+			}
+			item.OnClick(func() { change(choice.Value) })
+		}
+	}, ui.PopoverMenuButtonOptions{
+		Placement: ui.Placement{Align: style.End},
+		Panel:     style.Of(style.Background(Paper), style.BorderColor(Border), style.Radius(Inset), style.Padding(Unit), style.MinWidth(144)),
+		Item:      style.Of(style.Height(ButtonHeight), style.FontSize(13), style.Radius(Radius)),
+	}).Style(Target, Feedback, style.Width(ButtonHeight), style.Height(ButtonHeight), style.NoShrink(true),
+		style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		ui.Icon(func() *ui.SVG { return icons[symbol()] }).Style(Feedback, style.Width(Group), style.Height(Group),
+			style.TextColor(Muted), style.GroupHover(style.TextColor(Ink)))
+	})
+}
+
+func Icon[Color style.ColorValue](name string, size int, color Color) {
+	ui.Icon(icons[name]).Style(style.Width(size), style.Height(size), style.TextColor(color), style.NoShrink(true))
+}
+
+func CaptionButton(key string, symbol, label func() string, click func()) {
+	hover, tint := Selected, Ink
+	if key == "hide" {
+		hover, tint = style.Hex("#c42b1c"), style.Hex("#ffffff")
+	}
+	button := ui.ButtonBase().Group().Key(key).Label(label).Tooltip(label).OnClick(click)
+	if key == "maximize" {
+		button = button.MaximizeButton()
+	}
+	button.Style(Feedback, style.Width(CaptionSize), style.Height(CaptionSize), style.NoShrink(true),
+		style.Hover(style.Background(hover)), style.Pressed(style.Opacity(.8)), focusRing).Children(func() {
+		ui.Icon(func() *ui.SVG { return icons[symbol()] }).
+			Style(Feedback, style.Width(14), style.Height(14), style.TextColor(Muted), style.GroupHover(style.TextColor(tint)))
+	})
+}
+
+func Divider() {
+	ui.Box().Style(style.Background(Border), style.Width(style.Fill), style.Height(1), style.NoShrink(true))
+}
+
+func Action(key, name, label string, primary bool, click func()) {
+	skin, color := Outline, Ink
+	if primary {
+		skin, color = Primary, Paper
+	}
+	ui.ButtonBase().Key(key).Label(label).OnClick(click).Style(Button, skin, Feedback).Children(func() {
+		Icon(name, 14, color)
+		ui.Text(label).Style(Label, style.TextColor(color), style.SingleLine(true))
+	})
+}
+
+func NavigationItem(key string, name, label func() string, active func() bool, click func()) {
+	color := func() style.Color {
+		if active() {
+			return Ink
+		}
+		return Muted
+	}
+	ui.ButtonBase().Key(key).Label(label).OnClick(click).Style(Button, style.Width(style.Fill),
+		style.Justify(style.Start), style.Background(func() style.Color {
+			if active() {
+				return Selected
+			}
+			return Surface
+		})).Children(func() {
+		ui.Icon(func() *ui.SVG { return icons[name()] }).
+			Style(style.Width(Group), style.Height(Group), style.TextColor(color))
+		ui.Text(label).Style(Label, style.TextColor(color), style.SingleLine(true))
+	})
+}

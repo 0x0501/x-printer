@@ -1,0 +1,255 @@
+package main
+
+import (
+	"strconv"
+
+	"x-printer/internal/controls"
+
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func (app *panel) view() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Font("Geist"), style.Background(controls.Paper),
+		style.BorderWidth(1), style.BorderColor(controls.Border)).Children(func() {
+		app.titleBar()
+		controls.Divider()
+		ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+			app.navigation()
+			ui.Column().Style(controls.Fill, style.Height(style.Fill)).Children(func() {
+				ui.Show(app.history.Get, app.jobs, app.settings)
+			})
+		})
+		controls.Divider()
+		app.footer()
+	})
+}
+
+func (app *panel) titleBar() {
+	ui.Row().Style(style.Width(style.Fill), style.Height(controls.CaptionSize),
+		style.NoShrink(true)).Children(func() {
+		ui.Row().DragWindow().Style(controls.Fill, style.Align(style.Center), style.Height(style.Fill)).Children(func() {
+			ui.Row().Key("brand").Role(ui.RoleGroup).Label("X Printer").Style(controls.Sidebar, style.Align(style.Center), style.Padding(0, controls.Section), style.Gap(controls.Field)).Children(func() {
+				ui.Box().Style(style.Padding(1), style.BorderColor(controls.Border), style.BorderWidth(1), style.Radius(controls.Field), style.NoShrink(true)).Children(func() {
+					ui.Image(app.logo).Label("X Printer").Key("logo").Style(style.Width(28), style.Height(28))
+				})
+				ui.Text("X Printer").Style(controls.Heading, style.FontSize(17), style.LetterSpacing(-.6), style.NoShrink(true))
+			})
+			ui.Box().Style(controls.Feedback, style.Margin(0, controls.Field, 0, controls.Section), style.Width(8), style.Height(8), style.Radius(4), style.NoShrink(true), style.Background(func() style.Color {
+				if app.state.Get().Online {
+					return controls.Success
+				}
+				return controls.Subtle
+			}))
+			ui.Text(func() string {
+				info := app.state.Get().Connection
+				return info.format(app.tr(info.key))
+			}).Key("connection").
+				Style(controls.Fill, controls.Small, style.SingleLine(true))
+		})
+		app.preferenceMenus()
+		controls.CaptionButton("minimize", func() string { return "Minus" }, func() string { return app.tr("Minimize") }, app.window.Minimize)
+		controls.CaptionButton("maximize", func() string {
+			if app.maximized.Get() {
+				return "Copy"
+			}
+			return "Square"
+		}, func() string {
+			if app.maximized.Get() {
+				return app.tr("Restore")
+			}
+			return app.tr("Maximize")
+		}, app.toggleMaximize)
+		controls.CaptionButton("hide", func() string { return "X" }, func() string { return app.tr("Hide to tray") }, app.window.Hide)
+	})
+}
+
+func (app *panel) tab(key, icon, title string, history bool) {
+	controls.NavigationItem(key, func() string { return icon }, func() string { return app.tr(title) },
+		func() bool { return app.history.Get() == history }, func() { app.history.Set(history) })
+}
+
+func (app *panel) toggleLabel() string {
+	if app.enabled.Get() {
+		return app.tr("Pause printing")
+	}
+	return app.tr("Resume printing")
+}
+
+func (app *panel) navigation() {
+	ui.Column().Key("sidebar").Role(ui.RoleNavigation).Label("X Printer").Style(controls.Sidebar, style.Gap(controls.Unit),
+		style.Padding(controls.Section, controls.Group), style.Background(controls.Surface)).Children(func() {
+		app.tab("settings", "Settings2", "Station settings", false)
+		app.tab("history", "ListChecks", "Job history", true)
+	})
+}
+
+func field(key, label string, value *ui.Signal[string], mask bool) {
+	ui.Column().Style(controls.Fill, style.Gap(controls.Field)).Children(func() {
+		ui.Text(label).Style(controls.Label)
+		ui.TextInput(value).Password(mask).Label(label).Key(key).Style(controls.Input)
+	})
+}
+
+func (app *panel) settings() {
+	tr := app.tr
+	ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Group)).Children(func() {
+				ui.Text(tr("Connection")).Style(controls.Title)
+				ui.Row().Style(controls.Row).Children(func() { field("url", tr("Server URL"), app.url, false) })
+				ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
+					field("device", tr("Device name"), app.device, false)
+					field("token", tr("Device token"), app.token, true)
+				})
+			})
+			controls.Divider()
+			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Field)).Children(func() {
+				ui.Text(tr("Local printers")).Style(controls.Heading)
+				ui.Dynamic(app.printers)
+			})
+			controls.Divider()
+			ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
+				ui.Column().Style(controls.Fill, style.Gap(controls.Unit)).Children(func() {
+					ui.Text(tr("Background printing")).Style(controls.Heading)
+					if app.background {
+						ui.Text(tr("Starts at sign-in · Stays awake on AC when enabled")).Style(controls.Small)
+					} else {
+						ui.Text(tr("Restart and launch at sign-in")).Style(controls.Small)
+					}
+				})
+				if !app.background {
+					controls.Action("install", "Download", tr("Install for this user"), false, func() { app.send(installStation) })
+				}
+			})
+		})
+	})
+}
+
+func (app *panel) printers() {
+	tr := app.tr
+	items := app.devices.Get()
+	if len(items) == 0 {
+		ui.Text(tr("No silent printers available")).Style(controls.Small)
+		return
+	}
+	for index, item := range items {
+		selected := app.selected[item.Name]
+		if selected == nil {
+			selected = ui.NewSignal(false)
+			app.selected[item.Name] = selected
+		}
+		mode, side := "Monochrome", "Simplex"
+		if item.Color {
+			mode = "Color"
+		}
+		if item.Duplex {
+			side = "Duplex"
+		}
+		ui.CheckboxBase(selected).Key("printer-"+strconv.Itoa(index)).Label(item.Name).
+			Style(controls.Row, controls.Target, style.Padding(controls.Inset), style.Gap(controls.Inset),
+				style.BorderWidth(1), style.BorderColor(controls.Border),
+				style.Checked(style.BorderColor(controls.Stroke))).Children(func() {
+			ui.Box().Style(controls.Feedback, style.Width(16), style.Height(16), style.Radius(4), style.Align(style.Center), style.Justify(style.Center),
+				style.Dynamic(func() style.Attr {
+					if selected.Get() {
+						return style.Background(controls.Ink)
+					}
+					return style.Of(style.BorderWidth(1), style.BorderColor(controls.Muted))
+				})).Children(func() {
+				ui.Box().Style(controls.MarkFade, style.Opacity(func() float32 {
+					if selected.Get() {
+						return 1
+					}
+					return 0
+				})).Children(func() { controls.Icon("Check", 12, controls.Paper) })
+			})
+			ui.Text(item.Name).Tooltip(item.Name).Style(controls.Fill, controls.Label, style.FontSize(14), style.SingleLine(true))
+			ui.Text(tr(mode)+" · "+tr(side)).Style(controls.Small, style.NoShrink(true))
+		})
+	}
+}
+
+func (app *panel) jobs() {
+	ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
+			ui.Text(app.tr("Job history")).Style(controls.Title)
+			ui.Column().Style(style.Width(style.Fill), style.BorderColor(controls.Border), style.BorderWidth(1), style.Radius(controls.Radius)).Children(func() {
+				ui.Dynamic(app.historyRows)
+			})
+		})
+	})
+}
+
+func (app *panel) historyRows() {
+	tr := app.tr
+	history := app.records.Get()
+	if len(history) == 0 {
+		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(80, controls.Section), style.Gap(controls.Inset)).Children(func() {
+			controls.Icon("History", 24, controls.Muted)
+			ui.Text(tr("No jobs yet")).Key("empty").Style(controls.Small)
+		})
+		return
+	}
+	ui.Row().Style(controls.Row, style.Padding(controls.Field, controls.Group), style.Background(controls.Surface)).Children(func() {
+		ui.Text(tr("Job number")).Style(controls.Small, style.Width(148))
+		ui.Text(tr("Printer")).Style(controls.Small, controls.Fill)
+		ui.Text(tr("Status")).Style(controls.Small, style.Width(112))
+	})
+	for _, item := range history {
+		controls.Divider()
+		ui.Row().Style(controls.Row, style.Padding(controls.Group)).Children(func() {
+			ui.Text(item.ID).Style(controls.Label, style.Font("monospace"), style.Width(148))
+			ui.Text(item.Printer).Tooltip(item.Printer).Style(controls.Small, controls.Fill, style.SingleLine(true))
+			color := controls.Muted
+			if item.Status == "Completed" && item.Detail == "" {
+				color = controls.Success
+			}
+			label := tr(item.Status)
+			if item.Detail != "" {
+				label += " · " + tr(item.Detail)
+			}
+			ui.Row().Style(style.Align(style.Center), style.Gap(controls.Field), style.Width(112)).Children(func() {
+				ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(color), style.NoShrink(true))
+				ui.Text(label).Style(controls.Label, controls.Fill)
+			})
+		})
+	}
+}
+
+func (app *panel) footer() {
+	tr := app.tr
+	ui.Row().Style(controls.Row, style.NoShrink(true), style.Height(controls.ButtonHeight+2*controls.Inset),
+		style.Padding(0, controls.Section, 0, 0), style.Gap(controls.Section), style.Background(controls.Surface)).Children(func() {
+		ui.Column().Style(controls.Sidebar, style.Justify(style.Center), style.Padding(0, controls.Group)).Children(func() {
+			ui.Show(app.configured.Get, func() {
+				controls.NavigationItem("toggle", func() string {
+					if app.enabled.Get() {
+						return "Pause"
+					}
+					return "Play"
+				}, app.toggleLabel, func() bool { return !app.enabled.Get() }, func() { app.send(togglePrinting) })
+			})
+		})
+		ui.Text(func() string {
+			info := app.state.Get()
+			if info.Warning != "" {
+				return tr(info.Warning)
+			}
+			if info.Activity.key != "" {
+				return info.Activity.format(tr(info.Activity.key))
+			}
+			return tr("Running in the tray")
+		}).Key("notice").Style(controls.Small, controls.Fill, style.MaxLines(2), style.TextColor(func() style.Color {
+			if app.state.Get().Warning != "" {
+				return controls.Error
+			}
+			return controls.Muted
+		}))
+		ui.Show(app.history.Get, func() {
+			controls.Action("tray", "PanelBottomClose", tr("Hide to tray"), false, app.window.Hide)
+		}, func() {
+			controls.Action("save", "Check", tr("Save and enable"), true, func() { app.send(saveSettings) })
+		})
+	})
+}
