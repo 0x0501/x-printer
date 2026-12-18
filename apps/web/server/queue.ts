@@ -1,0 +1,161 @@
+import { and, asc, count, eq, inArray, lt, sql } from "drizzle-orm"
+import { z } from "zod"
+import { compatible, type JobState, type PrintPolicy } from "../domain"
+import { db, devices, jobs, printers } from "./db"
+
+export class HttpError extends Error {
+  constructor(public status: number, code: string) { super(code) }
+}
+
+const deviceId = z.string().trim().min(1).max(128)
+export const claimSchema = z.object({ deviceId })
+export const heartbeatSchema = claimSchema.extend({
+  enabled: z.boolean(),
+  printers: z.array(z.object({
+    name: z.string().trim().min(1).max(256),
+    color: z.boolean(),
+    duplex: z.boolean()
+  })).max(128).refine(list => new Set(list.map(item => item.name)).size === list.length)
+})
+export const eventSchema = claimSchema.extend({
+  id: z.string().length(16),
+  lease: z.uuid(),
+  state: z.enum(["renew", "printing", "completed", "review", "retry"]),
+  detail: z.string().max(2048).nullish()
+})
+type Job = typeof jobs.$inferSelect
+type Event = z.infer<typeof eventSchema>
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
+const live = sql<boolean>`${printers.ready} AND ${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
+const deadline = sql`clock_timestamp() + interval '60 seconds'`
+
+export async function heartbeat(payload: z.infer<typeof heartbeatSchema>) {
+  const { deviceId, ...status } = payload
+  const values = { ...status, seen: sql`now()` }
+  await db.transaction(async tx => {
+    await tx.insert(devices).values({ ...values, id: deviceId })
+      .onConflictDoUpdate({ target: devices.id, set: values })
+    await tx.update(printers).set({ ready: false }).where(eq(printers.deviceId, deviceId))
+    if (status.printers.length) {
+      await tx.insert(printers).values(status.printers.map(item => ({
+        id: crypto.randomUUID(), deviceId, localName: item.name, color: item.color, duplex: item.duplex,
+        ready: status.enabled, seen: sql`clock_timestamp()`
+      }))).onConflictDoUpdate({
+        target: [printers.deviceId, printers.localName],
+        set: { color: sql`excluded.color`, duplex: sql`excluded.duplex`, ready: status.enabled, seen: sql`excluded.seen` }
+      })
+    }
+  })
+}
+
+export function catalog() {
+  return db.select({ id: printers.id, deviceId: printers.deviceId, localName: printers.localName,
+    name: printers.name, enabled: printers.enabled, online: live, color: printers.color,
+    duplex: printers.duplex, seen: printers.seen, timeoutSeconds: printers.timeoutSeconds })
+    .from(printers).orderBy(printers.deviceId, printers.localName)
+}
+
+export function onlinePrinters({ printerId, colorMode }: PrintPolicy) {
+  return db.select({
+    id: printers.id, name: printers.name, duplex: printers.duplex,
+    color: colorMode === "mono" ? sql<boolean>`false` : printers.color
+  }).from(printers).where(and(
+    live, eq(printers.enabled, true),
+    printerId === null ? undefined : eq(printers.id, printerId),
+    colorMode === "color" ? eq(printers.color, true) : undefined
+  )).orderBy(printers.name)
+}
+
+export async function destination(tx: Transaction, id: string, settings: Job["settings"]) {
+  const [printer] = await tx.select().from(printers)
+    .where(and(eq(printers.id, id), live, eq(printers.enabled, true))).for("share")
+  if (!printer || !compatible(printer, settings)) throw new HttpError(409, "capability")
+  return printer
+}
+
+export function transition(state: JobState, event: Event["state"] | "timeout", attempt: number): JobState | null {
+  if (event === "completed" && (state === "printing" || state === "completed" || state === "review")) return "completed"
+  if (event === "review" && (state === "printing" || state === "review")) return "review"
+  if (event === "retry" && (state === "queued" || state === "failed")) return state
+  if (state !== "leased" && state !== "printing") return null
+  if (event === "renew") return state
+  if (event === "printing") return "printing"
+  if (event === "timeout" && state === "printing") return "review"
+  if ((event === "retry" || event === "timeout") && state === "leased") return attempt >= 3 ? "failed" : "queued"
+  return null
+}
+
+async function advance(tx: Transaction, job: Job, event: Event["state"] | "timeout", detail?: string | null) {
+  const next = transition(job.state, event, job.attempt)
+  if (!next) return false
+  const holding = next === "leased" || next === "printing"
+  if (next === job.state && !holding) return true
+  await tx.update(jobs).set({
+    state: next,
+    deadline: holding ? sql`least(${deadline}, ${jobs.leaseLimit})` : null,
+    detail: event === "timeout" ? "lease_timeout" : detail ?? null
+  }).where(eq(jobs.seq, job.seq))
+  return true
+}
+
+export async function reap() {
+  return db.transaction(async tx => {
+    const expired = await tx.select().from(jobs).where(lt(jobs.deadline, sql`now()`)).for("update")
+    for (const job of expired) await advance(tx, job, "timeout")
+    return expired.length > 0
+  })
+}
+
+export async function report(event: Event) {
+  return db.transaction(async tx => {
+    const [job] = await tx.select({ job: jobs, expired: sql<boolean>`${jobs.deadline} <= clock_timestamp()` })
+      .from(jobs).where(and(eq(jobs.id, event.id), eq(jobs.lease, event.lease), eq(jobs.deviceId, event.deviceId))).for("update")
+    if (!job) return false
+    if (job.expired && (event.state === "renew" || event.state === "printing")) return false
+    if (event.state === "printing" && job.job.state === "leased") {
+      if (!job.job.target) return false
+      try {
+        await destination(tx, job.job.target, job.job.settings)
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error
+        await advance(tx, job.job, "retry", "capability")
+        return false
+      }
+    }
+    return advance(tx, job.job, event.state, event.detail)
+  })
+}
+
+export async function claim(id: string) {
+  return db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${id}))`)
+    const [head] = await tx.select().from(jobs).where(and(active, eq(jobs.deviceId, id))).orderBy(asc(jobs.seq)).limit(1).for("update")
+    if (head?.state !== "queued" || !head.target) return null
+    const [printer] = await tx.select().from(printers).where(and(
+      eq(printers.deviceId, id), eq(printers.id, head.target), live, eq(printers.enabled, true)
+    )).for("share")
+    if (!printer || !compatible(printer, head.settings)) return null
+    const lease = crypto.randomUUID()
+    await tx.update(jobs).set({
+      state: "leased", lease, deadline, leaseLimit: sql`clock_timestamp() + interval '10 minutes'`,
+      printer: printer.localName, attempt: head.attempt + 1, detail: null
+    }).where(eq(jobs.seq, head.seq))
+    return { id: head.id, lease, printer: printer.localName, objectKey: head.objectKey, sha256: head.sha256, settings: head.settings }
+  })
+}
+
+export async function resolve(id: string, attempt: number, state: "completed" | "failed" | "queued") {
+  const rows = await db.update(jobs).set({
+    state, lease: null, detail: "admin", deadline: null
+  }).where(and(eq(jobs.id, id), eq(jobs.attempt, attempt), inArray(jobs.state, state === "failed" ? ["queued", "review"] : ["review"])))
+    .returning({ id: jobs.id })
+  if (!rows.length) throw new HttpError(409, "stale")
+}
+
+export async function status(id: string) {
+  const [job] = await db.select().from(jobs).where(eq(jobs.id, id))
+  if (!job) throw new HttpError(404, "missing")
+  const [{ ahead }] = await db.select({ ahead: count() }).from(jobs).where(and(active, eq(jobs.deviceId, job.deviceId ?? ""), lt(jobs.seq, job.seq)))
+  return { id, state: job.state, pages: job.pages, copies: job.settings.copies, createdAt: job.createdAt, ahead, destination: job.destination }
+}

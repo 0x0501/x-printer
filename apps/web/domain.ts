@@ -1,0 +1,55 @@
+import { z } from "zod"
+
+export const papers = ["A4", "A3", "A5", "Letter"] as const
+export const colorModes = ["both", "mono", "color"] as const
+export type ColorMode = typeof colorModes[number]
+export type PrintPolicy = { printerId: string | null; colorMode: ColorMode }
+export const settingsSchema = z.strictObject({
+  kind: z.enum(["docx", "image", "pdf"]),
+  paper: z.enum(papers),
+  orientation: z.enum(["portrait", "landscape"]),
+  color: z.boolean(),
+  copies: z.int().min(1).max(99),
+  duplex: z.boolean(),
+  margin: z.int().min(0).max(50)
+}).refine(value => value.kind === "docx" || (!value.duplex && value.copies === 1 && value.margin === 0))
+
+export type Settings = z.infer<typeof settingsSchema>
+export type Printer = { name: string; color: boolean; duplex: boolean }
+export type Destination = Printer & { id: string }
+export type Access = { name: string; printers: Destination[]; fixedPrinter: boolean; colorMode: ColorMode; expiresAt: string | null }
+export type Code = PrintPolicy & { id: string; name: string; enabled: boolean; startsAt: string; expiresAt: string | null; url: string }
+export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed"
+export type Status = { id: string; state: JobState; pages: number; copies: number; createdAt: string; ahead: number; destination: string | null }
+export type Dashboard = {
+  codes: Code[]
+  printers: (Destination & { deviceId: string; localName: string; enabled: boolean; online: boolean; seen: string; timeoutSeconds: number })[]
+  jobs: { id: string; printer: string | null; state: JobState; createdAt: string; detail: string | null; attempt: number }[]
+}
+
+export function compatible(printer: Printer, settings: Pick<Settings, "color" | "duplex">) {
+  return (!settings.color || printer.color) && (!settings.duplex || printer.duplex)
+}
+
+export function jobColor(mode: ColorMode, settings: Pick<Settings, "kind" | "color">) {
+  return mode === "color" || (mode === "both" && settings.kind === "docx" && settings.color)
+}
+
+export function permitsJob(policy: PrintPolicy, target: string, settings: Settings) {
+  return (policy.printerId === null || policy.printerId === target) && jobColor(policy.colorMode, settings) === settings.color
+}
+
+export function pageNumbers(range: string, total: number) {
+  if (total < 1 || total > 200) return []
+  if (!range) return Array.from({ length: total }, (_, index) => index + 1)
+  const result = new Set<number>()
+  for (const part of range.split(/[,，]/)) {
+    const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(part.trim())
+    if (!match) return []
+    const first = Number(match[1])
+    const last = Number(match[2] ?? first)
+    if (first < 1 || last < first || last > total) return []
+    for (let page = first; page <= last; page++) result.add(page)
+  }
+  return [...result].sort((left, right) => left - right)
+}

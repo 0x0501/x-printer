@@ -1,0 +1,55 @@
+CREATE TABLE IF NOT EXISTS access_codes (
+  id uuid PRIMARY KEY,
+  name text NOT NULL,
+  enabled boolean NOT NULL,
+  starts_at timestamptz NOT NULL,
+  expires_at timestamptz CHECK (expires_at > starts_at)
+);
+CREATE TABLE IF NOT EXISTS devices (
+  id text PRIMARY KEY,
+  enabled boolean NOT NULL,
+  printers jsonb NOT NULL,
+  seen timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS print_jobs (
+  seq bigserial PRIMARY KEY,
+  id text UNIQUE NOT NULL,
+  access uuid NOT NULL REFERENCES access_codes(id),
+  submission uuid UNIQUE NOT NULL,
+  object_key text NOT NULL,
+  sha256 text NOT NULL,
+  settings jsonb NOT NULL,
+  pages int NOT NULL CHECK (pages BETWEEN 1 AND 200),
+  state text NOT NULL CHECK (state IN ('queued','leased','printing','review','completed','failed')),
+  attempt int NOT NULL DEFAULT 0,
+  lease uuid,
+  deadline timestamptz,
+  device_id text,
+  printer text,
+  detail text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS print_fifo ON print_jobs(seq) WHERE state IN ('queued','leased','printing','review');
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS lease_limit timestamptz;
+CREATE TABLE IF NOT EXISTS printers (
+  id uuid PRIMARY KEY,
+  device_id text NOT NULL REFERENCES devices(id),
+  local_name text NOT NULL,
+  name text NOT NULL DEFAULT '',
+  enabled boolean NOT NULL DEFAULT false,
+  ready boolean NOT NULL,
+  color boolean NOT NULL,
+  duplex boolean NOT NULL,
+  seen timestamptz NOT NULL,
+  timeout_seconds integer NOT NULL DEFAULT 45 CHECK (timeout_seconds BETWEEN 20 AND 3600),
+  UNIQUE(device_id, local_name),
+  CHECK (NOT enabled OR length(trim(name)) > 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS public_printer_names ON printers(lower(name)) WHERE enabled;
+ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS printer_id uuid REFERENCES printers(id) ON DELETE RESTRICT;
+ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS color_mode text NOT NULL DEFAULT 'both' CHECK (color_mode IN ('both', 'mono', 'color'));
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS target uuid REFERENCES printers(id);
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS destination text;
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_per_client ON print_jobs(device_id) WHERE state IN ('leased','printing','review');
+DROP INDEX IF EXISTS single_active_job;
+CREATE INDEX IF NOT EXISTS device_fifo ON print_jobs(device_id, seq) WHERE state IN ('queued','leased','printing','review');
