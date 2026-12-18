@@ -22,6 +22,8 @@ func testPanel(worker *station, profile config) *panel {
 		state:        ui.NewSignal(&snapshot),
 		preferences:  ui.NewSignal(preferences{Language: "en", Theme: "system"}),
 		tokenVisible: ui.NewSignal(false),
+		formError:    ui.NewSignal(""),
+		history:      ui.NewSignal(false),
 	}
 }
 
@@ -38,16 +40,18 @@ func TestPrintingStatusAndTray(test *testing.T) {
 		{"rejected", connection{state: unauthorized}, true, "Check device name and token", "Printing unavailable", ""},
 		{"rejected while paused", connection{state: unauthorized}, false, "Check device name and token", "Printing unavailable", ""},
 		{"offline", connection{state: disconnected}, true, "Connection failed", "Reconnecting…", "Pause printing"},
+		{"offline while paused", connection{state: disconnected}, false, "Connection failed", "Reconnecting…", "Resume printing"},
 		{"no printer", connection{state: connected}, true, "Connected to server", "Waiting for a printer", "Pause printing"},
-		{"paused", connection{state: connected, printers: 1}, false, "Connected to server", "Printing paused", "Resume printing"},
-		{"ready", connection{state: connected, printers: 1}, true, "Connected printers", "Running in the background", "Pause printing"},
+		{"paused without printers", connection{state: connected}, false, "Connected to server", "", "Resume printing"},
+		{"paused", connection{state: connected, printers: 1}, false, "Connected to server", "", "Resume printing"},
+		{"ready", connection{state: connected, printers: 1}, true, "Connected printers", "", "Pause printing"},
 	} {
 		test.Run(item.name, func(test *testing.T) {
 			profile := testProfile()
 			profile.Enabled = item.enabled
 			worker := &station{state: status{Connection: item.link}}
 			app := testPanel(worker, profile)
-			if item.link.heading(item.enabled).key != item.heading || item.link.idleMessage(item.enabled) != item.footer {
+			if item.link.heading(item.enabled).key != item.heading || app.footerMessage() != item.footer {
 				test.Fatal("inconsistent connection and printing status")
 			}
 			want := []string{"Open X Printer"}
@@ -71,6 +75,27 @@ func TestPrintingStatusAndTray(test *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFooterPrioritizesWarningsAndJobProgress(test *testing.T) {
+	info := status{
+		Connection: connection{state: connected, printers: 1},
+		Activity:   notice{key: "Printing", job: "0123456789ABCDEF", detail: "Office"},
+	}
+	app := testPanel(&station{state: info}, testProfile())
+	if app.footerMessage() != "0123456789ABCDEF · Printing · Office" {
+		test.Fatal("missing job progress")
+	}
+	info.Warning = "Worker stopped. Restart the app."
+	app.state.Set(&info)
+	app.formError.Set("Check connection settings")
+	if app.footerMessage() != "Check connection settings" {
+		test.Fatal("settings validation should take priority")
+	}
+	app.history.Set(true)
+	if app.footerMessage() != info.Warning {
+		test.Fatal("history should show station warnings before job progress")
 	}
 }
 

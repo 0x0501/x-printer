@@ -19,7 +19,8 @@ const (
 	ButtonInset  = 10
 	ButtonGap    = 6
 	Height       = 9 * Unit
-	CaptionSize  = 11 * Unit
+	CaptionSize  = 10 * Unit
+	FooterHeight = 11 * Unit
 	BrandSize    = 5 * Unit
 	SidebarWidth = 49 * Unit
 	Radius       = 6
@@ -69,6 +70,7 @@ var (
 		style.BorderWidth(0, 1, 0, 0), style.BorderColor(Border))
 	Outline     = ActionStyle{style.Of(style.Background(Paper), style.BorderWidth(1), style.BorderColor(Stroke)), Ink}
 	Primary     = ActionStyle{style.Of(style.Background(Ink), style.Hover(style.Background(pair("#383838", "#cccccc")))), Paper}
+	Ghost       = ActionStyle{style.Hover(style.Background(Hover)), Ink}
 	DangerGhost = ActionStyle{style.Hover(style.Background(pair("#ffebeb", "#3c1618"))), Error}
 	icons       = loadIcons()
 )
@@ -146,6 +148,26 @@ func Action(key, name, label string, variant ActionStyle, click func()) {
 	ui.ButtonBase().Key(key).Label(label).OnClick(click).Style(Button, variant.skin, Feedback).Children(func() {
 		Icon(name, 14, variant.color)
 		ui.Text(label).Style(Label, style.TextColor(variant.color), style.SingleLine(true))
+	})
+}
+
+func GhostAction(key string, name, label func() string, variant ActionStyle, compact func() bool, click func()) ui.Element {
+	return ui.ButtonBase().Key(key).Label(label).OnClick(click).Tooltip(func() string {
+		if compact() {
+			return label()
+		}
+		return ""
+	}).Style(Button, variant.skin, Feedback, style.Dynamic(func() style.Attr {
+		if compact() {
+			return style.Padding(0, Field, 0, ButtonInset)
+		}
+		return style.Padding(0, ButtonInset)
+	})).Children(func() {
+		ui.Icon(func() *ui.SVG { return icons[name()] }).
+			Style(style.Width(14), style.Height(14), style.TextColor(variant.color), style.NoShrink(true))
+		ui.Show(func() bool { return !compact() }, func() {
+			ui.Text(label).Style(Label, style.TextColor(variant.color), style.SingleLine(true))
+		})
 	})
 }
 

@@ -49,16 +49,12 @@ func (link connection) idleMessage(enabled bool) string {
 		return "Set up the station to print"
 	case link.state == unauthorized:
 		return "Printing unavailable"
-	case !enabled:
-		return "Printing paused"
-	case link.state == connecting:
-		return ""
 	case link.state == disconnected:
 		return "Reconnecting…"
-	case link.printers == 0:
+	case link.state == connected && enabled && link.printers == 0:
 		return "Waiting for a printer"
 	default:
-		return "Running in the background"
+		return ""
 	}
 }
 
@@ -121,15 +117,6 @@ func (app *panel) navigation() {
 		style.Padding(controls.Section, controls.Group, controls.Field), style.Background(controls.Surface)).Children(func() {
 		app.tab("settings", "Settings2", "Station settings", false)
 		app.tab("history", "ListChecks", "Job history", true)
-		ui.Show(app.canTogglePrinting, func() {
-			ui.Box().Style(style.Grow(1))
-			controls.NavigationItem("toggle", func() string {
-				if app.profile.Get().Enabled {
-					return "Pause"
-				}
-				return "Play"
-			}, app.toggleLabel, func() bool { return !app.profile.Get().Enabled }, func() { app.send(togglePrinting) })
-		})
 	})
 }
 
@@ -179,15 +166,15 @@ func (app *panel) settings() {
 					app.tokenField()
 				})
 			})
-			if app.simulated {
-				ui.Text(tr("Simulation only · Jobs are saved as PDFs")).Style(controls.Small)
-				return
-			}
 			controls.Divider()
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Field)).Children(func() {
 				ui.Text(tr("Local printers")).Style(controls.Heading)
 				ui.Dynamic(app.printers)
 			})
+			if app.simulated {
+				ui.Text(tr("Simulation only · Jobs are saved as PDFs")).Style(controls.Small)
+				return
+			}
 			controls.Divider()
 			ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
 				ui.Column().Style(controls.Fill, style.Gap(controls.Unit)).Children(func() {
@@ -300,32 +287,64 @@ func (app *panel) warning() string {
 	return app.state.Get().Warning
 }
 
+func (app *panel) footerMessage() string {
+	if message := app.warning(); message != "" {
+		return app.tr(message)
+	}
+	info := app.state.Get()
+	if info.Activity.key != "" {
+		return info.Activity.format(app.tr(info.Activity.key))
+	}
+	return app.tr(info.Connection.idleMessage(app.profile.Get().Enabled))
+}
+
+func (app *panel) printingControls() {
+	const labelWidth, noticeWidth = 40 * controls.Unit, 24 * controls.Unit
+	row := ui.Row().Style(controls.Fill, style.Align(style.Center), style.Gap(controls.Inset))
+	size := row.Size()
+	row.Children(func() {
+		ui.Show(app.canTogglePrinting, func() {
+			compact := func() bool {
+				width := size.Get().Width
+				return width < labelWidth || (width < labelWidth+noticeWidth && app.footerMessage() != "")
+			}
+			icon := func() string {
+				if app.profile.Get().Enabled {
+					return "Pause"
+				}
+				return "Play"
+			}
+			controls.GhostAction("toggle", icon, app.toggleLabel, controls.Ghost, compact, func() { app.send(togglePrinting) }).
+				Style(style.Margin(0, 0, 0, -controls.Inset))
+		})
+		ui.Text(app.footerMessage).Key("notice").Tooltip(app.footerMessage).
+			Style(controls.Small, controls.Fill, style.MaxLines(2), style.TextColor(func() style.Color {
+				if app.warning() != "" {
+					return controls.Error
+				}
+				return controls.Muted
+			}))
+	})
+}
+
 func (app *panel) footer() {
 	tr := app.tr
-	ui.Row().Style(controls.Row, style.NoShrink(true), style.Height(controls.ButtonHeight+2*controls.Field),
-		style.Padding(0, controls.Section, 0, 0), style.Gap(controls.Section), style.Background(controls.Surface)).Children(func() {
+	footer := ui.Row().Style(controls.Row, style.NoShrink(true), style.Height(controls.FooterHeight),
+		style.Padding(0, controls.Section, 0, 0), style.Gap(controls.Section), style.Background(controls.Surface))
+	size := footer.Size()
+	footer.Children(func() {
 		app.preferenceControls()
-		ui.Text(func() string {
-			if message := app.warning(); message != "" {
-				return tr(message)
-			}
-			info := app.state.Get()
-			if info.Activity.key != "" {
-				return info.Activity.format(tr(info.Activity.key))
-			}
-			return tr(info.Connection.idleMessage(app.profile.Get().Enabled))
-		}).Key("notice").Style(controls.Small, controls.Fill, style.MaxLines(2), style.TextColor(func() style.Color {
-			if app.warning() != "" {
-				return controls.Error
-			}
-			return controls.Muted
-		}))
+		app.printingControls()
 		ui.Show(app.history.Get, func() {
 			controls.Action("tray", "PanelBottomClose", tr("Hide to tray"), controls.Outline, app.window.Hide)
 		}, func() {
 			ui.Show(app.hasEdits, func() {
 				ui.Row().Style(style.Gap(controls.Field), style.NoShrink(true)).Children(func() {
-					controls.Action("cancel", "X", tr("Cancel edits"), controls.DangerGhost, app.restoreSettings)
+					compact := func() bool {
+						return size.Get().Width-controls.SidebarWidth < 128*controls.Unit && app.footerMessage() != ""
+					}
+					controls.GhostAction("cancel", func() string { return "X" }, func() string { return tr("Cancel edits") },
+						controls.DangerGhost, compact, app.restoreSettings)
 					controls.Action("save", "Check", tr("Save and enable"), controls.Primary, func() { app.send(saveSettings) })
 				})
 			})
