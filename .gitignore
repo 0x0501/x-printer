@@ -2,6 +2,9 @@ node_modules/
 dist/
 apps/native/*.syso
 apps/native/.mygo/
+apps/edge/.wrangler/
+apps/edge/.env.*
+apps/edge/.dev.vars*
 .env
 .env.local
 .local/

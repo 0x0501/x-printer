@@ -1,13 +1,15 @@
 {
   "name": "x-printer",
   "private": true,
-  "workspaces": ["apps/web", "apps/native"],
+  "workspaces": ["apps/web", "apps/native", "apps/edge"],
   "scripts": {
     "setup": "bun scripts/setup.ts",
     "icons": "bun apps/web/scripts/icons.tsx",
     "build": "bun run --cwd apps/web build",
     "start": "bun run --cwd apps/web start",
-    "check": "bun run --cwd apps/web check",
+    "check": "bun run --cwd apps/web check && bun run --cwd apps/edge check",
+    "edge:deploy": "bun run --cwd apps/edge deploy",
+    "edge:dry-run": "bun run --cwd apps/edge dry-run",
     "native": "cd apps/native && go run -mod=readonly .",
     "native:dev": "bun run --cwd apps/native dev",
     "native:build": "bun run --cwd apps/native build",
