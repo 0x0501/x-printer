@@ -1,0 +1,123 @@
+# X Printer
+
+Scan a QR code, choose a destination, preview a document, and send it to a Windows printer. Users can track jobs with a 16-character reference. Only administrators sign in. A single server can serve multiple sites.
+
+## Deploy on a VPS
+
+Point a DNS hostname at the server and allow inbound TCP 80 and 443. From a clean copy of the repository, copy `.env.example` to `.env` and set the domain and five independent secrets. Then run
+
+```sh
+docker compose up -d --wait
+```
+
+Open `https://YOUR_DOMAIN/admin`. Install the Windows app on each print station, select local printers, then give each printer a unique public name and enable it in the dashboard. Create a QR code for one printer or all published printers, choose a color mode and run a test job.
+
+The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `assets/brand` | Original brand paths on the rounded white application tile |
+| `apps/web/src/routes` | Entry, tracking and administration pages |
+| `apps/web/src/components` | Application shell, shared controls and shadcn React components in `ui` |
+| `apps/web/src/features` | Print workspace and administrator forms |
+| `apps/web/src/document` | Document import, editing, preview and PDF export |
+| `apps/web/src/styles` | Theme tokens, layout and page styles |
+| `apps/web/server` | Authentication, API, scheduling, database and verification |
+| `apps/web/e2e` | Agent Browser and MyGo Automation scenarios |
+| `apps/native` | Windows controller, view, worker, printer adapter, storage and startup |
+| `apps/native/internal/controls` | MyGo layout tokens, buttons and Lucide rendering |
+| `apps/native/assets` | Embedded translations, Lucide paths, PNGs and Windows icon |
+| `deploy` | VPS guide, gateway, startup scripts and deployment checks |
+
+## Design and icons
+
+The header has separate language and theme menus on the web and Windows. Choose Simplified Chinese or English to change the interface in place. Auto follows the system appearance, including changes while the app is open. Light and Dark override it until Auto is selected again. Paper previews and QR codes keep their white backgrounds in both modes.
+
+Each browser stores its choices locally and shares them across tabs. Each Windows station saves preferences separately from the encrypted printer profile in SQLite. Changing either preference leaves pending edits and the print queue intact.
+
+Web and Windows use a 4-unit spacing scale. Use 4 for closely associated text, 8 between a label and control, 12 inside controls, 16 between fields and 24 between sections. The desktop header and sidebar share a 196-unit boundary. See `apps/web/src/styles/tokens.css` and `apps/native/internal/controls/theme.go`.
+
+Desktop actions use shadcn New York small button spacing on both platforms. The button is 32 units tall with 10 units of horizontal padding and a 6-unit gap between icon and label. Mobile actions use the default 36-pixel height, 12-pixel padding and 8-pixel gap, with the hit area extended to at least 44 pixels. Keep the icon and label inside one clickable button. Show one or two row actions directly and group three or more in a single menu.
+
+Navigation, document previews, job state updates and keyboard focus change in place. Pointer-opened menus expand from their trigger, while dialogs fade in without moving. Reduced motion keeps color and opacity feedback. The [interaction audit](plans/README.md) records the decisions and verification steps.
+
+After changing `assets/brand/app-icon.svg` or the Lucide selection in `apps/web/scripts/icons.tsx`, run `bun run icons` at the root and include the generated resources with the change. The script renders the same SVG at nine sizes for the Windows ICO, produces separate PNGs for the tray, window and browser, and serializes the Lucide components for MyGo. The Go release build consumes the generated files directly.
+
+## Desktop and Web
+
+- The Windows x64 download is `x-printer.exe`. One Go application runs the frameless MyGo window, tray, goprint worker and SQLite outbox. Windows DPAPI protects the saved settings. The app connects outbound and listens on no local HTTP port.
+- The Web application uses TanStack Start, React, TanStack Query, Zustand, Tailwind CSS, shadcn components and Paraglide. The default locale is Simplified Chinese. English is available from the header. Both clients use Lucide icons.
+- Bun hosts the API, Better Auth, self-hosted Cap, WebSockets and in-memory rate limits. PostgreSQL and Drizzle hold the authoritative queue. RustFS holds private PDF objects. The VPS image contains all three services. Caddy handles public HTTPS.
+
+| Input | Browser processing | Available settings |
+| --- | --- | --- |
+| Word `.docx` | canvas-editor with DOCX import, editing and paginated raster export | Paper, orientation, pages, copies, duplex, uniform margins and color |
+| PDF | PDF.js preview and pdf-lib export, preserving vectors where possible | Paper, orientation and pages |
+| PNG, JPEG, WebP | Browser image decoding and scaled PDF export | Paper, orientation and pages |
+
+Each QR code allows **Monochrome and color**, **Monochrome only** or **Color only**. A link for a specific printer selects it automatically. If it goes offline or is disabled, the link cannot send a job to another printer. All-printer links show every enabled, healthy destination compatible with the link. See [printer and QR access](deploy/README.md#5-publish-printers-and-qr-codes).
+
+PDF and image jobs use one single-sided copy, monochrome by default and color on color-only links. Word options reflect the link and the selected printer. Supported paper sizes are A3, A4, A5 and Letter. The local driver must accept the requested size. Pages are one-based, for example `1-3,5,8`. Files and generated PDFs are limited to 30 MiB each, 200 pages per document and 500 pages including copies. Convert legacy `.doc` files to `.docx` first. Check the preview for complex layouts, text boxes, missing fonts and page breaks. Unlock encrypted PDFs before importing them.
+
+## Local development
+
+Use a separate checkout for development. The development and production environment files have different purposes. Run the following commands from the repository root with Bun, Node.js and Docker Compose installed.
+
+```powershell
+bun install --frozen-lockfile
+bun run setup
+docker compose -f compose.dev.yaml up -d --wait
+bun run build
+bun run start
+```
+
+`bun run setup` creates `.env` from `.env.dev.example` with random secrets. It will not overwrite an existing file. The development stack only starts PostgreSQL and RustFS, bound to loopback. Open `http://localhost:3000/admin` and use the generated credentials. Rebuild and restart the server after changing the frontend. For a separate phone or Windows machine, use a reachable origin and signed download endpoint. The production Compose stack handles both from one domain.
+
+### Windows development
+
+On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. The script runs the MyGo CLI pinned in `go.mod`. It rebuilds the app when Go sources change. Stop it with Ctrl+C or **Quit** in the tray menu.
+
+The development app stores its settings, logs and queue under `apps/native/.mygo/`. Configure the development server address, a distinct device name and the development device token in the window. Use a test printer and leave startup registration to the release executable. `bun run native` still starts the ordinary client without the watcher.
+
+## Build Windows x64
+
+Use Windows x64 and Go 1.27.3 or newer. The first build downloads the Go modules listed in `apps/native/go.mod`. From the repository root, run `bun run native:build` or use Go directly in PowerShell.
+
+```powershell
+Set-Location apps/native
+$env:CGO_ENABLED = "0"
+go tool rsrc -arch amd64 -ico assets/app-icon.ico -o printer_windows_amd64.syso
+go build -mod=readonly -trimpath -tags mygo_noinspector -ldflags="-H windowsgui -s -w" -o dist/x-printer.exe .
+Set-Location ../..
+```
+
+Distribute `apps/native/dist/x-printer.exe`. The executable includes SQLite and Lucide resources. It uses the Windows PDF renderer, print spooler and installed printer drivers. No separate PDF reader, runtime, database installation or compiler is required on the station. The optional Startup fallback runs a supervisor from the same executable.
+
+The client leaves monochrome-only drivers in their default color mode. For a color-capable printer, it explicitly requests monochrome or color according to the job. A driver rejecting the requested settings stops submission. The client never rasterizes documents to force grayscale. The test-only Microsoft PDF queue uses the driver's default color mode for monochrome requests.
+
+## Verification
+
+Start the development services and build Web first. Browser tests use agent-browser and Chrome. The combined test requires a Windows account that can create file-backed printer queues and a working Microsoft Print to PDF driver.
+
+```powershell
+bun run check
+bun run e2e
+bun run e2e:native
+Set-Location apps/native
+$env:CGO_ENABLED = "0"
+go mod verify
+go vet -tags virtual ./...
+go test ./...
+go test -tags virtual -count=1 ./...
+Set-Location ../..
+```
+
+`apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
+
+The native suite starts two MyGo tray clients with separate SQLite files and temporary Windows queues using the Microsoft Print to PDF driver. `apps/web/e2e/desktop.ts` builds the matching MyGo Automation CLI, connects to distinct local sockets, inspects the native control trees and drives settings, validation, printer selection, pause, resume and history. It also captures both languages. The combined test checks routing, PDF output, pixels, orientation and receipt replay. Find local screenshots and test artifacts under `.local/e2e/`. The release excludes the automation plugin, inspector and virtual queue creation.
+
+After a release build, run `$env:X_PRINTER_TEST_SUPERVISOR = "1"` and `go test -run TestSupervisor -count=1 .` in `apps/native` to exercise crash recovery. The test copies the release into an isolated profile, stops its child and waits for the replacement's heartbeat. It does not register a startup entry.
+
+GitHub Actions builds the Windows executable and tests the server image before publishing it to GHCR on default-branch or version-tag pushes. See `.github/workflows/` for the release jobs.
