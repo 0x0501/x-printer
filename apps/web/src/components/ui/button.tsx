@@ -70,7 +70,7 @@ function Button({
       {caption ? <>{children}<span>{label}</span></> : children}
     </Comp>
   )
-  if (caption || props["aria-haspopup"] === "menu") return control
+  if (caption || props.title || props["aria-haspopup"] === "menu") return control
   return <Hint label={label}>{control}</Hint>
 }
 

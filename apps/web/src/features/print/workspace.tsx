@@ -1,13 +1,14 @@
 import type { CapWidget } from "@cap.js/widget"
 import { useNavigate } from "@tanstack/react-router"
 import { FileText, Image, LoaderCircle, Minus, Plus, Printer, Replace, ShieldCheck, Upload, X } from "lucide-react"
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { create } from "zustand"
 import { compatible, jobColor, maxMargin, pageMargins, pageNumbers, papers, type Access, type Destination, type Settings } from "../../../domain"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { NativeSelect } from "@/components/ui/native-select"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import type { DocumentPreviewProps } from "@/document"
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
@@ -134,13 +135,28 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
   const [drag, setDrag] = useState(false)
   const submission = useRef("")
   const picker = useRef<HTMLInputElement>(null)
+  const panel = useRef<HTMLDialogElement>(null)
+  const hasPrinters = access.printers.length > 0
   const printer = access.fixedPrinter ? access.printers[0] : access.printers.find(item => item.id === target)
   const settings = { ...draft, color: jobColor(access.colorMode, draft) }
   const word = !!file && settings.kind === "docx"
   const pages = pageNumbers(custom ? range || " " : "", preview?.pages ?? 0)
   const tooMany = (preview?.pages ?? 0) > 200 || pages.length * settings.copies > 500
-  const unavailable = printer ? !compatible(printer, settings) : !!target && !access.fixedPrinter
+  const unavailable = printer ? !compatible(printer, settings) : hasPrinters && !!target && !access.fixedPrinter
   const problem = disconnected ? m.network() : tooMany ? m.pages_limit() : preview && !pages.length ? m.bad_range() : unavailable ? m.no_mode() : ""
+
+  useLayoutEffect(() => {
+    const dialog = panel.current
+    if (!file || !dialog) return
+    const compact = matchMedia("(max-width: 840px)")
+    const sync = () => {
+      dialog.close()
+      dialog.open = !compact.matches
+    }
+    sync()
+    compact.addEventListener("change", sync)
+    return () => compact.removeEventListener("change", sync)
+  }, [file])
 
   useEffect(() => {
     if (access.fixedPrinter) setTarget("")
@@ -215,10 +231,22 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
       setSending(false)
     }
   }
-  const online = access.printers.length > 0 && !disconnected
-  const availability = <span className={online ? "status good" : "status"}>
-    {online ? m.online({ count: access.printers.length }) : m.offline()}
-  </span>
+  const availability = hasPrinters && !disconnected && <span className="status good">{m.online({ count: access.printers.length })}</span>
+  const printAction = <Button className="print-trigger" label={m.doc_print()} caption aria-haspopup="dialog"
+    disabled={sending} onClick={() => panel.current?.showModal()}><Printer /></Button>
+  const destination = <div className="destination">
+    <label htmlFor="destination">{m.printer()}</label>
+    <div className="icon-input"><Printer />{access.fixedPrinter || !hasPrinters ?
+      <output id="destination">{printer ? destinationLabel(printer) : m.offline()}</output> :
+      <NativeSelect id="destination" value={printer?.id ?? ""} disabled={sending}
+        onChange={event => {
+          setTarget(event.target.value)
+          setError("")
+        }}>
+        <option value="" disabled>{m.select_printer()}</option>
+        {access.printers.map(item => <option key={item.id} value={item.id}>{destinationLabel(item)}</option>)}
+      </NativeSelect>}</div>
+  </div>
   return <div className={file ? "desk" : "desk intake panel"}>
       <h1 className="sr-only">{m.ready()}</h1>
       <section className="upload">
@@ -240,29 +268,23 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
         </div> : <div className="preview" inert={sending}>
           <Suspense fallback={<Busy />}>
             <Preview file={file} paper={settings.paper} orientation={settings.orientation} margin={settings.margin}
-              locale={locale} onReady={setPreview} onError={setError} />
+              locale={locale} action={printAction} onReady={setPreview} onError={setError} />
           </Suspense>
         </div>}
       </section>
-      <section className="settings">
-        <div className="settings-body">
-        {file && <div className="settings-title">
+      {file ? <dialog className="settings" ref={panel} aria-label={m.settings()}
+        onCancel={event => { if (sending) event.preventDefault() }}
+        onClick={event => {
+          const dialog = event.currentTarget
+          if (!sending && event.target === dialog && event.clientY < dialog.getBoundingClientRect().top) dialog.close()
+        }}>
+        <div className="settings-title">
           <h2 className="truncate" title={access.name}>{access.name}</h2>{availability}
-        </div>}
-        <div className="destination">
-          <label htmlFor="destination">{m.printer()}</label>
-          <div className="icon-input"><Printer />{access.fixedPrinter ?
-            <output id="destination">{printer ? destinationLabel(printer) : m.offline()}</output> :
-            <NativeSelect id="destination" value={printer?.id ?? ""} disabled={sending || !access.printers.length}
-            onChange={event => {
-              setTarget(event.target.value)
-              setError("")
-            }}>
-            <option value="" disabled>{access.printers.length ? m.select_printer() : m.offline()}</option>
-            {access.printers.map(item => <option key={item.id} value={item.id}>{destinationLabel(item)}</option>)}
-          </NativeSelect>}</div>
+          <Button className="print-close" variant="ghost" label={m.doc_close()} title={m.doc_close()} disabled={sending} onClick={() => panel.current?.close()}><X /></Button>
         </div>
-        {file && <fieldset disabled={sending}>
+        <ScrollArea className="settings-scroll" contentClassName="settings-body">
+        {destination}
+        <fieldset disabled={sending}>
           <legend>{m.settings()}</legend>
           <div className="setting"><label htmlFor="paper">{m.paper()}</label>
             <NativeSelect id="paper" value={settings.paper} onChange={event => update({ paper: event.target.value as Settings["paper"] })}>
@@ -292,9 +314,9 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
                 <Button variant="ghost" label={m.more_copies()} disabled={settings.copies >= 99} onClick={() => update({ copies: settings.copies + 1 })}><Plus /></Button>
               </div></div>
           </>}
-        </fieldset>}
-        </div>
-        {file ? <div className="send">
+        </fieldset>
+        </ScrollArea>
+        <div className="send">
           <Verification key={challenge} onToken={setToken} locale={locale} />
           <ErrorText text={error || problem} />
           <div className="submit-row">
@@ -304,9 +326,12 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
               {sending ? <LoaderCircle className="animate-spin" /> : <Printer />}
             </Button>
           </div>
-        </div> : <div className="panel-footer">
+        </div>
+      </dialog> : <section className="settings">
+        <div className="settings-body">{destination}</div>
+        <div className="panel-footer">
           {problem ? <ErrorText text={problem} /> : <div className="hint"><ShieldCheck size={16} />{m.safe()}</div>}
-        </div>}
-      </section>
+        </div>
+      </section>}
     </div>
 }

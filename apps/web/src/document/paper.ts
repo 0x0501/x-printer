@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { maxMargin, pageMargins, type Margins, type Settings } from '../../domain'
 
 export type DocumentPreviewProps = {
@@ -6,6 +7,7 @@ export type DocumentPreviewProps = {
   orientation: 'portrait' | 'landscape'
   margin: Settings['margin']
   locale: 'zh' | 'en'
+  action: ReactNode
   onReady: (api: { pages: number; exportPdf: (pages: number[]) => Promise<Blob> } | null) => void
   onError: (message: 'bad_file' | 'doc_locked' | 'doc_invalid' | 'doc_export') => void
 }

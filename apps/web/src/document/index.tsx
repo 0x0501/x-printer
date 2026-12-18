@@ -233,6 +233,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
           <Tool icon={fitPage ? MoveHorizontal : Maximize} label={fitPage ? m.doc_width() : m.doc_fit()}
             onClick={() => setZoom(fitPage ? 'width' : 'page')} />
         </div>
+        {props.action}
       </div>
       {!showPaper && (
         <div className="xp-message" role={error ? 'alert' : 'status'}>

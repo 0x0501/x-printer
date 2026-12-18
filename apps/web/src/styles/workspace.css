@@ -28,14 +28,22 @@
 .file-bar h2 { min-width: 0; flex: 1; justify-content: start; font-size: 14px; font-weight: 500; }
 .file-bar svg { color: var(--color-muted-foreground); width: 16px; }
 .preview { flex: 1; overflow: hidden; }
-.desk:not(.intake) .settings { border-left: 1px solid var(--color-border); }
-.settings-body { padding: 0 var(--panel-pad) var(--panel-pad); flex: 1; overflow-y: auto; scrollbar-width: thin; }
-.settings-title { height: 52px; border-bottom: 1px solid var(--color-border); margin-inline: calc(-1 * var(--panel-pad)); padding-inline: var(--panel-pad); }
+.print-trigger, .print-close, dialog.settings:not([open]) { display: none; }
+dialog.settings {
+  position: static; width: 100%; max-width: none; max-height: none; margin: 0; padding: 0; height: 100%;
+  border-left: 1px solid var(--color-border); background: var(--color-background); color: inherit; overflow: hidden;
+}
+.settings-scroll { flex: 1; }
+.settings-scroll > [data-slot="scroll-area-viewport"] { scroll-padding-block: var(--field-gap); }
+.settings-body { padding: 0 var(--panel-pad) var(--panel-pad); }
+.settings-title { flex: none; height: 52px; border-bottom: 1px solid var(--color-border); padding-inline: var(--panel-pad); }
+.settings-title h2 { flex: 1; }
 .destination { display: grid; gap: var(--field-gap); margin-top: var(--section-gap); }
 .destination .icon-input > svg { z-index: 1; }
 .destination select { padding-left: calc(9 * var(--spacing)); text-overflow: ellipsis; height: var(--control-height); }
 .destination output {
-  display: block; padding: var(--field-gap) var(--control-pad) var(--field-gap) calc(9 * var(--spacing));
+  display: flex; align-items: center; min-height: var(--control-height);
+  padding: var(--field-gap) var(--control-pad) var(--field-gap) calc(9 * var(--spacing));
   background: var(--color-secondary); border-radius: var(--radius-md); overflow-wrap: anywhere;
 }
 .settings fieldset { --label-width: 88px; display: grid; min-width: 0; gap: var(--group-gap); margin-top: var(--section-gap); }
@@ -107,16 +115,31 @@ cap-widget {
   .send { gap: var(--field-gap); padding-block: var(--control-pad); }
 }
 @media (max-width: 840px) {
-  .desk:not(.intake) { display: block; height: auto; }
-  .desk:not(.intake) .settings { border-left: none; border-top: 1px solid var(--color-border); }
-  .file-bar { padding-right: var(--field-gap); }
+  .desk:not(.intake) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  .file-bar, .settings-title { gap: 0; padding-right: var(--field-gap); height: 48px; min-height: 48px; }
+  .file-bar h2, .settings-title h2 { margin-right: var(--field-gap); }
+  .print-trigger, .print-close { display: inline-flex; }
+  dialog.settings {
+    position: fixed; inset: auto 0 0; border: none; border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    height: auto; max-height: 75dvh; box-shadow: var(--shadow-modal);
+  }
+  dialog.settings::backdrop { background: var(--scrim); }
+  .settings-scroll { flex: 0 1 auto; display: flex; flex-direction: column; }
+  .settings-scroll > [data-slot="scroll-area-viewport"] { height: auto; overscroll-behavior: contain; }
+  @media (prefers-reduced-motion: no-preference) {
+    dialog.settings:modal { transition: translate var(--drawer-motion); }
+    @starting-style { dialog.settings:modal { translate: 0 100%; } }
+  }
   .intake { margin-block: var(--section-gap); }
   .drop { padding-block: calc(10 * var(--spacing)); }
   .drop p span { display: none; }
-  .preview { flex: auto; height: clamp(320px, 44svh, 500px); }
-  .settings-body { overflow: visible; }
   .destination, .settings fieldset { margin-top: var(--group-gap); }
-  .send { padding-bottom: calc(var(--section-gap) + env(safe-area-inset-bottom)); }
+  .settings fieldset { gap: var(--control-pad); }
+  .settings legend { padding-block: var(--control-pad); }
+  .send { padding-bottom: calc(var(--group-gap) + env(safe-area-inset-bottom)); gap: var(--field-gap); }
+}
+@media (max-height: 480px) {
+  .send { padding-block: var(--field-gap); gap: var(--spacing); }
 }
 @media (max-width: 400px) {
   .settings fieldset { --label-width: 76px; }
