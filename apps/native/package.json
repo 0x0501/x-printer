@@ -2,7 +2,9 @@
   "name": "@x-printer/native",
   "private": true,
   "scripts": {
-    "dev": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false\" X_PRINTER_DB=.mygo/queue.sqlite3 go tool mygo dev",
+    "dev": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false -tags=simulator\" X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go tool mygo dev",
+    "dev:system": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false\" X_PRINTER_DB=.mygo/queue.sqlite3 go tool mygo dev",
+    "simulate": "CGO_ENABLED=0 X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go run -mod=readonly -tags simulator . --simulate",
     "build": "CGO_ENABLED=0 go tool rsrc -arch amd64 -ico assets/app-icon.ico -o printer_windows_amd64.syso && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -tags mygo_noinspector -ldflags='-H windowsgui -s -w' -o dist/x-printer.exe .",
     "test": "go test -mod=readonly ./..."
   }

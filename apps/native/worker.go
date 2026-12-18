@@ -53,9 +53,14 @@ type status struct {
 	Printers   []printer
 }
 
+type printBackend interface {
+	discover(context.Context) ([]printer, error)
+	print(context.Context, string, []byte, goprint.Settings) error
+}
+
 type station struct {
 	local      *store
-	system     printSystem
+	system     printBackend
 	mu         sync.Mutex
 	state      status
 	discovered time.Time

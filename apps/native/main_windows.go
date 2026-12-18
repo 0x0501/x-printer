@@ -16,6 +16,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const simulatorName = "X Printer Simulator"
+
+var createSimulator func(string, string) (printBackend, error)
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		log.Print(err)
@@ -73,10 +77,12 @@ func run(args []string) error {
 	background := slices.Contains(args, "--background")
 	once := slices.Contains(args, "--once")
 	virtual := slices.Contains(args, "--virtual-printer")
+	simulate := slices.Contains(args, "--simulate") || (len(args) == 0 && createSimulator != nil)
 	for _, arg := range args {
 		switch {
 		case arg == "--headless" && !background, arg == "--background" && !headless, arg == "--once" && headless:
 		case arg == "--virtual-printer" && createVirtual != nil && (headless || background):
+		case arg == "--simulate" && createSimulator != nil && !virtual && !background:
 		default:
 			return errors.New("usage: x-printer.exe [--install | --register | --uninstall | --background | --headless [--once]]")
 		}
@@ -86,6 +92,8 @@ func run(args []string) error {
 		path = filepath.Join(root, "queue.sqlite3")
 		if virtual {
 			path = filepath.Join(root, "virtual.sqlite3")
+		} else if simulate {
+			path = filepath.Join(root, "simulator", "queue.sqlite3")
 		}
 	}
 	logs := filepath.Join(filepath.Dir(path), "logs")
@@ -93,7 +101,7 @@ func run(args []string) error {
 		return err
 	}
 	log.SetOutput(io.MultiWriter(&dailyLog{directory: logs}, os.Stderr))
-	log.Printf("Starting background=%t headless=%t virtual=%t", background, headless, virtual)
+	log.Printf("Starting background=%t headless=%t virtual=%t simulator=%t", background, headless, virtual, simulate)
 	local, err := openStore(path)
 	if err != nil {
 		return err
@@ -103,9 +111,19 @@ func run(args []string) error {
 			local.close()
 		}
 	}()
-	worker := &station{local: local, changed: make(chan struct{}, 1)}
+	worker := &station{local: local, system: printSystem{}, changed: make(chan struct{}, 1)}
 	profile := fromEnvironment()
-	if virtual {
+	if simulate {
+		worker.system, err = createSimulator(filepath.Join(filepath.Dir(path), "output"), os.Getenv("X_PRINTER_SIMULATOR_PROFILE"))
+		if err != nil {
+			return err
+		}
+		profile.Printers = []string{simulatorName}
+		if os.Getenv("X_PRINTER_DEVICE_ID") == "" {
+			profile.Device += "-simulator"
+		}
+		profile.Enabled = profile.Token != ""
+	} else if virtual {
 		system, release, err := createVirtual(os.Getenv("X_PRINTER_OUTPUT"))
 		if err != nil {
 			return err
@@ -132,7 +150,7 @@ func run(args []string) error {
 		worker.scan(ctx)
 		return worker.session(ctx, profile, true)
 	}
-	if headless || virtual {
+	if headless || virtual || simulate {
 		worker.scan(ctx)
 	}
 	go worker.monitor(ctx)
@@ -141,7 +159,7 @@ func run(args []string) error {
 		defer stop()
 		return worker.session(ctx, profile, false)
 	}
-	app := &panel{station: worker, background: background, ctx: ctx}
+	app := &panel{station: worker, background: background, simulated: simulate, ctx: ctx}
 	if background && !virtual {
 		app.power = make(chan bool, 1)
 		go managePower(ctx, profile.Enabled, app.power)

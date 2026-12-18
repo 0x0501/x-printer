@@ -179,6 +179,10 @@ func (app *panel) settings() {
 					app.tokenField()
 				})
 			})
+			if app.simulated {
+				ui.Text(tr("Simulation only · Jobs are saved as PDFs")).Style(controls.Small)
+				return
+			}
 			controls.Divider()
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Field)).Children(func() {
 				ui.Text(tr("Local printers")).Style(controls.Heading)

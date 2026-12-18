@@ -16,6 +16,7 @@ type panel struct {
 	station             *station
 	profile             *ui.Signal[*config]
 	background, install bool
+	simulated           bool
 	ctx                 context.Context
 	power               chan bool
 	window              *mygo.Window
@@ -213,7 +214,7 @@ func (app *panel) init() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if app.station.system.testName != "" {
+	if system, ok := app.station.system.(printSystem); ok && system.testName != "" {
 		bounds := app.tray.Bounds()
 		log.Printf("Windows tray icon bounds: %d x %d", bounds.Width, bounds.Height)
 	}

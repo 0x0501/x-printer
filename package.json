@@ -12,6 +12,7 @@
     "edge:dry-run": "bun run --cwd apps/edge dry-run",
     "native": "cd apps/native && go run -mod=readonly .",
     "native:dev": "bun run --cwd apps/native dev",
+    "native:simulate": "bun run --cwd apps/native simulate",
     "native:build": "bun run --cwd apps/native build",
     "e2e": "bun run --cwd apps/web e2e",
     "e2e:native": "bun run --cwd apps/web e2e --native"
