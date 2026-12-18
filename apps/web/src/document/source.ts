@@ -1,0 +1,137 @@
+import type Editor from '@hufe921/canvas-editor'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { fit, pixelsPerPoint, type Sheet } from './paper'
+
+export type FixedSource =
+  | { kind: 'image'; bitmap: ImageBitmap }
+  | { kind: 'pdf'; pdf: PDFDocumentProxy; file: File }
+
+export type Source = FixedSource | { kind: 'docx'; editor: Editor }
+
+export async function openFile(file: File, host: HTMLDivElement, signal: AbortSignal): Promise<Source> {
+  if (/\.docx$/i.test(file.name) || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+    const [canvas, { default: docx }, arrayBuffer] = await Promise.all([
+      import('@hufe921/canvas-editor'),
+      import('@hufe921/canvas-editor-plugin-docx'),
+      file.arrayBuffer(),
+    ])
+    signal.throwIfAborted()
+    const container = document.createElement('div')
+    host.append(container)
+    const editor = new canvas.Editor(container, [], {
+      scrollContainerSelector: `#${CSS.escape(host.parentElement!.id)}`,
+      pageNumber: { disabled: true },
+      lineBreak: { disabled: true },
+      marginIndicatorSize: 12,
+      marginIndicatorColor: '#ccd5e2',
+      shortcutDisableKeys: [canvas.INTERNAL_SHORTCUT_KEY.PAGE_SCALE],
+    })
+    try {
+      editor.use(docx)
+      await editor.command.executeImportDocx({ arrayBuffer })
+      signal.throwIfAborted()
+      const { data, options } = editor.command.getValue()
+      editor.command.executeUpdateOptions({
+        ...options,
+        header: { ...options.header, disabled: !data.header?.length },
+        footer: { ...options.footer, disabled: !data.footer?.length },
+      })
+      editor.command.executePaperDirection(canvas.PaperDirection.VERTICAL)
+      const breaks = data.main.filter(element => element.type === canvas.ElementType.PAGE_BREAK && !element.value)
+      if (breaks.length) {
+        for (const element of breaks) element.value = '\n'
+        editor.command.executeSetValue(data)
+      }
+      signal.addEventListener('abort', editor.destroy, { once: true })
+      return { kind: 'docx', editor }
+    } catch (error) {
+      editor.destroy()
+      throw error
+    }
+  }
+
+  if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+    const [pdfjs, worker, { BinaryDataFactory }, data] = await Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+      import('./pdfAssets'),
+      file.arrayBuffer(),
+    ])
+    signal.throwIfAborted()
+    pdfjs.GlobalWorkerOptions.workerSrc = worker.default
+    const task = pdfjs.getDocument({ data, BinaryDataFactory, useWorkerFetch: false })
+    signal.addEventListener('abort', () => void task.destroy(), { once: true })
+    const pdf = await task.promise
+    return { kind: 'pdf', pdf, file }
+  }
+
+  const bitmap = await createImageBitmap(file)
+  if (signal.aborted) bitmap.close()
+  signal.throwIfAborted()
+  signal.addEventListener('abort', () => bitmap.close(), { once: true })
+  return { kind: 'image', bitmap }
+}
+
+export function configureEditor(editor: Editor, sheet: Sheet) {
+  const { command } = editor
+  const options = command.getOptions()
+  const width = Math.round(sheet.width * pixelsPerPoint)
+  const height = Math.round(sheet.height * pixelsPerPoint)
+  const margin = sheet.margin * pixelsPerPoint
+  if (options.width !== width || options.height !== height) command.executePaperSize(width, height)
+  if (options.margins.some(value => value !== margin) || options.header.top !== margin || options.footer.bottom !== margin) {
+    command.executeUpdateOptions({
+      ...options,
+      margins: [margin, margin, margin, margin],
+      header: { ...options.header, top: margin },
+      footer: { ...options.footer, bottom: margin },
+    })
+  }
+}
+
+export async function renderPage(
+  source: FixedSource,
+  number: number,
+  rotation: number,
+  sheet: Sheet,
+  density: number,
+  signal: AbortSignal,
+) {
+  const canvas = document.createElement('canvas')
+  if (source.kind === 'pdf') {
+    const page = await source.pdf.getPage(number)
+    signal.throwIfAborted()
+    const angle = (page.rotate + rotation) % 360
+    const view = page.getViewport({ scale: 1, rotation: angle })
+    const box = fit(sheet, view.width, view.height)
+    const viewport = page.getViewport({ scale: density * box.width / view.width, rotation: angle })
+    canvas.width = Math.ceil(viewport.width)
+    canvas.height = Math.ceil(viewport.height)
+    const task = page.render({ canvas, viewport, intent: 'print' })
+    const cancel = () => task.cancel()
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      await task.promise
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+    return { canvas, box }
+  }
+
+  const { bitmap } = source
+  const sideways = rotation % 180 !== 0
+  const width = sideways ? bitmap.height : bitmap.width
+  const height = sideways ? bitmap.width : bitmap.height
+  const box = fit(sheet, width, height)
+  const scale = Math.min(1, density * box.width / width)
+  canvas.width = Math.max(1, Math.round(width * scale))
+  canvas.height = Math.max(1, Math.round(height * scale))
+  const context = canvas.getContext('2d')!
+  context.imageSmoothingQuality = 'high'
+  context.translate(canvas.width / 2, canvas.height / 2)
+  context.rotate(rotation * Math.PI / 180)
+  const drawWidth = sideways ? canvas.height : canvas.width
+  const drawHeight = sideways ? canvas.width : canvas.height
+  context.drawImage(bitmap, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
+  return { canvas, box }
+}
