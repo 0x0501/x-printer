@@ -29,6 +29,8 @@ export function explain(error: unknown) {
       case "capability": return m.no_mode()
       case "restricted": return m.restricted()
       case "duplicate_name": return m.duplicate_name()
+      case "duplicate_device": return m.duplicate_device()
+      case "stale_device": return m.stale_device()
       case "missing": return m.no_job()
       case "stale": return m.stale()
       case "invalid": return m.invalid()

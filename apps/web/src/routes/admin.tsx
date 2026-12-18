@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { Check, ListChecks, LogOut, Plus, Printer, QrCode, RefreshCw, RotateCcw, Search, Settings2, X } from "lucide-react"
+import { Check, KeyRound, ListChecks, LogOut, Plus, Printer, QrCode, RefreshCw, RotateCcw, Search, Settings2, X } from "lucide-react"
 import { useContext, useRef, useState } from "react"
 import type { Code, Dashboard } from "../../domain"
 import { Busy, ErrorText } from "@/components/shared"
@@ -10,17 +10,19 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } f
 import { Input } from "@/components/ui/input"
 import { CodeForm, CodeRow, date, Login, PrinterForm, type Change } from "@/features/admin/forms"
 import { RowActions, type RowAction } from "@/features/admin/row-actions"
+import { StationForm, Stations, type StationEdit } from "@/features/admin/stations"
 import { ApiError, explain, post, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 
-type Section = "codes" | "printers" | "queue"
+type Section = "codes" | "printers" | "devices" | "queue"
 export const Route = createFileRoute("/admin")({
   validateSearch: (search): { section?: Section } =>
-    search.section === "printers" || search.section === "queue" ? { section: search.section } : {},
+    search.section === "printers" || search.section === "devices" || search.section === "queue" ? { section: search.section } : {},
   component: Admin
 })
 
 type Edit =
+  | StationEdit
   | { kind: "code"; code: Code | null }
   | { kind: "printer"; printer: Dashboard["printers"][number] }
   | { kind: "job"; job: Dashboard["jobs"][number]; state: "queued" | "completed" | "failed"; label: string }
@@ -87,11 +89,12 @@ function Admin() {
   if (dashboard.error instanceof ApiError && dashboard.error.status === 401) return <Login done={refresh} />
   if (dashboard.error) return <div className="grid gap-4 justify-center py-12"><ErrorText text={explain(dashboard.error)} /><Button label={m.refresh()} caption onClick={() => void refresh()}><RefreshCw /></Button></div>
   if (!dashboard.data) return <Busy />
-  const { codes, printers, jobs } = dashboard.data
+  const { codes, printers, stations, jobs } = dashboard.data
   const printerById = new Map(printers.map(printer => [printer.id, printer]))
   const sections = [
     { name: "codes", title: m.codes(), icon: QrCode },
     { name: "printers", title: m.devices(), icon: Printer },
+    { name: "devices", title: m.device_access(), icon: KeyRound },
     { name: "queue", title: m.queue(), icon: ListChecks }
   ] as const
   const results = printers.filter(item => [item.name, item.localName, item.deviceId].some(name => name.toLowerCase().includes(filter.trim().toLowerCase())))
@@ -101,7 +104,11 @@ function Admin() {
       <nav aria-label={m.admin()}>
         {sections.map(({ name, title, icon: Icon }) =>
           <Link key={name} to="/admin" search={name === "codes" ? {} : { section: name }} activeOptions={{ exact: true }} data-section={name}>
-            <Icon size={16} />{title}
+            <Icon size={16} />
+            {name === "devices" || name === "queue" ? <>
+              <span className="max-[441px]:hidden">{title}</span>
+              <span className="min-[441px]:hidden">{name === "devices" ? m.device_nav() : m.queue_nav()}</span>
+            </> : title}
           </Link>)}
       </nav>
       <Button variant="ghost" label={m.signout()} caption onClick={() => logout().catch(setError)}><LogOut /></Button>
@@ -110,9 +117,11 @@ function Admin() {
       <div className="admin-title">
         <h1>{sections.find(item => item.name === section)?.title}</h1>
         {section === "codes" && <Button label={m.new_code()} caption onClick={() => setEditing({ kind: "code", code: null })}><Plus /></Button>}
+        {section === "devices" && <Button label={m.add_device()} caption onClick={() => setEditing({ kind: "station", action: "create" })}><Plus /></Button>}
         {section === "printers" && <span className={online ? "status good" : "status"}>{m.online({ count: online })}</span>}
       </div>
       <ErrorText text={error ? explain(error) : undefined} />
+      {section === "devices" && <Stations stations={stations} printers={printers} edit={setEditing} />}
       {section === "codes" &&
         <div className="directory codes">
           {!codes.length && <div className="empty"><QrCode />{m.no_codes()}</div>}
@@ -163,6 +172,7 @@ function Admin() {
         }
       }}>
         {editing?.kind === "code" && <CodeForm code={editing.code} printers={printers} close={close} change={change} />}
+        {editing?.kind === "station" && <StationForm edit={editing} close={close} refresh={refresh} />}
         {editing?.kind === "printer" && <PrinterForm printer={editing.printer} close={close} change={change} />}
         {editing?.kind === "job" && <>
           <DialogTitle>{editing.label} · {editing.job.id}</DialogTitle>
