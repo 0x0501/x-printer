@@ -6,8 +6,8 @@ import { z } from "zod"
 import { colorModes, permitsJob, settingsSchema } from "../domain"
 import { handleAuth, isAdmin } from "./auth"
 import { handleCap, verifyCap } from "./cap"
-import { codes, db, jobs, printers as registry, required } from "./db"
-import { changeKey, claimSchema, deviceHash, keyChange, registerDevice, registration, stations, type Disconnect } from "./devices"
+import { codes, db, devices, jobs, printers as registry, required } from "./db"
+import { changeKey, claimSchema, deviceChange, deviceHash, deviceSettings, registerDevice, registration, stations, updateDevice, type Disconnect } from "./devices"
 import { HttpError } from "./http"
 import { catalog, claim, destination, eventSchema, heartbeat, heartbeatSchema, history, jobRecord, onlinePrinters, printQueue, report, resolve, status } from "./queue"
 import { jobClient, type Visitor } from "./visitor"
@@ -136,12 +136,20 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
     } })
   }
   if (request.method === "POST" && path === "/api/admin/devices") {
-    const { deviceId } = registration.parse(await request.json())
-    return json(await registerDevice(deviceId))
+    const { remark } = registration.parse(await request.json())
+    return json(await registerDevice(remark))
+  }
+  if (request.method === "PATCH" && path === "/api/admin/devices") {
+    await updateDevice(deviceSettings.parse(await request.json()))
+    return ok()
+  }
+  if (request.method === "DELETE" && path === "/api/admin/devices") {
+    await changeKey(deviceChange.parse(await request.json()), "delete", disconnect)
+    return ok()
   }
   if (request.method === "POST" && (path === "/api/admin/devices/rotate" || path === "/api/admin/devices/revoke")) {
-    const input = keyChange.parse(await request.json())
-    return json(await changeKey(input, path.endsWith("/revoke"), disconnect))
+    const input = deviceChange.parse(await request.json())
+    return json(await changeKey(input, path.endsWith("/revoke") ? "revoke" : "rotate", disconnect))
   }
   if (request.method === "PUT" && path.startsWith("/api/admin/printers/")) {
     const id = z.uuid().parse(path.slice("/api/admin/printers/".length))
@@ -149,8 +157,12 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
       name: z.string().trim().max(80), enabled: z.boolean(), timeoutSeconds: z.int().min(20).max(3600)
     }).refine(input => !input.enabled || input.name.length > 0).parse(await request.json())
     try {
-      const [updated] = await db.update(registry).set(values).where(eq(registry.id, id)).returning({ id: registry.id })
-      if (!updated) throw new HttpError(404, "missing")
+      await db.transaction(async tx => {
+        const [owner] = await tx.select({ id: devices.id }).from(devices).innerJoin(registry, eq(devices.id, registry.deviceId))
+          .where(and(eq(registry.id, id), isNull(devices.deletedAt))).for("update")
+        if (!owner) throw new HttpError(409, "stale_device")
+        await tx.update(registry).set(values).where(eq(registry.id, id))
+      })
     } catch (error) {
       if (error instanceof Error && (error.cause as { code?: string })?.code === "23505") throw new HttpError(409, "duplicate_name")
       throw error
@@ -179,7 +191,8 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
   if (request.method === "POST" && path === "/api/admin/codes" || request.method === "PUT" && path.startsWith("/api/admin/codes/")) {
     const code = codeSchema.parse(await request.json())
     if (code.printerId) {
-      const [printer] = await db.select({ color: registry.color }).from(registry).where(eq(registry.id, code.printerId))
+      const [printer] = await db.select({ color: registry.color }).from(registry)
+        .innerJoin(devices, eq(devices.id, registry.deviceId)).where(and(eq(registry.id, code.printerId), isNull(devices.deletedAt)))
       if (!printer || (code.colorMode === "color" && !printer.color)) throw new HttpError(409, "capability")
     }
     const values = { ...code, startsAt: new Date(code.startsAt), expiresAt: code.expiresAt ? new Date(code.expiresAt) : null }
@@ -207,7 +220,7 @@ export async function api(request: Request, path: string, wake: (id?: string) =>
   if (path.startsWith("/api/cap/")) return handleCap(request)
   if (path.startsWith("/api/admin")) {
     const response = await admin(request, path, disconnect)
-    if (path.endsWith("/resolve") || path.includes("/printers/")) wake()
+    if (path.endsWith("/resolve") || path.includes("/printers/") || path === "/api/admin/devices" && method === "PATCH") wake()
     return response
   }
   if (path === "/api/access" && method === "GET") {
@@ -232,8 +245,9 @@ export async function api(request: Request, path: string, wake: (id?: string) =>
     }
     if (path === "/api/device/event") {
       const event = eventSchema.parse(body)
-      if (!await report(event, hash)) throw new HttpError(409, "stale")
-      if (event.state === "completed" || event.state === "retry") wake(event.deviceId)
+      const deviceId = await report(event, hash)
+      if (!deviceId) throw new HttpError(409, "stale")
+      if (event.state === "completed" || event.state === "retry") wake(deviceId)
       return ok()
     }
   }

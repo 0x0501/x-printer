@@ -50,8 +50,8 @@ export function Login({ done }: { done: () => void }) {
 }
 
 function printerLabel(printer: Dashboard["printers"][number]) {
-  const name = printer.name || `${printer.deviceId} · ${printer.localName}`
-  if (!printer.enabled) return `${name} · ${m.paused()}`
+  const name = printer.name || m.printer()
+  if (!printer.allowed || !printer.enabled) return `${name} · ${m.paused()}`
   return printer.online ? name : `${name} · ${m.unavailable()}`
 }
 
@@ -68,7 +68,7 @@ export function CodeForm({ code, printers, close, change }: {
   const [expiresAt, setExpiresAt] = useState(() => code?.expiresAt ? new Date(code.expiresAt) : undefined)
   const invalidExpiry = expiresAt && expiresAt <= startsAt
   const selected = printers.find(printer => printer.id === printerId)
-  const choices = printers.filter(printer => printer.enabled || printer.id === code?.printerId || printer.id === printerId)
+  const choices = printers.filter(printer => printer.allowed && printer.enabled || printer.id === code?.printerId || printer.id === printerId)
     .sort((left, right) => left.name.localeCompare(right.name, getLocale()))
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -102,6 +102,7 @@ export function CodeForm({ code, printers, close, change }: {
           <SelectTrigger id="printerId"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">{m.all_printers()}</SelectItem>
+            {printerId !== "all" && !selected && <SelectItem value={printerId} disabled>{m.deleted_printer()}</SelectItem>}
             {choices.map(printer => <SelectItem key={printer.id} value={printer.id}>{printerLabel(printer)}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -124,7 +125,7 @@ export function CodeForm({ code, printers, close, change }: {
         onChange={setExpiresAt} onClear={() => setExpiresAt(undefined)} />
     </div>
     <ErrorText text={invalidExpiry ? m.invalid_expiry() : error} />
-    <DialogFooter><Button label={m.save()} caption disabled={waiting || invalidExpiry} type="submit"><Check /></Button></DialogFooter>
+    <DialogFooter><Button label={m.save()} caption disabled={waiting || invalidExpiry || printerId !== "all" && !selected} type="submit"><Check /></Button></DialogFooter>
   </form>
 }
 
@@ -167,7 +168,7 @@ export function CodeRow({ code, printer, edit, toggle, remove, saving }: {
     <div className="code-name">
       <strong>{code.name}</strong>
       {copied ? <span className="inline-flex items-center gap-1 text-[13px] text-positive" role="status"><Check size={14} />{m.copied()}</span> : status}
-      <p>{printer ? printerLabel(printer) : code.printerId ? m.unavailable() : m.all_printers()} · {m[`mode_${code.colorMode}`]()}</p>
+      <p>{printer ? printerLabel(printer) : code.printerId ? m.deleted_printer() : m.all_printers()} · {m[`mode_${code.colorMode}`]()}</p>
       <p><span>{date(code.startsAt)}</span> – <span>{code.expiresAt ? date(code.expiresAt) : m.forever()}</span></p>
     </div>
     <RowActions name={code.name} actions={[
@@ -203,9 +204,9 @@ export function PrinterForm({ printer, change, close }: { printer: Dashboard["pr
   }
   return <form className="device" data-printer={printer.id} onSubmit={save}>
     <DialogHeader><DialogTitle>{m.manage_device()}</DialogTitle>
-      <DialogDescription>{printer.localName} · {printer.deviceId}</DialogDescription>
+      <DialogDescription className={printer.allowed ? "sr-only" : undefined}>{printer.allowed ? printer.name : m.device_paused()}</DialogDescription>
     </DialogHeader>
-    <label>{m.display_name()}<Input name="name" defaultValue={printer.name} maxLength={80} /></label>
+    <label>{m.display_name()}<Input name="name" defaultValue={printer.name} required={enabled} maxLength={80} /></label>
     <label>{m.health_timeout()}<Input required name="timeoutSeconds" type="number" min={20} max={3600} defaultValue={printer.timeoutSeconds} /></label>
     <label className="flex items-center justify-between">{m.allow_printing()}<Switch name="enabled" checked={enabled} onCheckedChange={setEnabled} /></label>
     <ErrorText text={error} />

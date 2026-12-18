@@ -14,6 +14,7 @@
   min-height: calc(100svh - var(--header)); color: var(--color-muted-foreground);
 }
 .admin-nav nav { display: grid; gap: var(--spacing); }
+.admin-nav .nav-short { display: none; }
 .admin-nav a {
   display: flex; align-items: center; gap: calc(1.5 * var(--spacing)); padding-inline: calc(2.5 * var(--spacing));
   min-height: var(--button-target); border-radius: var(--radius-md); font-size: 13px; font-weight: 500;
@@ -32,8 +33,9 @@
 .admin-content > * { width: min(100%, 1080px); }
 .admin-title, .code-name, .row-actions { display: flex; align-items: center; gap: var(--control-pad); }
 .admin-title { min-height: var(--control-height); justify-content: space-between; flex-wrap: wrap; }
-.admin-bar { margin-bottom: calc(-1 * var(--field-gap)); }
-.admin-bar .icon-input { max-width: 344px; }
+.admin-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--control-pad); margin-bottom: calc(-1 * var(--field-gap)); }
+.admin-bar .icon-input { min-width: 0; width: 344px; }
+.admin-bar .status { flex: none; }
 .directory { border: 1px solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; overflow-wrap: anywhere; }
 .directory p, .empty { color: var(--color-muted-foreground); font-size: 13px; }
 .empty { display: grid; justify-items: center; text-align: center; padding: calc(20 * var(--spacing)) var(--section-gap); gap: var(--control-pad); }
@@ -42,10 +44,21 @@
 .directory th { padding: var(--field-gap) var(--group-gap); color: var(--color-muted-foreground); background: var(--color-secondary); font-weight: 500; }
 .directory th:first-child { width: 32%; }
 .directory th:last-child { width: calc(var(--button-height) + 2 * var(--group-gap)); }
-.stations th:last-child { width: calc(2 * var(--button-height) + var(--spacing) + 2 * var(--group-gap)); }
+.printer-row.nested td:first-child { padding-left: calc(2 * var(--group-gap)); }
 .directory td { padding: var(--control-pad) var(--group-gap); border-top: 1px solid var(--color-border); }
 .directory td strong { font-size: 14px; font-weight: 500; }
 .directory td p { font-size: 12px; font-variant-numeric: tabular-nums; margin-top: var(--spacing); }
+.jobs th:first-child { width: 24%; }
+.jobs th:last-child { width: calc(2 * var(--button-height) + 2 * var(--group-gap) + var(--spacing)); }
+.job-details { display: grid; gap: var(--control-pad); font-size: 13px; min-width: 0; }
+.job-details div { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--control-pad); }
+.job-details dt { color: var(--color-muted-foreground); }
+.job-details dd { overflow-wrap: anywhere; }
+.job-details div:nth-child(6) { padding-top: var(--group-gap); border-top: 1px solid var(--color-border); }
+.job-preview {
+  display: flex; min-width: 0; height: 72dvh; overflow: hidden;
+  border: 1px solid var(--color-border); border-radius: var(--radius-md);
+}
 .directory .status { white-space: normal; }
 .status::before { flex: none; }
 .row-actions { justify-content: end; gap: var(--spacing); color: var(--color-muted-foreground); }
@@ -92,33 +105,46 @@
   .directory tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: var(--group-gap); gap: var(--field-gap); align-items: center; }
   .directory td { padding: 0; border: 0; }
   .directory tr + tr { border-top: 1px solid var(--color-border); }
-  .printer-row td:last-child, .job-row td:nth-child(3) { grid-area: 1 / 2; justify-self: end; }
-  .stations td:last-child { grid-area: 1 / 2; }
-  .stations td:nth-child(3) { text-align: right; color: var(--color-muted-foreground); font-size: 12px; }
+  .printer-row td:last-child, .job-row td:last-child { grid-area: 1 / 2; justify-self: end; }
   .printer-row td:nth-child(2) { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--field-gap); }
   .printer-row td:nth-child(2) p { margin: 0; }
   .printer-row td:nth-child(4) { text-align: right; }
-  .job-row td:nth-child(3) { max-width: 144px; text-align: right; }
-  .job-row td:nth-child(2) { grid-column: 1; }
-  .job-row td:empty { display: none; }
+  .job-row td:not(:first-child, :last-child) {
+    grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline;
+    justify-content: space-between; column-gap: var(--field-gap);
+  }
+  .job-row td:not(:first-child) p { margin: 0; }
+  .job-row td:nth-child(4) { border-top: 1px solid var(--color-border); padding-top: var(--field-gap); }
 }
 @media (max-width: 680px) {
   .admin-nav button span, .admin-nav a svg { display: none; }
   .admin-nav button { padding: 0; justify-content: center; width: var(--button-height); }
-  .admin-nav nav { gap: 0; }
+  .admin-nav nav { flex: 1; gap: 0; margin-right: var(--field-gap); }
+  .admin-nav a { flex: 1 0 auto; justify-content: center; }
   .admin-title h1 { font-size: 20px; }
-  .admin-bar .icon-input { max-width: none; }
+  .admin-bar .icon-input { width: 100%; }
+  .admin-bar .status { font-size: 12px; }
   .field-pair { grid-template-columns: minmax(0, 1fr); gap: var(--group-gap); }
   .directory td strong.font-mono { font-size: 12px; }
+  .job-details { gap: var(--field-gap); }
+  .job-details div { grid-template-columns: 88px minmax(0, 1fr); gap: var(--field-gap); }
+  .job-preview { margin: 0 calc(-1 * var(--panel-pad)) calc(-1 * var(--panel-pad)); border-width: 1px 0 0; border-radius: 0; }
+  .job-row .row-actions { gap: 0; }
   .code-row { grid-template-columns: 72px minmax(0, 1fr) auto; gap: var(--field-gap); padding: var(--control-pad); }
   .qr { width: 72px; height: 72px; }
   .code-name p { font-size: 12px; line-height: 16px; }
 }
-@media (max-width: 440px) {
+@media (max-width: 480px) {
   .admin-nav { padding-inline: var(--field-gap); }
   .admin-nav nav { margin-left: 0; }
   .admin-nav a { justify-content: center; white-space: nowrap; min-width: var(--button-target); }
+  .admin-nav:lang(en) .nav-title { display: none; }
+  .admin-nav:lang(en) .nav-short { display: inline; }
 }
-@media (max-width: 352px) {
+@media (max-width: 379px) {
   .admin-nav a { padding-inline: var(--spacing); font-size: 12px; }
+}
+@media (max-width: 339px) {
+  .admin-nav .nav-title { display: none; }
+  .admin-nav .nav-short { display: inline; }
 }

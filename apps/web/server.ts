@@ -77,7 +77,7 @@ const server = Bun.serve({
     async open(socket) {
       connections.add(socket)
       try {
-        await authorizeDevice(socket.data.hash, socket.data.id)
+        await authorizeDevice(socket.data.hash)
         socket.send("wake")
       } catch {
         socket.close(1008, "authorization expired")

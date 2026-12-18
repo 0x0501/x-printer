@@ -14,6 +14,13 @@ CREATE TABLE IF NOT EXISTS devices (
 ALTER TABLE devices ALTER COLUMN seen DROP NOT NULL;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS token_hash text;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 0;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS remark text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_id text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS allowed boolean NOT NULL DEFAULT true;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+UPDATE devices SET remark=id, client_id=id WHERE remark IS NULL;
+ALTER TABLE devices ALTER COLUMN remark SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS active_device_remarks ON devices(remark) WHERE deleted_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS device_token_hash ON devices(token_hash);
 CREATE TABLE IF NOT EXISTS print_jobs (
   seq bigserial PRIMARY KEY,

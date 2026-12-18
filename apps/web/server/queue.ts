@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, lt, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm"
 import { z } from "zod"
 import { compatible, type JobState, type PrintPolicy } from "../domain"
 import { db, devices, jobs, printers } from "./db"
@@ -24,6 +24,8 @@ type Event = z.infer<typeof eventSchema>
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
 const live = sql<boolean>`${printers.ready} AND ${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
+const owner = and(eq(printers.deviceId, devices.id), isNull(devices.deletedAt))
+const available = and(live, eq(devices.allowed, true), eq(printers.enabled, true))
 const deadline = sql`clock_timestamp() + interval '60 seconds'`
 const jobFields = {
   id: jobs.id, printer: jobs.destination, state: jobs.state, createdAt: jobs.createdAt,
@@ -56,11 +58,13 @@ function finishedAt(state: JobState) {
 }
 
 export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: string) {
-  const { deviceId, ...status } = payload
+  const { deviceId: clientId, ...status } = payload
   await db.transaction(async tx => {
-    const [device] = await tx.update(devices).set({ ...status, seen: sql`clock_timestamp()` })
-      .where(and(eq(devices.id, deviceId), eq(devices.tokenHash, hash))).returning({ id: devices.id })
+    const [device] = await tx.update(devices).set({ ...status, clientId, seen: sql`clock_timestamp()` })
+      .where(and(eq(devices.tokenHash, hash), isNull(devices.deletedAt), or(isNull(devices.clientId), eq(devices.clientId, clientId))))
+      .returning({ id: devices.id })
     if (!device) throw new HttpError(401, "unauthorized")
+    const deviceId = device.id
     await tx.update(printers).set({ ready: false }).where(eq(printers.deviceId, deviceId))
     if (status.printers.length) {
       await tx.insert(printers).values(status.printers.map(item => ({
@@ -75,26 +79,27 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
 }
 
 export function catalog() {
-  return db.select({ id: printers.id, deviceId: printers.deviceId, localName: printers.localName,
+  return db.select({ id: printers.id, deviceId: printers.deviceId, allowed: devices.allowed,
     name: printers.name, enabled: printers.enabled, online: live, color: printers.color,
     duplex: printers.duplex, seen: printers.seen, timeoutSeconds: printers.timeoutSeconds })
-    .from(printers).orderBy(printers.deviceId, printers.localName)
+    .from(printers).innerJoin(devices, owner).orderBy(printers.deviceId, printers.localName)
 }
 
 export function onlinePrinters({ printerId, colorMode }: PrintPolicy) {
   return db.select({
     id: printers.id, name: printers.name, duplex: printers.duplex,
     color: colorMode === "mono" ? sql<boolean>`false` : printers.color
-  }).from(printers).where(and(
-    live, eq(printers.enabled, true),
+  }).from(printers).innerJoin(devices, owner).where(and(
+    available,
     printerId === null ? undefined : eq(printers.id, printerId),
     colorMode === "color" ? eq(printers.color, true) : undefined
   )).orderBy(printers.name)
 }
 
 export async function destination(tx: Transaction, id: string, settings: Job["settings"]) {
-  const [printer] = await tx.select().from(printers)
-    .where(and(eq(printers.id, id), live, eq(printers.enabled, true))).for("share")
+  const [result] = await tx.select({ printer: printers }).from(devices).innerJoin(printers, owner)
+    .where(and(eq(printers.id, id), available)).for("share")
+  const printer = result?.printer
   if (!printer || !compatible(printer, settings)) throw new HttpError(409, "capability")
   return printer
 }
@@ -135,9 +140,9 @@ export async function reap() {
 
 export async function report(event: Event, hash: string) {
   return db.transaction(async tx => {
-    await authorizeDevice(hash, event.deviceId, tx)
+    const device = await authorizeDevice(hash, event.deviceId, tx)
     const [job] = await tx.select({ job: jobs, expired: sql<boolean>`${jobs.deadline} <= clock_timestamp()` })
-      .from(jobs).where(and(eq(jobs.id, event.id), eq(jobs.lease, event.lease), eq(jobs.deviceId, event.deviceId))).for("update")
+      .from(jobs).where(and(eq(jobs.id, event.id), eq(jobs.lease, event.lease), eq(jobs.deviceId, device.id))).for("update")
     if (!job) return false
     if (job.expired && (event.state === "renew" || event.state === "printing")) return false
     if (event.state === "printing" && job.job.state === "leased") {
@@ -150,19 +155,20 @@ export async function report(event: Event, hash: string) {
         return false
       }
     }
-    return advance(tx, job.job, event.state, event.detail)
+    return await advance(tx, job.job, event.state, event.detail) ? device.id : false
   })
 }
 
-export async function claim(id: string, hash: string) {
+export async function claim(clientId: string, hash: string) {
   return db.transaction(async tx => {
-    await authorizeDevice(hash, id, tx)
+    const { id } = await authorizeDevice(hash, clientId, tx)
     await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${id}))`)
     const [head] = await tx.select().from(jobs).where(and(active, eq(jobs.deviceId, id))).orderBy(asc(jobs.seq)).limit(1).for("update")
     if (head?.state !== "queued" || !head.target) return null
-    const [printer] = await tx.select().from(printers).where(and(
-      eq(printers.deviceId, id), eq(printers.id, head.target), live, eq(printers.enabled, true)
+    const [result] = await tx.select({ printer: printers }).from(devices).innerJoin(printers, owner).where(and(
+      eq(printers.deviceId, id), eq(printers.id, head.target), available
     )).for("share")
+    const printer = result?.printer
     if (!printer || !compatible(printer, head.settings)) return null
     const lease = crypto.randomUUID()
     await tx.update(jobs).set({

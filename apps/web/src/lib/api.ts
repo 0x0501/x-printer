@@ -30,6 +30,7 @@ export function explain(error: unknown) {
       case "restricted": return m.restricted()
       case "duplicate_name": return m.duplicate_name()
       case "duplicate_device": return m.duplicate_device()
+      case "device_busy": return m.device_busy()
       case "stale_device": return m.stale_device()
       case "missing": return m.no_job()
       case "code_missing": return m.code_missing()

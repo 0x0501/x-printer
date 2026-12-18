@@ -1,23 +1,24 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
-import { Check, KeyRound, ListChecks, LogOut, Plus, Printer, QrCode, RefreshCw, RotateCcw, Search, Settings2, Trash2, X } from "lucide-react"
+import { Check, History, ListChecks, LogOut, Plus, Printer, QrCode, RefreshCw, RotateCcw, Trash2, X } from "lucide-react"
 import { useContext, useRef, useState } from "react"
 import type { Code, Dashboard } from "../../domain"
 import { Busy, ErrorText } from "@/components/shared"
 import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { CodeForm, CodeRow, date, Login, PrinterForm, type Change } from "@/features/admin/forms"
-import { RowActions, type RowAction } from "@/features/admin/row-actions"
+import { CodeForm, CodeRow, Login, PrinterForm, type Change } from "@/features/admin/forms"
+import { JobList, PrintHistory } from "@/features/admin/jobs"
+import type { RowAction } from "@/features/admin/row-actions"
 import { StationForm, Stations, type StationEdit } from "@/features/admin/stations"
 import { ApiError, explain, post, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 
-type Section = "codes" | "printers" | "devices" | "queue"
+type Section = "codes" | "printers" | "queue" | "history"
 export const Route = createFileRoute("/admin")({
   validateSearch: (search): { section?: Section } =>
-    search.section === "printers" || search.section === "devices" || search.section === "queue" ? { section: search.section } : {},
+    search.section === "printers" || search.section === "devices" ? { section: "printers" } :
+      search.section === "queue" || search.section === "history" ? { section: search.section } : {},
   component: Admin
 })
 
@@ -39,10 +40,9 @@ function Admin() {
   })
   const [editing, setEdit] = useState<Edit>()
   const returnFocus = useRef<HTMLElement | null>(null)
-  const createCode = useRef<HTMLButtonElement>(null)
+  const createButton = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const { section = "codes" } = Route.useSearch()
-  const [filter, setFilter] = useState("")
   const [error, setError] = useState<unknown>()
   const [saving, setSaving] = useState(false)
   const refresh = () => dashboard.refetch()
@@ -95,23 +95,19 @@ function Admin() {
   const { codes, printers, stations, jobs } = dashboard.data
   const printerById = new Map(printers.map(printer => [printer.id, printer]))
   const sections = [
-    { name: "codes", title: m.codes(), icon: QrCode },
-    { name: "printers", title: m.devices(), icon: Printer },
-    { name: "devices", title: m.device_access(), icon: KeyRound },
-    { name: "queue", title: m.queue(), icon: ListChecks }
+    { name: "codes", title: m.codes(), short: m.links_nav(), icon: QrCode },
+    { name: "printers", title: m.devices(), short: m.device_nav(), icon: Printer },
+    { name: "queue", title: m.queue(), short: m.queue_nav(), icon: ListChecks },
+    { name: "history", title: m.history(), short: m.history_nav(), icon: History }
   ] as const
-  const results = printers.filter(item => [item.name, item.localName, item.deviceId].some(name => name.toLowerCase().includes(filter.trim().toLowerCase())))
-  const online = printers.filter(printer => printer.online).length
   return <div className="admin">
     <aside className="admin-nav">
       <nav aria-label={m.admin()}>
-        {sections.map(({ name, title, icon: Icon }) =>
-          <Link key={name} to="/admin" search={name === "codes" ? {} : { section: name }} activeOptions={{ exact: true }} data-section={name}>
+        {sections.map(({ name, title, short, icon: Icon }) =>
+          <Link key={name} to="/admin" search={name === "codes" ? {} : { section: name }} activeOptions={{ exact: true }} data-section={name} aria-label={title}>
             <Icon size={16} />
-            {name === "devices" || name === "queue" ? <>
-              <span className="max-[441px]:hidden">{title}</span>
-              <span className="min-[441px]:hidden">{name === "devices" ? m.device_nav() : m.queue_nav()}</span>
-            </> : title}
+            <span className="nav-title">{title}</span>
+            <span className="nav-short">{short}</span>
           </Link>)}
       </nav>
       <Button variant="ghost" label={m.signout()} caption onClick={() => logout().catch(setError)}><LogOut /></Button>
@@ -119,12 +115,12 @@ function Admin() {
     <section className="admin-content" key={section}>
       <div className="admin-title">
         <h1>{sections.find(item => item.name === section)?.title}</h1>
-        {section === "codes" && <Button ref={createCode} label={m.new_code()} caption onClick={() => setEditing({ kind: "code", code: null })}><Plus /></Button>}
-        {section === "devices" && <Button label={m.add_device()} caption onClick={() => setEditing({ kind: "station", action: "create" })}><Plus /></Button>}
-        {section === "printers" && <span className={online ? "status good" : "status"}>{m.online({ count: online })}</span>}
+        {section === "codes" && <Button ref={createButton} label={m.new_code()} caption onClick={() => setEditing({ kind: "code", code: null })}><Plus /></Button>}
+        {section === "printers" && <Button ref={createButton} label={m.add_device()} caption onClick={() => setEditing({ kind: "station", action: "create" })}><Plus /></Button>}
       </div>
       <ErrorText text={error && !open ? explain(error) : undefined} />
-      {section === "devices" && <Stations stations={stations} printers={printers} edit={setEditing} />}
+      {section === "printers" && <Stations stations={stations} printers={printers} edit={setEditing} saving={saving}
+        change={(path, values, method) => change(path, values, method).catch(setError)} />}
       {section === "codes" &&
         <div className="directory codes">
           {!codes.length && <div className="empty"><QrCode />{m.no_codes()}</div>}
@@ -133,40 +129,8 @@ function Admin() {
             remove={() => setEditing({ kind: "delete-code", code })}
             toggle={() => { if (!saving) void change(`codes/${code.id}`, { enabled: !code.enabled }, "PATCH").catch(setError) }} />)}
         </div>}
-      {section === "printers" && <>
-        <div className="admin-bar">
-          <div className="icon-input"><Search /><Input type="search" value={filter} aria-label={m.filter_printers()} placeholder={m.filter_printers()} onChange={event => setFilter(event.target.value)} /></div>
-        </div>
-        <div className="directory">
-          {!results.length ? <div className="empty"><Printer />{printers.length ? m.no_matches() : m.empty_devices()}</div> :
-            <table aria-label={m.devices()}>
-              <thead><tr><th>{m.printer()}</th><th>{m.last_seen()}</th><th>{m.capability()}</th><th>{m.availability()}</th><th aria-label={m.edit()} /></tr></thead>
-              <tbody>{results.map(printer => <tr key={printer.id} className="printer-row" data-device={printer.id}>
-                <td><strong>{printer.name || printer.localName}</strong><p className="truncate" title={`${printer.deviceId} · ${printer.localName}`}>{printer.deviceId} · {printer.localName}</p></td>
-                <td><span className={`status ${printer.online ? "good" : ""}`}>{printer.online ? m.healthy() : m.unavailable()}</span><p>{date(printer.seen)}</p></td>
-                <td>{[m.mono(), printer.color && m.color(), printer.duplex ? m.double() : m.single()].filter(Boolean).join(" · ")}</td>
-                <td className={printer.enabled ? "" : "text-muted-foreground"}>{printer.enabled ? m.allow_printing() : m.paused()}</td>
-                <td><RowActions name={printer.name || printer.localName} actions={[
-                  { label: m.edit(), icon: Settings2, run: () => setEditing({ kind: "printer", printer }) }
-                ]} /></td>
-              </tr>)}</tbody>
-            </table>}
-        </div>
-      </>}
-      {section === "queue" &&
-        <div className="directory jobs">
-          {!jobs.length ? <div className="empty"><ListChecks />{m.empty_jobs()}</div> :
-          <table aria-label={m.queue()}>
-            <thead><tr><th>{m.job_id()}</th><th>{m.printer()}</th><th>{m.status()}</th><th aria-label={m.edit()} /></tr></thead>
-            <tbody>{jobs.map(job => <tr key={job.id} className="job-row">
-            <td><strong className="font-mono">{job.id}</strong><p>{date(job.createdAt)}</p></td>
-            <td>{job.printer}</td>
-            <td><span className={`status ${job.state === "completed" ? "good" : job.state === "review" ? "warning" : job.state === "failed" ? "failed" : ""}`}>{m[job.state]()}</span>
-              {job.detail && job.detail !== "admin" && <p>{job.detail === "lease_timeout" ? m.timeout() : job.detail}</p>}
-            </td>
-            <td><RowActions name={job.id} actions={jobActions(job)} /></td>
-          </tr>)}</tbody></table>}
-        </div>}
+      {section === "queue" && <JobList jobs={jobs} actions={jobActions} />}
+      {section === "history" && <PrintHistory />}
     </section>
     <Dialog open={open} onOpenChange={next => {
       if (editing?.kind === "delete-code") {
@@ -175,8 +139,8 @@ function Admin() {
       }
       setOpen(next)
     }}>
-      <DialogContent showCloseButton={editing?.kind !== "delete-code"} onCloseAutoFocus={event => {
-        const target = returnFocus.current?.isConnected ? returnFocus.current : createCode.current
+      <DialogContent showCloseButton={editing?.kind !== "delete-code" && !(editing?.kind === "station" && editing.action === "delete")} onCloseAutoFocus={event => {
+        const target = returnFocus.current?.isConnected ? returnFocus.current : createButton.current
         if (target) {
           event.preventDefault()
           target.focus()

@@ -30,7 +30,7 @@ export type Access = { name: string; printers: Destination[]; fixedPrinter: bool
 export type Code = PrintPolicy & { id: string; name: string; enabled: boolean; startsAt: string; expiresAt: string | null; url: string }
 export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed"
 export type Status = { id: string; state: JobState; pages: number; copies: number; createdAt: string; ahead: number; destination: string | null }
-export type Station = { id: string; version: number; authorized: boolean; seen: string | null }
+export type Station = { id: string; remark: string; version: number; authorized: boolean; paired: boolean; allowed: boolean; seen: string | null }
 export type JobClient = {
   device: string | null
   ip: string | null
@@ -56,7 +56,7 @@ export type JobHistory = { jobs: JobRecord[]; next: number | null }
 export type Dashboard = {
   codes: Code[]
   stations: Station[]
-  printers: (Destination & { deviceId: string; localName: string; enabled: boolean; online: boolean; seen: string; timeoutSeconds: number })[]
+  printers: (Destination & { deviceId: string; enabled: boolean; allowed: boolean; online: boolean; seen: string; timeoutSeconds: number })[]
   jobs: JobRecord[]
 }
 
