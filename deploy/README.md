@@ -6,6 +6,8 @@ Run one server on a Linux VPS and one Windows client on each trusted print stati
 
 Use a Linux x86-64 host with persistent storage, Docker Engine and the Docker Compose v2 plugin. Run all server commands from the checkout root, alongside `compose.yaml`. Use an account authorized to operate Docker. Install `curl`, `openssl` and Bash on the host for the verification steps.
 
+For an existing `cloudflared` tunnel, skip steps 1–3, use the [Worker configuration](#optional-cloudflare-worker-and-tunnel) and keep the origin private. For a direct deployment, follow all steps.
+
 1. Choose a dedicated hostname such as `print.example.org`. Create an A record pointing to the public IPv4 address. Publish an AAAA record only if IPv6 also reaches this VPS.
 2. Allow inbound TCP 80 and 443 through the provider firewall and host firewall. Keep SSH restricted to trusted administrators. Free both web ports before starting Compose. Allow outbound DNS, HTTPS and time synchronization.
 3. Point DNS directly at this host. The supplied Caddy configuration expects to see the actual client IP. A CDN or another proxy may combine unrelated clients under one rate limit and may invalidate signed download URLs.
@@ -45,6 +47,24 @@ Better Auth creates the first administrator only when the database has no admini
 
 Issue station tokens in the administrator dashboard after startup. Keep them out of the server environment. Rotating `BETTER_AUTH_SECRET` can invalidate existing administrator sessions.
 
+### Optional Cloudflare Worker and Tunnel
+
+The server uses the same `compose.yaml`, public `DOMAIN` and application credentials with any ingress. Configure the tunnel and HTTP VPC Service in Cloudflare. If `cloudflared` runs directly on the VPS and HTTPS terminates upstream, the following optional gateway settings in the server's existing `.env` give it a private HTTP listener.
+
+```dotenv
+GATEWAY_SCHEME=http
+HTTP_BIND=127.0.0.1:8080
+HTTPS_BIND=127.0.0.1:8443
+```
+
+Keep the HTTP listener private. Match its port to the service target, for example `127.0.0.1:8080`. If a port is occupied, choose a free loopback port. Only the connector and trusted processes should reach this listener. Do not publish a separate tunnel hostname for it.
+
+Create an HTTP VPC Service targeting the loopback port through the connected tunnel. Set the public hostname and service UUID in `apps/edge/wrangler.jsonc`. Follow the [Worker guide](../apps/edge/README.md) to deploy from a workstation or CI. The server image and Worker deploy independently.
+
+The Worker reads [Cloudflare visitor headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/) and location fields before forwarding the request. It replaces untrusted visitor metadata. Caddy accepts these fields only over HTTP from private addresses. The application uses the forwarded visitor IP for rate limits, sign-in and job records. Missing visitor metadata falls back to the gateway's network peer.
+
+In direct mode Caddy overwrites the private client address header using its network peer. Keep Bun reachable only from the gateway when `BEHIND_CADDY=true`. A standalone development server uses its own TCP peer. Incoming `X-Forwarded-For`, `X-Real-IP` and `CF-Connecting-IP` are ignored by Bun.
+
 ## 3. Start and verify
 
 Once `.env` is complete, deployment takes one command.
@@ -55,7 +75,7 @@ docker compose up -d --wait
 
 The `server` image contains Bun, the Web application, PostgreSQL 17 and RustFS. On first start it initializes the database and bucket, runs migrations and provisions the administrator. A process supervisor exits if any required service dies. Compose restarts the container. Use one server replica per data volume. The application locks `/data` and keeps Cap challenges and request counters in process memory.
 
-The `gateway` service starts after the server passes its health check. Caddy obtains and renews the public certificate, redirects HTTP to HTTPS and forwards WebSocket upgrades. Only ports 80 and 443 are published. Leave database port 5432, application port 3000 and object store port 9000 private. Do not expose the RustFS console.
+The `gateway` service starts after the server passes its health check. In direct mode Caddy obtains and renews the public certificate, redirects HTTP to HTTPS and forwards WebSocket upgrades. Only ports 80 and 443 are published. Leave database port 5432, application port 3000 and object store port 9000 private. Do not expose the RustFS console.
 
 ```sh
 docker compose ps
@@ -82,9 +102,9 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 
 ### Authorize the device
 
-1. Sign in at `/admin` and select **Device access** → **Add device**. Enter a unique, stable name such as `north-reception-01`. A device is one Windows client installation. All queues it serves share this identity. Use a distinct device for each independently authorized station.
-2. Click **Generate token**. Copy the server URL, device name and token to the intended operator through a secure channel. Device names are case-sensitive. The dashboard shows the token only in this dialog. Close the dialog after copying and clear any shared clipboard.
-3. Repeat for each station. The server stores a SHA-256 digest of each randomly generated 256-bit token. It verifies the device identity on heartbeats, claims, lease renewals, print approvals and result reports over HTTP and WebSocket. **Authorized** indicates a valid credential. Check **Printers** to verify availability.
+1. Sign in at `/admin` and select **Printer setup → Add device**. Enter a unique label such as `North reception`. Use a separate device for each Windows installation. All queues it serves share one pairing key.
+2. Click **Add**. Copy the server URL and pairing key to the intended operator through a secure channel. The key is visible only in this dialog. Close the dialog after copying and clear any shared clipboard.
+3. Each new key binds to the local device name on its first successful heartbeat. Keep that name stable in Windows. You can change the dashboard label with **Edit label** without pairing again. The server stores a SHA-256 digest of each random 256-bit key. It checks credentials for HTTP requests and WebSocket connections and verifies the binding on queue operations.
 
 ### Using the Windows app
 
@@ -93,8 +113,8 @@ Use a supported Windows x64 desktop session with the Print Spooler running. Inst
 Download `x-printer.exe` from the Windows workflow artifact for the matching release, or build it using the [project instructions](../README.md#build-windows-x64). The local output is `apps/native/dist/x-printer.exe`. Distribute this single file. SQLite, the MyGo interface, icons and the Go worker are included. The client uses Windows PDF rendering and printer drivers. Verify the source of the executable before running it.
 
 1. Open the downloaded executable. Under **Station settings**, enter the HTTPS server origin, for example `https://print.example.org`. Omit `/admin`, paths and query parameters.
-2. Enter the device name and token from **Device access**. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
-3. Select only queues that print without interaction. File pickers, fax queues and offline or paused queues are excluded. Click **Save and enable** and wait for the connected printer count. Use **Pause printing** or **Resume printing** at the bottom of the sidebar or in the tray menu to change availability.
+2. Keep the default device name and paste the pairing key into **Device token**. The local name can differ from the dashboard label. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
+3. Select only queues that print without interaction. File pickers, fax queues and offline or paused queues are excluded. Click **Save and enable** and wait for the connected printer count. Use **Pause printing** or **Resume printing** in the footer or the tray menu to change availability.
 4. Click **Install for this user**. The application saves the settings, waits for current work, copies itself to `%LOCALAPPDATA%\x-printer\bin\x-printer.exe` and starts the installed copy. It preserves the current enabled or paused state.
 5. Click the white and purple X Printer tray icon to check connectivity. Select **Job history** to see recent job numbers, Windows printer names and results. Right-click the tray icon to pause, resume or quit. Closing the window hides it. Pausing stops new claims. Allow an approved print to finish before moving paper, changing drivers or powering down the PC.
 
@@ -106,11 +126,14 @@ The installer registers `x-printer-<Windows SID>` through the Windows Task Sched
 
 **Locked sessions** work by keeping the signed-in application running in the tray. On AC power the enabled installed worker requests protection against idle sleep. The display can turn off. A lock does not sign out the account. Sleep, hibernation, lid-close policies, forced updates, sign-out and power loss can still interrupt jobs. This is a per-user application. After a reboot, a user must sign in before printing resumes. Do not disable Windows authentication to work around this limitation. Test an actual locked session with each driver before relying on unattended printing.
 
-### Reset or revoke a token
+### Manage a device
 
-- For a lost token, select **Reset token** on that device under **Device access**. The previous token stops working immediately. Paste the new token into the same Windows profile and click **Save and enable**. For planned changes, drain active work first.
-- If a device is compromised, select **Revoke access** and confirm. The server disconnects its WebSockets, rejects the previous credential and marks its printers offline. Other stations keep their credentials. Use **Generate token** on the existing row when the station is trusted again. No server restart is needed.
-- To stop a single queue on a station with multiple printers, switch off **Available to users** for that queue under **Printers**. Revocation affects all queues on the selected device.
+Open the **…** menu on the device in **Printer setup**.
+
+- **Disable** stops new submissions, claims and print approvals while preserving the key. The station can still report health and finish approved work. Choose **Enable** to resume. To pause one queue on a multi-printer station, switch off **Available to users** in that queue's settings.
+- **Regenerate key** immediately invalidates the old key. Paste the new one into the Windows profile and click **Save and enable**. For planned changes, drain active work first.
+- **Revoke access** disconnects the station's WebSockets, rejects its key and takes all its printers offline. Other stations keep their credentials. Use **Generate key** on the same row when the station is trusted again.
+- **Delete printer** permanently retires the device, its key and all its queues. Resolve all queued, leased, printing and review jobs first. The database retains the retired records for job history and QR assignments. Fixed QR codes stay bound to the retired printer and cannot print until you select a new destination. Reusing the label creates a separate device.
 - Queued jobs stay assigned to their original device. Unapproved leases expire normally. Approved jobs may already be printing. Check the physical output and spooler before resolving any job in review. Previously issued PDF download links remain valid for up to 120 seconds.
 
 ### Command-line installation and upgrades
@@ -137,10 +160,10 @@ For upgrades, drain current work, quit from the tray, back up the station data w
 
 ## 5. Publish printers and QR codes
 
-1. Open **Printers** in `/admin`. Search by device or Windows queue name. Check connectivity, the last report and capabilities. A newly reported printer is disabled by default.
-2. Click **Edit** and set a distinct public name such as `North lobby • floor 1`. Configure the health timeout in seconds, turn on **Available to users** and save. Repeat for each queue. Enabled public names are case-insensitively unique. Windows queue names may repeat on different devices.
+1. Open **Printer setup** in `/admin`. Search by the device label or public printer name. Check connectivity, the last report and capabilities. The Web interface hides Windows device and queue names. Newly discovered queues start unpublished.
+2. For one connected printer, choose **… → Enable** to publish it using the device label as its default public name. Use **Printer settings** to set a different name or health timeout. For multiple queues, open the settings on each indented row, set a distinct public name and turn on **Available to users**. To identify similar printers, connect and name one queue at a time. Enabled public names are case-insensitively unique. Windows queue names may repeat on different devices.
 3. Start with the default 45-second timeout. The allowed range is 20 to 3600 seconds. Local discovery refreshes about every 15 seconds. Stations report health every 10 seconds. A station explicitly reporting a pause or missing queue makes it unavailable immediately. After a lost connection the timeout determines when users stop seeing it. A stale Windows status can still require physical inspection.
-4. Under **QR codes**, select **Create QR code**. Set its name, start time and optional expiry. Choose a **Printer** and **Color mode**. Save and check the scope displayed beside the QR image.
+4. Under **Print links**, select **Create QR code**. Set its name, start time and optional expiry. Choose a **Printer** and **Color mode**. Save and check the scope displayed beside the QR image.
 5. Open the **…** menu on the row to edit permissions, enable or disable access, copy or open the link, or download the image. Test the image on a phone. Keep the entire link including `#access=...`. Anyone with a copy can use it during its validity window.
 
 Choose **Disable** to suspend access temporarily. To retire a code, choose **Delete QR code**, verify its name and confirm. This immediately invalidates the link and downloaded copies of the QR image. The code disappears from the dashboard and cannot be re-enabled. The database retains the record for existing print jobs, which keep their queue positions and tracking numbers. If a link leaks, delete it and issue a new one.
@@ -162,9 +185,11 @@ Test at least two stations before rollout. Send distinguishable documents to dif
 
 ## 6. Queue recovery
 
-Open **Print queue** in the admin dashboard and match the job number to **Job history** on the station. For jobs awaiting review, open the **…** menu on the row to choose **Mark printed**, **Requeue** or **Cancel job**. Check the physical printer before confirming any manual action.
+Open **Print queue** for pending, downloading, printing and review jobs in submission order. Match the job number to **Job history** on the station. For jobs awaiting review, open the **…** menu on the row to choose **Mark printed**, **Requeue** or **Cancel job**. Check the physical printer before confirming any manual action.
 
-PostgreSQL assigns work in FIFO order per device. A blocked job holds subsequent work on that station, including its other local printers. Other stations continue independently. A job keeps its chosen destination. Renaming the public label does not reroute it. Renaming a Windows queue or changing a device ID creates a new directory entry. Drain or cancel old work before changing either identifier.
+**Print history** lists all submissions in reverse order, 25 per page. Each record keeps the public printer name at submission. Use **Job details** for the status, timestamps and source information, or **Document preview** to inspect the submitted PDF. Rows with three or more actions group them under **…**. The finish time records the server's first terminal transition, including failure or cancellation. Timestamps use the administrator's local time. A submission's time zone is shown separately. Earlier records may lack the finish time and visitor information.
+
+PostgreSQL assigns work in FIFO order per device. A blocked job holds subsequent work on that station, including its other local printers. Other stations continue independently. A job keeps its chosen destination. Renaming the public label does not reroute it. Renaming a Windows queue creates a new directory entry. Changing the local device name requires a new key. Drain or cancel old work before changing either identifier.
 
 WebSockets wake workers and carry event notifications. A five-second polling fallback remains active. A claimed job has a 60-second lease, renewed every 15 seconds with a ten-minute maximum. The station downloads a PDF through a 120-second signed URL and checks its SHA-256 digest. It records the lease in SQLite before printing. The server rechecks the target before granting print approval.
 
@@ -229,7 +254,9 @@ Verify the administrator login, printer names, QR validity and historical jobs. 
 
 Before upgrading, drain the queues, take a cold backup and keep the previous release and environment file. Older jobs without a destination ID cannot be safely assigned to a location. Cancel such jobs and have users resubmit them to an explicit destination. Deploy the new checkout or pinned image, run the startup and verification commands, then upgrade one Windows station at a time. Compare a test print before expanding the rollout.
 
-**Upgrading from the shared token** requires a one-time change on every station. Remove `DEVICE_TOKEN` from the server environment. The new server ignores it even if present. Startup preserves existing device IDs, printer settings, QR assignments and history, and takes devices without a token offline. In **Device access**, select **Generate token** for each existing device marked **Awaiting authorization**. Keep its name and Windows queue names unchanged. Update its Windows settings or headless environment, reconnect and verify the next report. Creating a new device name would leave the original assignments behind.
+**Upgrading to Printer setup** keeps existing per-device credentials, public names, queue permissions, QR assignments and history. The previous registration name becomes the initial label. Existing Windows profiles can reconnect without a new key.
+
+**Upgrading from the shared token** requires a one-time change on every station. Remove `DEVICE_TOKEN` from the server environment. The server ignores it even if present. In **Printer setup**, select **Generate key** for each existing device marked **Awaiting authorization**. Keep the local device and Windows queue names unchanged. Update its Windows settings or headless environment, reconnect and verify the next report. Creating a new device would leave the original assignments behind.
 
 If the new release fails and the schema is compatible, restore the previous checkout and image reference and start Compose again. If migrations changed compatibility, restore the matching backup into fresh volumes. Never run two active servers with the same public identity. Never reuse a PostgreSQL data directory across incompatible major versions.
 
@@ -241,15 +268,17 @@ If the new release fails and the schema is compatible, restore the previous chec
 | HTTPS unavailable | Inspect `docker compose logs --tail=100 gateway`, DNS, both firewalls, port conflicts and system time. Check that IPv6 reaches the same host. |
 | Admin login fails after editing `.env` | Use the original account created on the first boot. Check the configured HTTPS origin. Preserve the existing volume. |
 | No printer in the dashboard | Check the station's origin, authorization, local selection and Windows spooler. Check that a compatible driver is installed for that account. |
-| Check device name and token | Confirm the exact name and authorization in **Device access**. Generate or reset the token if needed, update the Windows client and click **Save and enable**. |
+| Check device name and token | Check the original local name and key. If needed, regenerate the key in **Printer setup**, update the Windows client and click **Save and enable**. |
 | Printer appears only in admin | Set the public name, enable selection and verify the last heartbeat. Inspect offline, paused, out-of-paper or user-intervention flags. |
-| Jobs reach the wrong site | Pause the stations and check for duplicated device names. Review the device and local queue pair on each directory entry. |
+| Jobs reach the wrong site | Pause the stations, verify that each uses its own key and check local queue selection against the public labels. |
 | Download fails with 403 or hash mismatch | Run `bash deploy/verify.sh`. Check time synchronization, bucket, public hostname and whether a proxy rewrites signed query strings or the Host header. |
 | Client does not start at logon | Inspect `%LOCALAPPDATA%\x-printer\setup.log`, the per-user task and the Startup folder. Verify the correct Windows account is signed in and startup is allowed by policy. |
 | Printing stops when locked | Check sleep, power, sign-out and driver prompts. Read `%LOCALAPPDATA%\x-printer\logs`. The local log writer keeps roughly seven days. |
 | A driver changes paper, duplex or color | Verify that the driver accepts the explicit job settings. Resolve the affected job only after checking Windows and the output tray. |
 | Cap expired or HTTP 429 | Wait for the next rate-limit window, refresh the page and complete a new challenge. Server restarts clear outstanding challenges and counters. |
 
-The browser uploads only the finished PDF. The server limits it to 30 MiB, 200 pages and 500 pages including copies. The object bucket is private. Caddy passes signed GET requests under `/<bucket>/jobs/*.pdf` to RustFS and blocks other bucket routes. Treat signed URLs as temporary credentials. Cap raises the cost of automated submissions and cannot guarantee that the visitor is human. Protect QR images and job references accordingly.
+The browser uploads the finished PDF and job settings. The server limits the PDF to 30 MiB, 200 pages and 500 pages including copies. The object bucket is private. Caddy passes signed GET requests under `/<bucket>/jobs/*.pdf` to RustFS and blocks other bucket routes. Treat signed URLs as temporary credentials. Cap raises the cost of automated submissions and cannot guarantee that the visitor is human. Protect QR images and job references accordingly.
+
+Accepted jobs record the submitting IP, browser user agent, inferred platform and browser, preferred language and time zone. The Worker can provide an approximate IP-based region and a fallback time zone. Direct mode leaves the region empty. Browsers cannot supply a network adapter's MAC address. The sample Worker removes any submitted MAC. Only a trusted, managed ingress with independently verified inventory data can set `X-Printer-Edge-MAC` in colon-separated hexadecimal form. Browser fields can be altered, and multiple people may share a public IP. Restrict admin access and inform users of the collection and retention policy. Job lookup by number excludes this metadata and never authorizes a preview.
 
 **Retention is indefinite by default.** There is no scheduled purge of PDFs, job history or local SQLite receipts. Establish a retention policy, monitor storage and include backups in deletion procedures. Never purge documents that may still be needed for queued work, a retry or review. Keep Windows and printer drivers patched. Restrict host, Docker and backup access to authorized operators.

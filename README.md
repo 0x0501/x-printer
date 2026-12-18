@@ -10,11 +10,13 @@ Point a DNS hostname at the server and allow inbound TCP 80 and 443. From a clea
 docker compose up -d --wait
 ```
 
-Open `https://YOUR_DOMAIN/admin`. Under **Device access**, add a device for each Windows station. Copy the server URL, device name and one-time token into the Windows app. Select the local printers, then give each printer a unique public name and enable it under **Printers**. Create a QR code for one printer or all published printers, choose a color mode and run a test job.
+Open `https://YOUR_DOMAIN/admin`. In **Printer setup**, choose **Add device**, enter a label for the Windows station and click **Add**. Copy the server URL and pairing key into the Windows app. Keep the default device name, select the local printer and click **Save and enable**. Once it appears online, choose **… → Enable** in Printer setup. The label becomes the default public name for a single printer. For multiple queues, publish each one in **Printer settings**. Under **Print links**, create a QR code for one printer or all published printers, choose a color mode and run a test job.
 
-Each station has an independent token. Reset or revoke it under **Device access**. All queues on that station go offline until it reconnects with a valid token. To pause just one queue, disable that printer under **Printers**. When upgrading from a shared `DEVICE_TOKEN`, generate a token on each existing device row before resuming printing. The server ignores the old secret.
+Each station has an independent key. Use its **…** menu to disable printing, regenerate the key, revoke access or delete the printer. Disabling preserves the key. Deletion retires the station and all its queues after outstanding jobs are resolved. Historical jobs remain accessible. When upgrading from a shared `DEVICE_TOKEN`, generate a key on each existing device row before resuming printing. The server ignores the old secret.
 
-The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery.
+**Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview the submitted PDF in either view. Public job lookup never returns visitor metadata or file access.
+
+The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery. For a private origin behind Cloudflare, see [Worker and Tunnel setup](deploy/README.md#optional-cloudflare-worker-and-tunnel).
 
 ## Project layout
 
@@ -28,6 +30,7 @@ The [deployment guide](deploy/README.md) covers configuration, updates, backups,
 | `apps/web/src/styles` | Theme tokens, layout and page styles |
 | `apps/web/server` | Authentication, API, scheduling, database and verification |
 | `apps/web/e2e` | Agent Browser and MyGo Automation scenarios |
+| `apps/edge` | Standalone Cloudflare Worker and `wrangler.jsonc` for the private VPC origin |
 | `apps/native` | Windows controller, view, worker, printer adapter, storage and startup |
 | `apps/native/internal/controls` | MyGo layout tokens, buttons and Lucide rendering |
 | `apps/native/assets` | Embedded translations, Lucide paths, PNGs and Windows icon |
@@ -41,7 +44,7 @@ Each browser stores its choices locally and shares them across tabs. Each Window
 
 Web and Windows use a 4-unit spacing scale. Use 4 for closely associated text, 8 between a label and control, 12 inside controls, 16 between fields and 24 between sections. The desktop header and sidebar share a 196-unit boundary. See `apps/web/src/styles/tokens.css` and `apps/native/internal/controls/theme.go`.
 
-Desktop actions use shadcn New York small button spacing on both platforms. The button is 32 units tall with 10 units of horizontal padding and a 6-unit gap between icon and label. Mobile actions use the default 36-pixel height, 12-pixel padding and 8-pixel gap, with the hit area extended to at least 44 pixels. Keep the icon and label inside one clickable button. Show one or two row actions directly and group three or more in a single menu.
+Captioned actions use shadcn New York small button spacing on both platforms. The button is 32 units tall with 10 units of horizontal padding and a 6-unit gap between icon and label. Mobile Web extends the button hit area to 44 pixels and uses 40-pixel form controls. Keep the icon and label inside one clickable button. Show one or two row actions directly and group three or more in a single menu.
 
 Navigation, document previews, job state updates and keyboard focus change in place. Pointer-opened menus expand from their trigger, while dialogs fade in without moving. Reduced motion keeps color and opacity feedback. The [interaction audit](plans/README.md) records the decisions and verification steps.
 
@@ -87,9 +90,20 @@ bun run start
 
 ### Windows development
 
-On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. The script runs the MyGo CLI pinned in `go.mod`. It rebuilds the app when Go sources change. Stop it with Ctrl+C or **Quit** in the tray menu.
+On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. MyGo starts with **X Printer Simulator** selected and reloads the app when Go sources change. No printer or driver is required. Stop it with Ctrl+C or **Quit** in the tray menu.
 
-The development app stores its settings, logs and queue under `apps/native/.mygo/`. Register a separate device on the development server under **Device access** and copy its connection settings into the window. Use a test printer and leave startup registration to the release executable. `bun run native` still starts the ordinary client without the watcher.
+To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode uses the original `.mygo/queue.sqlite3` database and can print to physical devices. `bun run native` starts the ordinary client without the watcher. Leave startup registration to the release executable.
+
+### Simulate a printer
+
+The default development command uses the in-process `goprint/virtualprinter` Office preset. To run the same simulator without the watcher, use `bun run native:simulate` from the root or `bun run simulate` in `apps/native`. Both commands share the simulator profile and queue. Run only one at a time.
+
+1. In the test server's **Printer setup**, choose **Add device** and give it a distinct label such as `Test station`. Use a dedicated test pairing key and print link. The server records simulated jobs as completed.
+2. Paste the server URL and pairing key into the simulator, leave its device name stable and click **Save and enable**. Enable the device in the dashboard and create a print link restricted to it.
+3. Open the link, upload a DOCX, PDF or image, configure printing and complete Cap. Compare the job number in the browser, **Print history** and the MyGo window.
+4. Open `apps/native/.mygo/simulator/output/<JOB_ID>.pdf`. Each file is the submitted PDF. The provider validates settings but leaves copies, duplex and color as job settings. Use the Windows queue tests for driver rendering. Delete sensitive test PDFs after inspection.
+
+The simulator has its own encrypted profile, SQLite outbox and logs under `apps/native/.mygo/simulator/`. Closing the window hides it to the tray. Use **Quit** to stop it. It never discovers or prints to physical queues. The default `office` profile supports color and duplex. Set `X_PRINTER_SIMULATOR_PROFILE` to `mono-duplex` or `color-simplex` before launching to test capability restrictions. Restart with `office` to restore defaults.
 
 ## Build Windows x64
 
@@ -109,18 +123,19 @@ The client leaves monochrome-only drivers in their default color mode. For a col
 
 ## Verification
 
-Start the development services and build Web first. Browser tests use agent-browser and Chrome. The combined test requires a Windows account that can create file-backed printer queues and a working Microsoft Print to PDF driver.
+Start the development services and build Web first. The full E2E suite uses Windows, Go, agent-browser, Chrome and MyGo Automation. `bun run e2e` runs without installed printers. `bun run e2e:native` additionally exercises Windows rendering and requires permission to create temporary printer queues and a working Microsoft Print to PDF driver.
 
 ```powershell
 bun run check
 bun run e2e
+bun run e2e --edge
 bun run e2e:native
 Set-Location apps/native
 $env:CGO_ENABLED = "0"
 go mod verify
-go vet -tags virtual ./...
+go vet -tags virtual,simulator ./...
 go test ./...
-go test -tags virtual -count=1 ./...
+go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
 
@@ -128,7 +143,9 @@ Run `bun run e2e --editor` for a focused check of DOCX formatting, heading and p
 
 `apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks device registration, token rotation and revocation, HTTP and WebSocket isolation, keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
 
-The native suite starts two MyGo tray clients with separate SQLite files and temporary Windows queues using the Microsoft Print to PDF driver. `apps/web/e2e/desktop.ts` builds the matching MyGo Automation CLI, connects to distinct local sockets, inspects the native control trees and drives settings, validation, printer selection, pause, resume and history. It also captures both languages. The combined test checks routing, PDF output, pixels, orientation and receipt replay. Find local screenshots and test artifacts under `.local/e2e/`. The release excludes the automation plugin, inspector and virtual queue creation.
+Both suites pass PDF, DOCX and image submissions through the Go worker and compare the saved output hash, local SQLite receipt and final server state. Direct protocol probes force stale leases, simultaneous claims and rejected requests. A separate job goes through the actual Worker module with a local VPC substitute and signed download. Run `bun run e2e --edge` to isolate that scenario.
+
+Two MyGo tray clients use independent credentials and SQLite files. The default suite pairs them through the GUI with goprint virtual printers. The Windows variant uses temporary Microsoft Print to PDF queues. MyGo Automation drives settings, validation, printer selection, pause, resume and history. The tests verify routing, PDF output, pixels, orientation and receipt replay. Local screenshots and test artifacts are under `.local/e2e/`. The release excludes the simulator, automation plugin, inspector and temporary queue creation.
 
 After a release build, run `$env:X_PRINTER_TEST_SUPERVISOR = "1"` and `go test -run TestSupervisor -count=1 .` in `apps/native` to exercise crash recovery. The test copies the release into an isolated profile, stops its child and waits for the replacement's heartbeat. It does not register a startup entry.
 
