@@ -29,6 +29,8 @@
   "Server URL": "服务器地址",
   "Device name": "设备名称",
   "Device token": "设备密钥",
+  "Show device token": "显示设备密钥",
+  "Hide device token": "隐藏设备密钥",
   "Check device name and token": "请检查设备名称和密钥",
   "Local printers": "本机打印机",
   "No silent printers available": "未发现支持静默打印的设备",

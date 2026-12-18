@@ -31,6 +31,7 @@ type panel struct {
 	records             *ui.Signal[[]record]
 	selected            map[string]*ui.Signal[bool]
 	url, device, token  *ui.Signal[string]
+	tokenVisible        *ui.Signal[bool]
 	quitting            bool
 }
 
@@ -67,6 +68,7 @@ func (app *panel) send(command action) {
 		app.station.update(func(state *status) { state.Warning = err.Error() })
 		return
 	}
+	app.tokenVisible.Set(false)
 	if command == installStation {
 		app.install = true
 		mygo.App.Quit()
@@ -98,6 +100,7 @@ func (app *panel) init() {
 	app.url = ui.NewSignal(app.profile.URL)
 	app.device = ui.NewSignal(app.profile.Device)
 	app.token = ui.NewSignal(app.profile.Token)
+	app.tokenVisible = ui.NewSignal(false)
 	app.enabled = ui.NewSignal(app.profile.Enabled)
 	app.configured = ui.NewSignal(len(app.profile.Printers) > 0)
 	app.history = ui.NewSignal(false)
@@ -133,6 +136,8 @@ func (app *panel) init() {
 	app.window.OnMaximize(app.syncMaximized)
 	app.window.OnUnmaximize(app.syncMaximized)
 	app.window.OnRestore(app.syncMaximized)
+	app.window.OnHide(func() { app.tokenVisible.Set(false) })
+	app.window.OnMinimize(func() { app.tokenVisible.Set(false) })
 	bindWindowIcons(app.window)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
 	app.window.OnClose(func(event *mygo.CloseEvent) {

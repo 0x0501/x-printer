@@ -66,7 +66,12 @@ func (app *panel) titleBar() {
 
 func (app *panel) tab(key, icon, title string, history bool) {
 	controls.NavigationItem(key, func() string { return icon }, func() string { return app.tr(title) },
-		func() bool { return app.history.Get() == history }, func() { app.history.Set(history) })
+		func() bool { return app.history.Get() == history }, func() {
+			if history {
+				app.tokenVisible.Set(false)
+			}
+			app.history.Set(history)
+		})
 }
 
 func (app *panel) toggleLabel() string {
@@ -84,10 +89,37 @@ func (app *panel) navigation() {
 	})
 }
 
-func field(key, label string, value *ui.Signal[string], mask bool) {
+func field(label string, content func()) {
 	ui.Column().Style(controls.Fill, style.Gap(controls.Field)).Children(func() {
 		ui.Text(label).Style(controls.Label)
-		ui.TextInput(value).Password(mask).Label(label).Key(key).Style(controls.Input)
+		content()
+	})
+}
+
+func textField(key, label string, value *ui.Signal[string]) {
+	field(label, func() { ui.TextInput(value).Label(label).Key(key).Style(controls.Input) })
+}
+
+func (app *panel) tokenField() {
+	label := app.tr("Device token")
+	visible := app.tokenVisible
+	field(label, func() {
+		ui.Row().Style(controls.Input, style.Align(style.Center), style.Padding(0, 1, 0, controls.ButtonInset),
+			style.FocusWithin(style.BorderColor(controls.Focus))).Children(func() {
+			ui.TextInputBase(app.token).Password(func() bool { return !visible.Get() }).Label(label).Key("token").
+				Style(controls.Fill, style.Height(style.Fill), style.Overflow(style.Clip))
+			controls.IconButton("token-visibility", func() string {
+				if visible.Get() {
+					return "EyeOff"
+				}
+				return "Eye"
+			}, func() string {
+				if visible.Get() {
+					return app.tr("Hide device token")
+				}
+				return app.tr("Show device token")
+			}).KeepFocus().OnClick(func() { visible.Set(!visible.Get()) })
+		})
 	})
 }
 
@@ -97,10 +129,10 @@ func (app *panel) settings() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Group)).Children(func() {
 				ui.Text(tr("Connection")).Style(controls.Title)
-				ui.Row().Style(controls.Row).Children(func() { field("url", tr("Server URL"), app.url, false) })
+				ui.Row().Style(controls.Row).Children(func() { textField("url", tr("Server URL"), app.url) })
 				ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
-					field("device", tr("Device name"), app.device, false)
-					field("token", tr("Device token"), app.token, true)
+					textField("device", tr("Device name"), app.device)
+					app.tokenField()
 				})
 			})
 			controls.Divider()
