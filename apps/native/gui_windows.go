@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -15,23 +14,23 @@ import (
 
 type panel struct {
 	station             *station
-	profile             config
+	profile             *ui.Signal[*config]
 	background, install bool
 	ctx                 context.Context
 	power               chan bool
 	window              *mygo.Window
 	tray                *mygo.Tray
-	logo                *ui.Bitmap
+	logo                *ui.SVG
 	preferences         *ui.Signal[preferences]
 	state               *ui.Signal[*status]
 	devices             *ui.Signal[[]printer]
-	enabled, history    *ui.Signal[bool]
-	configured          *ui.Signal[bool]
+	history             *ui.Signal[bool]
 	maximized           *ui.Signal[bool]
 	records             *ui.Signal[[]record]
 	selected            map[string]*ui.Signal[bool]
 	url, device, token  *ui.Signal[string]
 	tokenVisible        *ui.Signal[bool]
+	formError           *ui.Signal[string]
 	quitting            bool
 }
 
@@ -43,48 +42,115 @@ const (
 	installStation
 )
 
+func (app *panel) printerSelection(name string) *ui.Signal[bool] {
+	if app.selected[name] == nil {
+		app.selected[name] = ui.NewSignal(slices.Contains(app.profile.Peek().Printers, name))
+	}
+	return app.selected[name]
+}
+
+func (app *panel) hasEdits() bool {
+	saved := app.profile.Get()
+	if app.url.Get() != saved.URL || app.device.Get() != saved.Device || app.token.Get() != saved.Token {
+		return true
+	}
+	for _, item := range app.devices.Get() {
+		if app.printerSelection(item.Name).Get() != slices.Contains(saved.Printers, item.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (app *panel) clearFormError() {
+	app.formError.Set("")
+}
+
+func (app *panel) restoreSettings() {
+	saved := app.profile.Peek()
+	app.tokenVisible.Set(false)
+	app.url.Set(saved.URL)
+	app.device.Set(saved.Device)
+	app.token.Set(saved.Token)
+	for name, selected := range app.selected {
+		selected.Set(slices.Contains(saved.Printers, name))
+	}
+	app.clearFormError()
+}
+
+func (app *panel) canTogglePrinting() bool {
+	return app.state.Get().Connection.canToggle()
+}
+
 func (app *panel) send(command action) {
-	next := app.profile
+	next := *app.profile.Peek()
 	if command == togglePrinting {
+		if !app.canTogglePrinting() || next.validate() != nil {
+			return
+		}
 		next.Enabled = !next.Enabled
 	} else {
-		names := []string{}
-		for _, item := range app.state.Get().Printers {
-			if selected := app.selected[item.Name]; selected != nil && selected.Get() {
-				names = append(names, item.Name)
+		next.URL = strings.TrimSpace(app.url.Peek())
+		next.Device = strings.TrimSpace(app.device.Peek())
+		next.Token = strings.TrimSpace(app.token.Peek())
+		next.Enabled = command == saveSettings || next.Enabled
+		next.Printers = nil
+		for _, item := range app.devices.Peek() {
+			if app.printerSelection(item.Name).Peek() {
+				next.Printers = append(next.Printers, item.Name)
 			}
 		}
-		next = config{strings.TrimSpace(app.url.Get()), strings.TrimSpace(app.device.Get()), strings.TrimSpace(app.token.Get()), names, command == saveSettings || app.profile.Enabled}
+		if err := next.validate(); err != nil {
+			app.formError.Set(err.Error())
+			return
+		}
 	}
-	_, err := newAPI(next)
-	if err != nil {
-		err = errors.New("Check connection settings")
-	} else if len(next.Printers) == 0 {
-		err = errors.New("Select at least one printer.")
-	} else {
-		err = app.station.local.save(next)
-	}
-	if err != nil {
-		app.station.update(func(state *status) { state.Warning = err.Error() })
+	if err := app.station.local.save(next); err != nil {
+		if command == togglePrinting {
+			app.station.update(func(state *status) { state.Warning = err.Error() })
+		} else {
+			app.formError.Set(err.Error())
+		}
 		return
 	}
-	app.tokenVisible.Set(false)
 	if command == installStation {
 		app.install = true
 		mygo.App.Quit()
 		return
 	}
-	app.station.update(func(state *status) {
-		state.Warning, state.Activity = "", notice{}
-		state.Connection, state.Online = notice{key: "Connecting…"}, false
-	})
-	app.profile = next
-	app.configured.Set(true)
-	app.enabled.Set(next.Enabled)
+	app.profile.Set(&next)
+	if command == saveSettings {
+		app.restoreSettings()
+	} else {
+		app.tokenVisible.Set(false)
+	}
 	app.station.restart(next)
 	if app.power != nil {
 		app.power <- next.Enabled
 	}
+}
+
+func (app *panel) showWindow() {
+	if !app.canTogglePrinting() {
+		app.history.Set(false)
+	}
+	app.window.Show()
+	app.window.Focus()
+}
+
+func (app *panel) trayItems() []*mygo.MenuItem {
+	items := []*mygo.MenuItem{
+		{Label: app.tr("Open X Printer"), Click: func(*mygo.MenuItem, *mygo.Window) { app.showWindow() }},
+	}
+	if app.canTogglePrinting() {
+		items = append(items, &mygo.MenuItem{
+			Label: app.toggleLabel(),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.send(togglePrinting) },
+		})
+	}
+	return append(items, mygo.Separator(), &mygo.MenuItem{
+		Label: app.tr("Quit"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
+	})
 }
 
 func (app *panel) syncMaximized() {
@@ -97,12 +163,12 @@ func (app *panel) toggleMaximize() {
 }
 
 func (app *panel) init() {
-	app.url = ui.NewSignal(app.profile.URL)
-	app.device = ui.NewSignal(app.profile.Device)
-	app.token = ui.NewSignal(app.profile.Token)
+	profile := app.profile.Peek()
+	app.url = ui.NewSignal(profile.URL)
+	app.device = ui.NewSignal(profile.Device)
+	app.token = ui.NewSignal(profile.Token)
 	app.tokenVisible = ui.NewSignal(false)
-	app.enabled = ui.NewSignal(app.profile.Enabled)
-	app.configured = ui.NewSignal(len(app.profile.Printers) > 0)
+	app.formError = ui.NewSignal("")
 	app.history = ui.NewSignal(false)
 	app.maximized = ui.NewSignal(false)
 	initial := app.station.snapshot()
@@ -110,11 +176,8 @@ func (app *panel) init() {
 	app.devices = ui.NewSignalFunc(initial.Printers, slices.Equal[[]printer])
 	app.records = ui.NewSignalFunc(initial.History, slices.Equal[[]record])
 	app.selected = map[string]*ui.Signal[bool]{}
-	for _, name := range app.profile.Printers {
-		app.selected[name] = ui.NewSignal(true)
-	}
 	var err error
-	if app.logo, err = ui.DecodeBitmap(assets.Logo); err != nil {
+	if app.logo, err = ui.ParseSVG(assets.BrandMark); err != nil {
 		log.Fatal(err)
 	}
 	font, err := assets.Geist()
@@ -126,7 +189,7 @@ func (app *panel) init() {
 	}
 	app.window = mygo.NewWindow(mygo.WindowOptions{
 		Title: "X Printer", Width: 808, Height: 624, MinWidth: 640, MinHeight: 420,
-		Frameless: true, Hidden: app.background && len(app.profile.Printers) > 0,
+		Frameless: true, Hidden: app.background && app.canTogglePrinting(),
 		BackgroundColor: "light-dark(#ffffff, #111111)",
 		Content: ui.View(func() {
 			ui.DynamicOn(func() string { return app.preferences.Get().Language }, func(string) { app.view() })
@@ -146,7 +209,6 @@ func (app *panel) init() {
 			app.window.Hide()
 		}
 	})
-	show := func() { app.window.Show(); app.window.Focus() }
 	app.tray, err = mygo.NewTray(mygo.TrayOptions{Icon: trayIcon(), ToolTip: "X Printer"})
 	if err != nil {
 		log.Fatal(err)
@@ -155,14 +217,9 @@ func (app *panel) init() {
 		bounds := app.tray.Bounds()
 		log.Printf("Windows tray icon bounds: %d x %d", bounds.Width, bounds.Height)
 	}
-	app.tray.OnClick(show)
+	app.tray.OnClick(app.showWindow)
 	app.tray.OnRightClick(func() {
-		app.tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Label: app.tr("Open X Printer"), Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
-			{Label: app.toggleLabel(), Click: func(*mygo.MenuItem, *mygo.Window) { app.send(togglePrinting) }},
-			mygo.Separator(),
-			{Label: app.tr("Quit"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
-		}))
+		app.tray.SetMenu(mygo.NewMenu(app.trayItems()))
 		defer app.tray.SetMenu(nil)
 		app.tray.PopUpMenu()
 	})
@@ -192,7 +249,8 @@ func (app *panel) init() {
 	}()
 }
 
-func (app *panel) run() error {
+func (app *panel) run(profile config) error {
+	app.profile = ui.NewSignal(&profile)
 	saved, err := app.station.local.preferences()
 	if err != nil {
 		log.Printf("Loading preferences: %v", err)

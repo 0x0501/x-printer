@@ -19,13 +19,19 @@ const (
 	ButtonInset  = 10
 	ButtonGap    = 6
 	Height       = 9 * Unit
-	CaptionSize  = 12 * Unit
+	CaptionSize  = 11 * Unit
+	BrandSize    = 5 * Unit
 	SidebarWidth = 49 * Unit
 	Radius       = 6
 )
 
 func pair(light, dark string) style.Color {
 	return style.LightDark(style.Hex(light), style.Hex(dark))
+}
+
+type ActionStyle struct {
+	skin  style.Attr
+	color style.Color
 }
 
 var (
@@ -61,9 +67,10 @@ var (
 	Button  = style.Of(Target, style.Height(ButtonHeight), style.NoShrink(true), style.Padding(0, ButtonInset), style.Gap(ButtonGap))
 	Sidebar = style.Of(style.Width(SidebarWidth), style.Height(style.Fill), style.NoShrink(true),
 		style.BorderWidth(0, 1, 0, 0), style.BorderColor(Border))
-	Outline = style.Of(style.Background(Paper), style.BorderWidth(1), style.BorderColor(Stroke))
-	Primary = style.Of(style.Background(Ink), style.Hover(style.Background(pair("#383838", "#cccccc"))))
-	icons   = loadIcons()
+	Outline     = ActionStyle{style.Of(style.Background(Paper), style.BorderWidth(1), style.BorderColor(Stroke)), Ink}
+	Primary     = ActionStyle{style.Of(style.Background(Ink), style.Hover(style.Background(pair("#383838", "#cccccc")))), Paper}
+	DangerGhost = ActionStyle{style.Hover(style.Background(pair("#ffebeb", "#3c1618"))), Error}
+	icons       = loadIcons()
 )
 
 func loadIcons() map[string]*ui.SVG {
@@ -108,7 +115,7 @@ func PreferenceMenu(key, symbol, label, current string, choices []Choice, change
 					}
 				})
 		}
-	}, ui.Placement{Align: style.End, Offset: Unit})
+	}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: Unit})
 }
 
 func Icon[Color style.ColorValue](name string, size int, color Color) {
@@ -135,14 +142,10 @@ func Divider() {
 	ui.Box().Style(style.Background(Border), style.Width(style.Fill), style.Height(1), style.NoShrink(true))
 }
 
-func Action(key, name, label string, primary bool, click func()) {
-	skin, color := Outline, Ink
-	if primary {
-		skin, color = Primary, Paper
-	}
-	ui.ButtonBase().Key(key).Label(label).OnClick(click).Style(Button, skin, Feedback).Children(func() {
-		Icon(name, 14, color)
-		ui.Text(label).Style(Label, style.TextColor(color), style.SingleLine(true))
+func Action(key, name, label string, variant ActionStyle, click func()) {
+	ui.ButtonBase().Key(key).Label(label).OnClick(click).Style(Button, variant.skin, Feedback).Children(func() {
+		Icon(name, 14, variant.color)
+		ui.Text(label).Style(Label, style.TextColor(variant.color), style.SingleLine(true))
 	})
 }
 

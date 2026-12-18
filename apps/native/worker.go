@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -26,12 +25,32 @@ func (info notice) format(label string) string {
 	return label
 }
 
+type connectionState uint8
+
+const (
+	unconfigured connectionState = iota
+	connecting
+	disconnected
+	unauthorized
+	connected
+)
+
+type connection struct {
+	state    connectionState
+	printers int
+	detail   string
+}
+
+func (link connection) canToggle() bool {
+	return link.state != unconfigured && link.state != unauthorized
+}
+
 type status struct {
-	Activity, Connection notice
-	Warning              string
-	Online               bool
-	History              []record
-	Printers             []printer
+	Connection connection
+	Activity   notice
+	Warning    string
+	History    []record
+	Printers   []printer
 }
 
 type station struct {
@@ -85,6 +104,8 @@ func (station *station) scan(ctx context.Context) {
 		station.discovered = time.Now()
 		if err != nil {
 			state.Activity = notice{key: "Printer discovery failed", detail: err.Error()}
+		} else if state.Activity.key == "Printer discovery failed" {
+			state.Activity = notice{}
 		}
 	})
 }
@@ -249,18 +270,16 @@ func (station *station) advertise(ctx context.Context, server *api, profile conf
 	enabled := profile.Enabled && len(devices) != 0
 	err := server.heartbeat(ctx, enabled, devices)
 	station.update(func(state *status) {
-		state.Online = err == nil && enabled
+		if ctx.Err() != nil {
+			return
+		}
 		switch {
 		case errors.Is(err, errUnauthorized):
-			state.Connection = notice{key: errUnauthorized.Error()}
+			state.Connection = connection{state: unauthorized}
 		case err != nil:
-			state.Connection = notice{key: "Connection failed", detail: err.Error()}
-		case !profile.Enabled:
-			state.Connection = notice{key: "Paused"}
-		case !enabled:
-			state.Connection = notice{key: "Select an available printer"}
+			state.Connection = connection{state: disconnected, detail: err.Error()}
 		default:
-			state.Connection = notice{key: "Connected printers", detail: strconv.Itoa(len(devices))}
+			state.Connection = connection{state: connected, printers: len(devices)}
 		}
 	})
 	if err != nil || !enabled {
@@ -272,10 +291,6 @@ func (station *station) advertise(ctx context.Context, server *api, profile conf
 func (station *station) session(ctx context.Context, profile config, once bool) error {
 	server, err := newAPI(profile)
 	if err != nil {
-		station.update(func(state *status) {
-			state.Online = false
-			state.Connection = notice{key: "Not configured"}
-		})
 		return err
 	}
 	defer server.client.CloseIdleConnections()
@@ -335,6 +350,16 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 			}
 		case err := <-running:
 			running = nil
+			if ctx.Err() != nil {
+				return nil
+			}
+			if errors.Is(err, errUnauthorized) {
+				station.update(func(state *status) {
+					state.Connection = connection{state: unauthorized}
+					state.Activity = notice{}
+				})
+				return err
+			}
 			if err != nil {
 				failures = min(5, failures+1)
 				next = time.Now().Add(time.Second << failures)
@@ -350,6 +375,14 @@ func (station *station) restart(profile config) {
 	if station.stop != nil {
 		station.stop()
 	}
+	configured := profile.validate() == nil
+	station.update(func(state *status) {
+		state.Connection = connection{state: unconfigured}
+		if configured {
+			state.Connection = connection{state: connecting}
+		}
+		state.Warning, state.Activity = "", notice{}
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	previous := station.done
 	done := make(chan struct{})
@@ -359,7 +392,7 @@ func (station *station) restart(profile config) {
 		if previous != nil {
 			<-previous
 		}
-		if ctx.Err() == nil {
+		if configured && ctx.Err() == nil {
 			if err := station.session(ctx, profile, false); err != nil {
 				log.Print(err)
 			}

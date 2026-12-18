@@ -25,29 +25,64 @@ func (app *panel) view() {
 	})
 }
 
+func (link connection) heading(enabled bool) notice {
+	switch link.state {
+	case connecting:
+		return notice{key: "Connecting…"}
+	case disconnected:
+		return notice{key: "Connection failed", detail: link.detail}
+	case unauthorized:
+		return notice{key: errUnauthorized.Error()}
+	case connected:
+		if enabled && link.printers > 0 {
+			return notice{key: "Connected printers", detail: strconv.Itoa(link.printers)}
+		}
+		return notice{key: "Connected to server"}
+	default:
+		return notice{key: "Not configured"}
+	}
+}
+
+func (link connection) idleMessage(enabled bool) string {
+	switch {
+	case link.state == unconfigured:
+		return "Set up the station to print"
+	case link.state == unauthorized:
+		return "Printing unavailable"
+	case !enabled:
+		return "Printing paused"
+	case link.state == connecting:
+		return ""
+	case link.state == disconnected:
+		return "Reconnecting…"
+	case link.printers == 0:
+		return "Waiting for a printer"
+	default:
+		return "Running in the background"
+	}
+}
+
 func (app *panel) titleBar() {
 	ui.Row().Style(style.Width(style.Fill), style.Height(controls.CaptionSize),
 		style.NoShrink(true)).Children(func() {
 		ui.Row().DragWindow().Style(controls.Fill, style.Align(style.Center), style.Height(style.Fill)).Children(func() {
-			ui.Row().Key("brand").Role(ui.RoleGroup).Label("X Printer").Style(controls.Sidebar, style.Align(style.Center), style.Padding(0, controls.Section), style.Gap(controls.Field)).Children(func() {
-				ui.Box().Style(style.Padding(1), style.BorderColor(controls.Border), style.BorderWidth(1), style.Radius(controls.Field), style.NoShrink(true)).Children(func() {
-					ui.Image(app.logo).Label("X Printer").Key("logo").Style(style.Width(28), style.Height(28))
-				})
-				ui.Text("X Printer").Style(controls.Heading, style.FontSize(17), style.LetterSpacing(-.6), style.NoShrink(true))
+			ui.Row().Key("brand").Role(ui.RoleGroup).Label("X Printer").Style(controls.Sidebar, style.Align(style.Center),
+				style.Padding(0, controls.Group), style.Gap(controls.Inset)).Children(func() {
+				ui.Image(app.logo).Label("X Printer").Key("logo").Style(style.Width(controls.BrandSize), style.Height(controls.BrandSize), style.NoShrink(true))
+				ui.Text("X Printer").Key("brand-name").Style(controls.Heading, style.FontSize(17), style.LetterSpacing(-.6), style.NoShrink(true))
 			})
 			ui.Box().Style(controls.Feedback, style.Margin(0, controls.Field, 0, controls.Section), style.Width(8), style.Height(8), style.Radius(4), style.NoShrink(true), style.Background(func() style.Color {
-				if app.state.Get().Online {
+				if app.state.Get().Connection.state == connected {
 					return controls.Success
 				}
 				return controls.Subtle
 			}))
 			ui.Text(func() string {
-				info := app.state.Get().Connection
+				info := app.state.Get().Connection.heading(app.profile.Get().Enabled)
 				return info.format(app.tr(info.key))
 			}).Key("connection").
 				Style(controls.Fill, controls.Small, style.SingleLine(true))
 		})
-		app.preferenceControls()
 		controls.CaptionButton("minimize", func() string { return "Minus" }, func() string { return app.tr("Minimize") }, app.window.Minimize)
 		controls.CaptionButton("maximize", func() string {
 			if app.maximized.Get() {
@@ -75,7 +110,7 @@ func (app *panel) tab(key, icon, title string, history bool) {
 }
 
 func (app *panel) toggleLabel() string {
-	if app.enabled.Get() {
+	if app.profile.Get().Enabled {
 		return app.tr("Pause printing")
 	}
 	return app.tr("Resume printing")
@@ -83,9 +118,18 @@ func (app *panel) toggleLabel() string {
 
 func (app *panel) navigation() {
 	ui.Column().Key("sidebar").Role(ui.RoleNavigation).Label("X Printer").Style(controls.Sidebar, style.Gap(controls.Unit),
-		style.Padding(controls.Section, controls.Group), style.Background(controls.Surface)).Children(func() {
+		style.Padding(controls.Section, controls.Group, controls.Field), style.Background(controls.Surface)).Children(func() {
 		app.tab("settings", "Settings2", "Station settings", false)
 		app.tab("history", "ListChecks", "Job history", true)
+		ui.Show(app.canTogglePrinting, func() {
+			ui.Box().Style(style.Grow(1))
+			controls.NavigationItem("toggle", func() string {
+				if app.profile.Get().Enabled {
+					return "Pause"
+				}
+				return "Play"
+			}, app.toggleLabel, func() bool { return !app.profile.Get().Enabled }, func() { app.send(togglePrinting) })
+		})
 	})
 }
 
@@ -96,8 +140,8 @@ func field(label string, content func()) {
 	})
 }
 
-func textField(key, label string, value *ui.Signal[string]) {
-	field(label, func() { ui.TextInput(value).Label(label).Key(key).Style(controls.Input) })
+func (app *panel) textField(key, label string, value *ui.Signal[string]) {
+	field(label, func() { ui.TextInput(value).OnChange(app.clearFormError).Label(label).Key(key).Style(controls.Input) })
 }
 
 func (app *panel) tokenField() {
@@ -106,7 +150,7 @@ func (app *panel) tokenField() {
 	field(label, func() {
 		ui.Row().Style(controls.Input, style.Align(style.Center), style.Padding(0, 1, 0, controls.ButtonInset),
 			style.FocusWithin(style.BorderColor(controls.Focus))).Children(func() {
-			ui.TextInputBase(app.token).Password(func() bool { return !visible.Get() }).Label(label).Key("token").
+			ui.TextInputBase(app.token).Password(func() bool { return !visible.Get() }).OnChange(app.clearFormError).Label(label).Key("token").
 				Style(controls.Fill, style.Height(style.Fill), style.Overflow(style.Clip))
 			controls.IconButton("token-visibility", func() string {
 				if visible.Get() {
@@ -129,9 +173,9 @@ func (app *panel) settings() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Group)).Children(func() {
 				ui.Text(tr("Connection")).Style(controls.Title)
-				ui.Row().Style(controls.Row).Children(func() { textField("url", tr("Server URL"), app.url) })
+				ui.Row().Style(controls.Row).Children(func() { app.textField("url", tr("Server URL"), app.url) })
 				ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
-					textField("device", tr("Device name"), app.device)
+					app.textField("device", tr("Device name"), app.device)
 					app.tokenField()
 				})
 			})
@@ -151,7 +195,7 @@ func (app *panel) settings() {
 					}
 				})
 				if !app.background {
-					controls.Action("install", "Download", tr("Install for this user"), false, func() { app.send(installStation) })
+					controls.Action("install", "Download", tr("Install for this user"), controls.Outline, func() { app.send(installStation) })
 				}
 			})
 		})
@@ -166,11 +210,7 @@ func (app *panel) printers() {
 		return
 	}
 	for index, item := range items {
-		selected := app.selected[item.Name]
-		if selected == nil {
-			selected = ui.NewSignal(false)
-			app.selected[item.Name] = selected
-		}
+		selected := app.printerSelection(item.Name)
 		mode, side := "Monochrome", "Simplex"
 		if item.Color {
 			mode = "Color"
@@ -178,7 +218,7 @@ func (app *panel) printers() {
 		if item.Duplex {
 			side = "Duplex"
 		}
-		ui.CheckboxBase(selected).Key("printer-"+strconv.Itoa(index)).Label(item.Name).
+		ui.CheckboxBase(selected).OnChange(app.clearFormError).Key("printer-"+strconv.Itoa(index)).Label(item.Name).
 			Style(controls.Row, controls.Target, style.Padding(controls.Inset), style.Gap(controls.Inset),
 				style.BorderWidth(1), style.BorderColor(controls.Border),
 				style.Checked(style.BorderColor(controls.Stroke))).Children(func() {
@@ -249,39 +289,42 @@ func (app *panel) historyRows() {
 	}
 }
 
+func (app *panel) warning() string {
+	if message := app.formError.Get(); message != "" && !app.history.Get() {
+		return message
+	}
+	return app.state.Get().Warning
+}
+
 func (app *panel) footer() {
 	tr := app.tr
-	ui.Row().Style(controls.Row, style.NoShrink(true), style.Height(controls.ButtonHeight+2*controls.Inset),
+	ui.Row().Style(controls.Row, style.NoShrink(true), style.Height(controls.ButtonHeight+2*controls.Field),
 		style.Padding(0, controls.Section, 0, 0), style.Gap(controls.Section), style.Background(controls.Surface)).Children(func() {
-		ui.Column().Style(controls.Sidebar, style.Justify(style.Center), style.Padding(0, controls.Group)).Children(func() {
-			ui.Show(app.configured.Get, func() {
-				controls.NavigationItem("toggle", func() string {
-					if app.enabled.Get() {
-						return "Pause"
-					}
-					return "Play"
-				}, app.toggleLabel, func() bool { return !app.enabled.Get() }, func() { app.send(togglePrinting) })
-			})
-		})
+		app.preferenceControls()
 		ui.Text(func() string {
-			info := app.state.Get()
-			if info.Warning != "" {
-				return tr(info.Warning)
+			if message := app.warning(); message != "" {
+				return tr(message)
 			}
+			info := app.state.Get()
 			if info.Activity.key != "" {
 				return info.Activity.format(tr(info.Activity.key))
 			}
-			return tr("Running in the tray")
+			return tr(info.Connection.idleMessage(app.profile.Get().Enabled))
 		}).Key("notice").Style(controls.Small, controls.Fill, style.MaxLines(2), style.TextColor(func() style.Color {
-			if app.state.Get().Warning != "" {
+			if app.warning() != "" {
 				return controls.Error
 			}
 			return controls.Muted
 		}))
 		ui.Show(app.history.Get, func() {
-			controls.Action("tray", "PanelBottomClose", tr("Hide to tray"), false, app.window.Hide)
+			controls.Action("tray", "PanelBottomClose", tr("Hide to tray"), controls.Outline, app.window.Hide)
 		}, func() {
-			controls.Action("save", "Check", tr("Save and enable"), true, func() { app.send(saveSettings) })
+			ui.Show(app.hasEdits, func() {
+				ui.Row().Style(style.Gap(controls.Field), style.NoShrink(true)).Children(func() {
+					controls.Action("cancel", "X", tr("Cancel edits"), controls.DangerGhost, app.restoreSettings)
+					controls.Action("save", "Check", tr("Save and enable"), controls.Primary, func() { app.send(saveSettings) })
+				})
+			})
 		})
 	})
 }

@@ -141,13 +141,13 @@ func run(args []string) error {
 		defer stop()
 		return worker.session(ctx, profile, false)
 	}
-	app := &panel{station: worker, profile: profile, background: background, ctx: ctx}
+	app := &panel{station: worker, background: background, ctx: ctx}
 	if background && !virtual {
 		app.power = make(chan bool, 1)
 		go managePower(ctx, profile.Enabled, app.power)
 	}
 	worker.restart(profile)
-	err = app.run()
+	err = app.run(profile)
 	worker.stop()
 	<-worker.done
 	if err == nil && app.install {

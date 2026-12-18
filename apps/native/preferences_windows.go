@@ -67,7 +67,7 @@ func (app *panel) savePreferences(next preferences) {
 }
 
 func (app *panel) preferenceControls() {
-	ui.Row().Style(style.Align(style.Center), style.Gap(controls.Unit), style.NoShrink(true)).Children(func() {
+	ui.Row().Style(controls.Sidebar, style.Align(style.Center), style.Gap(controls.Unit), style.Padding(0, controls.Group)).Children(func() {
 		controls.PreferenceMenu("language", "Languages", app.tr("Language"), app.language(),
 			[]controls.Choice{
 				{Value: "zh", Label: chinese["Simplified Chinese"]},
@@ -87,6 +87,5 @@ func (app *panel) preferenceControls() {
 			next.Theme = themes[next.Theme].next
 			app.savePreferences(next)
 		})
-		ui.Box().Style(style.Width(1), style.Height(20), style.Margin(0, controls.Field), style.Background(controls.Border))
 	})
 }

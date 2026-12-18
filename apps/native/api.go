@@ -62,7 +62,7 @@ type api struct {
 	notifications chan []byte
 }
 
-func newAPI(profile config) (*api, error) {
+func (profile config) endpoint() (*url.URL, error) {
 	base, err := url.Parse(strings.TrimSpace(profile.URL))
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
 		base.User != nil || (base.Path != "/" && base.Path != "") || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {
@@ -77,8 +77,26 @@ func newAPI(profile config) (*api, error) {
 	if device == "" || len(utf16.Encode([]rune(device))) > 128 || token == "" || strings.ContainsAny(token, "\n\r") {
 		return nil, errors.New("invalid device name or token")
 	}
+	return base, nil
+}
+
+func (profile config) validate() error {
+	if _, err := profile.endpoint(); err != nil {
+		return errors.New("Check connection settings")
+	}
+	if len(profile.Printers) == 0 {
+		return errors.New("Select at least one printer.")
+	}
+	return nil
+}
+
+func newAPI(profile config) (*api, error) {
+	base, err := profile.endpoint()
+	if err != nil {
+		return nil, err
+	}
 	return &api{
-		base: base, device: device, auth: "Bearer " + token,
+		base: base, device: strings.TrimSpace(profile.Device), auth: "Bearer " + strings.TrimSpace(profile.Token),
 		client: http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		wake:   make(chan struct{}, 1), notifications: make(chan []byte, 8),
 	}, nil
