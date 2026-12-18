@@ -3,10 +3,10 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -19,10 +19,26 @@ import (
 
 func init() {
 	createVirtual = newFilePrinter
+	if language := os.Getenv("X_PRINTER_TEST_LANGUAGE"); language == "en" || language == "zh" {
+		systemLanguage = language
+	}
 	mygo.App.WhenReady(func() {
 		if os.Getenv("X_PRINTER_OUTPUT") != "" {
 			go func() {
-				io.Copy(io.Discard, os.Stdin)
+				commands := bufio.NewScanner(os.Stdin)
+				for commands.Scan() {
+					if commands.Text() == "show" {
+						mygo.RunOnMain(func() {
+							for _, window := range mygo.Windows() {
+								if window.IsMinimized() {
+									window.Restore()
+								}
+								window.Show()
+								window.Focus()
+							}
+						})
+					}
+				}
 				mygo.RunOnMain(mygo.App.Quit)
 			}()
 		}
@@ -30,9 +46,6 @@ func init() {
 }
 
 func newFilePrinter(output string) (printSystem, func(), error) {
-	if language := os.Getenv("X_PRINTER_TEST_LANGUAGE"); language == "en" || language == "zh" {
-		systemLanguage = language
-	}
 	if !filepath.IsAbs(output) || filepath.Ext(output) != ".pdf" {
 		return printSystem{}, nil, errors.New("set X_PRINTER_OUTPUT to an absolute PDF path")
 	}

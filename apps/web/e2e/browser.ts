@@ -1,18 +1,17 @@
 import assert from "node:assert/strict"
-import { mkdir } from "node:fs/promises"
+import { mkdir, readdir } from "node:fs/promises"
 import { resolve } from "node:path"
 import { S3Client } from "bun"
 import { Database } from "bun:sqlite"
 import { Document, HeadingLevel, Packer, PageBreak, Paragraph } from "docx"
 import { PDFDocument } from "pdf-lib"
 import postgres from "postgres"
-import type { Access } from "../domain"
+import type { Access, JobHistory, JobRecord } from "../domain"
 import zh from "../messages/zh.json"
 import en from "../messages/en.json"
-import { buildDesktop, desktop, nativeExecutable } from "./desktop"
+import { buildDesktop, desktop, folder, nativeExecutable } from "./desktop"
 
-const folder = resolve("../../.local/e2e")
-const native = process.argv.includes("--native")
+const windowsQueues = process.argv.includes("--native")
 await mkdir(folder, { recursive: true })
 const unique = `xp_test_${crypto.randomUUID().replaceAll("-", "")}`
 const dbUrl = new URL(process.env.DATABASE_URL!)
@@ -34,9 +33,9 @@ const origin = `http://127.0.0.1:${port}`
 const env = {
   ...process.env, PORT: port, APP_URL: origin, DATABASE_URL: dbUrl.href,
   S3_PUBLIC_ENDPOINT: endpoint.origin, ADMIN_USERNAME: "tester", ADMIN_PASSWORD: crypto.randomUUID(),
-  BETTER_AUTH_SECRET: crypto.randomUUID(), AGENT_BROWSER_SESSION: unique
+  BETTER_AUTH_SECRET: crypto.randomUUID(), AGENT_BROWSER_SESSION: unique, BEHIND_CADDY: "false"
 }
-if (native) await buildDesktop()
+if (!process.argv.includes("--editor")) await buildDesktop()
 const executable = resolve("../../node_modules/.bin/agent-browser" + (process.platform === "win32" ? ".exe" : ""))
 function browser(...args: string[]) {
   const child = Bun.spawnSync([executable, "--json", ...args], { env, stderr: "pipe" })
@@ -126,12 +125,14 @@ function checkLayout(name: string) {
       const caption = node.dataset.size === "sm" && node.querySelector("span")?.offsetWidth
       const mobile = innerWidth <= 680
       const target = mobile ? 44 : 32
-      const minimum = mobile ? 36 : 32
+      const minimum = 32
       if (node.matches('[role=radio]')) {
         return label && width === 16 && height === 16 && node.labels[0].offsetHeight >= target ? [] : [{ label, width, height }]
       }
       if (node.matches('[role=combobox], [data-slot=date-trigger]')) {
-        return label && width >= target && height >= target && node.querySelector('svg') && style.borderRadius === '6px'
+        const inset = getComputedStyle(node, "::after")
+        const hit = !mobile || height - parseFloat(inset.top) - parseFloat(inset.bottom) - 2 >= target
+        return label && width >= target && height === (mobile ? 40 : 36) && hit && node.querySelector('svg') && style.borderRadius === '6px'
           ? [] : [{ label, width, height }]
       }
       if (node.closest('[data-slot=calendar]')) {
@@ -139,8 +140,8 @@ function checkLayout(name: string) {
       }
       const sized = caption
         ? width > height && height === minimum && node.innerText.trim() === label && node.querySelector("svg") && node.scrollWidth <= width
-          && style.paddingInlineStart === (mobile ? "12px" : "10px") && style.paddingInlineEnd === style.paddingInlineStart
-          && style.columnGap === (mobile ? "8px" : "6px") && style.paddingBlockStart === (mobile ? "8px" : "0px")
+          && style.paddingInlineStart === "10px" && style.paddingInlineEnd === style.paddingInlineStart
+          && style.columnGap === "6px" && style.paddingBlockStart === "0px"
         : width === height && height >= minimum
       const after = getComputedStyle(node, "::after")
       const hit = height >= target || (after.content !== "none" && height - parseFloat(after.top) - parseFloat(after.bottom) >= target
@@ -328,6 +329,8 @@ async function checkTouch() {
   browser("tap", `[data-slot=popover-content] [aria-label="${en.step_done}"]`)
   browser("tap", "[data-slot=dialog-close]")
   await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Touch close failed")
+  await checkStationDeletion()
+  await checkHistory()
   console.log("PASS touch emulation, button hit targets, menu and dialog")
 }
 function section(name: string) {
@@ -390,16 +393,67 @@ function socketFor(token: string) {
 
 const east = unique + "_east"
 const west = unique + "_west"
-const drivers = (color: boolean) => [{ name: "Office", color, duplex: !color }]
+const stationIds = new Map<string, string>()
+const stationId = (client: string) => stationIds.get(client)!
+const stationLabel = (client: string) => client === east ? "East desk" : client === west ? "West desk" : `${client} station`
+const stationRow = (client: string) => `[data-station="${stationId(client)}"]`
+function stationAction(client: string, label: string) {
+  browser("click", `${stationRow(client)} [aria-haspopup=menu]`)
+  browser("wait", "[role=menu][data-state=open]")
+  click(label)
+}
+const simulatorName = "X Printer Simulator"
+const drivers = (color: boolean) => [{ name: simulatorName, color, duplex: !color }]
 const publish = (deviceId: string, color: boolean) => device("heartbeat", { deviceId, enabled: true, printers: drivers(color) })
 const targets = new Map<string, string>()
-const nativeSites = native ? ["North", "South"] : []
+const nativeSites = ["North", "South"]
+const stationFolder = (site: string) => resolve(folder, unique, site)
+const simulationOutput = (site: string, id: string) => resolve(stationFolder(site), "output", `${id}.pdf`)
+
+async function verifySimulation(site: string, id: string) {
+  const [row] = await database`SELECT state, finished_at, printer, device_id, sha256, lease FROM print_jobs WHERE id=${id}`
+  assert.equal(row.state, "completed")
+  assert(row.finished_at)
+  assert.equal(row.device_id, stationId(site))
+  assert.equal(row.printer, simulatorName)
+  const pdf = await Bun.file(simulationOutput(site, id)).arrayBuffer()
+  assert.equal(new Bun.CryptoHasher("sha256").update(pdf).digest("hex"), row.sha256)
+  const outbox = new Database(resolve(stationFolder(site), "queue.sqlite3"), { readonly: true })
+  try {
+    assert.deepEqual(outbox.query("SELECT printer, lease, receipt FROM outbox WHERE job=?").all(id), [
+      { printer: simulatorName, lease: row.lease, receipt: "accepted" }
+    ])
+  } finally {
+    outbox.close()
+  }
+  return row.lease as string
+}
+
+async function printNext(site: string, id: string, address = origin) {
+  const child = Bun.spawn([nativeExecutable, "--simulate", "--headless", "--once"], {
+    env: {
+      ...env, X_PRINTER_URL: address, X_PRINTER_DEVICE_ID: site, X_PRINTER_DEVICE_TOKEN: tokens.get(site)!,
+      X_PRINTER_DB: resolve(stationFolder(site), "queue.sqlite3"),
+      X_PRINTER_SIMULATOR_PROFILE: site === east ? "mono-duplex" : site === west ? "color-simplex" : "office"
+    },
+    stdout: "inherit", stderr: "inherit"
+  })
+  assert.equal(await child.exited, 0)
+  const lease = await verifySimulation(site, id)
+  if (site === east || site === west) assert((await publish(site, site === west)).ok)
+  return lease
+}
+
 function launch(site: string, language = site === "South" ? "en" : "zh") {
   const ui = desktop(`${unique}-${site}`)
   const output = resolve(folder, `${unique}-${site}.pdf`)
-  const sqlite = resolve(folder, `${unique}-${site}.sqlite3`)
-  const profile = { ...env, X_PRINTER_URL: origin, X_PRINTER_DEVICE_ID: site, X_PRINTER_DEVICE_TOKEN: tokens.get(site)!, X_PRINTER_DB: sqlite, X_PRINTER_OUTPUT: output }
-  const child = Bun.spawn([nativeExecutable, "--background", "--virtual-printer"], {
+  const sqlite = resolve(stationFolder(site), "queue.sqlite3")
+  const profile = {
+    ...env, X_PRINTER_URL: origin, X_PRINTER_DEVICE_ID: site, X_PRINTER_DEVICE_TOKEN: windowsQueues ? tokens.get(site)! : "",
+    X_PRINTER_DB: sqlite, X_PRINTER_OUTPUT: output, X_PRINTER_SIMULATOR_PROFILE: "office"
+  }
+  const args = windowsQueues ? ["--background", "--virtual-printer"] : []
+  const child = Bun.spawn([nativeExecutable, ...args], {
     env: { ...profile, MYGO_AUTOMATION: ui.socket, X_PRINTER_TEST_LANGUAGE: language },
     stdin: "pipe", stdout: "inherit", stderr: "inherit"
   })
@@ -520,7 +574,7 @@ async function checkEditorTouch() {
   browser("tap", button(labels.doc_search))
   browser("fill", ".xp-search input", "z")
   await until(() => evaluate(`document.querySelector('.xp-search output').innerText === '1/1'`), "Inserted text not found")
-  assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('.xp-search input'), input => input.offsetHeight)`), [36, 36])
+  assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('.xp-search input'), input => input.offsetHeight)`), [32, 32])
   checkLayout("editor-search-touch")
   browser("tap", `.xp-search ${button(labels.doc_close)}`)
   browser("tap", ".print-trigger")
@@ -695,29 +749,35 @@ async function submitDevice(id: string) {
   browser("wait", `${dialog} input[readonly]`)
   const fields = evaluate(`Array.from(document.querySelectorAll('${dialog} input'), input => input.value)`)
   assert.equal(fields[0], origin)
-  assert.equal(fields[1], id)
-  assert(/^xp_[A-Za-z0-9_-]{43}$/.test(fields[2]))
-  tokens.set(id, fields[2])
+  assert.equal(fields.length, 2)
+  assert(/^xp_[A-Za-z0-9_-]{43}$/.test(fields[1]))
+  tokens.set(id, fields[1])
   browser("click", `${dialog} [data-slot=dialog-footer] button`)
   await until(() => evaluate(`!document.querySelector('${dialog}')`), "Token dialog did not close")
-  browser("wait", `[data-station="${id}"]`)
+  const [station] = await database`SELECT id FROM devices WHERE remark=${stationLabel(id)} AND deleted_at IS NULL`
+  if (stationIds.has(id)) assert.equal(stationId(id), station.id)
+  stationIds.set(id, station.id)
+  browser("wait", stationRow(id))
 }
 
 async function checkDeviceAccess() {
-  section("devices")
+  section("printers")
   await text(zh.no_stations)
-  const row = `[data-station="${east}"]`
+  assert.equal(evaluate("document.querySelectorAll('.admin-nav nav a').length"), 4)
+  browser("open", origin + "/admin?section=devices")
+  await text(zh.devices)
+  await text(zh.no_stations)
   const dialog = "[role=dialog]"
   for (const id of [east, west, ...nativeSites]) {
     click(zh.add_device)
-    browser("wait", `${dialog} input[name=deviceId]`)
-    browser("fill", `${dialog} input[name=deviceId]`, id)
+    browser("wait", `${dialog} input[name=remark]`)
+    browser("fill", `${dialog} input[name=remark]`, stationLabel(id))
     if (id === east) checkLayout("device-new")
     await submitDevice(id)
   }
   assert.equal(new Set(tokens.values()).size, tokens.size)
   const initial = tokens.get(east)!
-  const [stored] = await database`SELECT token_hash FROM devices WHERE id=${east}`
+  const [stored] = await database`SELECT token_hash FROM devices WHERE id=${stationId(east)}`
   assert(stored.token_hash === new Bun.CryptoHasher("sha256").update(initial).digest("hex"))
   const overview = evaluate(`fetch('/api/admin').then(response => response.text())`)
   assert(!overview.includes(initial) && !overview.includes(stored.token_hash))
@@ -725,30 +785,33 @@ async function checkDeviceAccess() {
   const adminStatus = (path: string, data: object) => evaluate(`fetch('/api/admin/devices${path}', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(${JSON.stringify(data)})
   }).then(response => response.status)`)
-  assert.equal(adminStatus("", { deviceId: east }), 409)
+  assert.equal(adminStatus("", { remark: stationLabel(east) }), 409)
   const spoof = { deviceId: west, enabled: true, printers: drivers(true) }
+  assert.equal((await device("claim", { deviceId: east })).status, 401)
+  assert((await publish(east, false)).ok)
+  assert((await publish(west, true)).ok)
   assert.equal((await device("heartbeat", spoof, initial)).status, 401)
   assert.equal((await device("claim", { deviceId: west }, initial)).status, 401)
   assert.equal((await device("heartbeat", { ...spoof, deviceId: "unknown" }, initial)).status, 401)
   assert.equal((await device("claim", { deviceId: east }, crypto.randomUUID())).status, 401)
-  assert((await publish(east, false)).ok)
-  assert((await publish(west, true)).ok)
+  const paired = evaluate("fetch('/api/admin').then(response => response.text())")
+  assert(!paired.includes(simulatorName) && !paired.includes(east) && !paired.includes("localName"))
   const first = socketFor(initial)
   const other = socketFor(tokens.get(west)!)
   await until(() => first.readyState === WebSocket.OPEN && other.readyState === WebSocket.OPEN, "Device sockets did not open")
-  browser("click", `${row} button[aria-label="${zh.rotate_key}"]`)
+  stationAction(east, zh.rotate_key)
   await text(zh.rotate_warning)
   await submitDevice(east)
   await until(() => first.readyState === WebSocket.CLOSED, "Reset left the old socket open")
   const replacement = tokens.get(east)!
   assert(initial !== replacement)
   assert.equal((await device("claim", { deviceId: east }, initial)).status, 401)
-  assert.equal(adminStatus("/revoke", { deviceId: east, version: 1 }), 409)
+  assert.equal(adminStatus("/revoke", { deviceId: stationId(east), version: 1 }), 409)
   assert((await publish(east, false)).ok)
   const current = socketFor(replacement)
   await until(() => current.readyState === WebSocket.OPEN, "Replacement token failed")
   browser("set", "viewport", "360", "780")
-  browser("click", `${row} button[aria-label="${zh.revoke_access}"]`)
+  stationAction(east, zh.revoke_access)
   await text(zh.revoke_warning)
   checkLayout("device-revoke-mobile")
   browser("click", `${dialog} button[type=submit]`)
@@ -762,8 +825,8 @@ async function checkDeviceAccess() {
   assert.equal((await device("claim", { deviceId: east })).status, 401)
   assert((await publish(west, true)).ok)
   const rows = await database`SELECT device_id, ready FROM printers`
-  assert(rows.some(row => row.device_id === east && !row.ready))
-  assert(rows.some(row => row.device_id === west && row.ready))
+  assert(rows.some(row => row.device_id === stationId(east) && !row.ready))
+  assert(rows.some(row => row.device_id === stationId(west) && row.ready))
   checkLayout("devices-mobile")
   browser("set", "viewport", "320", "640")
   await changeLanguage("en")
@@ -771,7 +834,7 @@ async function checkDeviceAccess() {
   await changeLanguage("zh")
   browser("set", "viewport", "1280", "800")
   checkLayout("devices")
-  browser("click", `${row} button[aria-label="${zh.issue_key}"]`)
+  stationAction(east, zh.issue_key)
   await submitDevice(east)
   assert.equal((await device("claim", { deviceId: east }, replacement)).status, 401)
   section("codes")
@@ -779,18 +842,181 @@ async function checkDeviceAccess() {
 }
 
 async function reconnectStation(client: ReturnType<typeof launch>) {
-  section("devices")
-  const row = `[data-station="${client.site}"]`
-  browser("click", `${row} button[aria-label="${zh.revoke_access}"]`)
+  section("printers")
+  stationAction(client.site, zh.revoke_access)
   browser("click", "[role=dialog] button[type=submit]")
   await text(zh.revoked)
   await client.ui.waitForRevocation()
-  browser("click", `${row} button[aria-label="${zh.issue_key}"]`)
+  stationAction(client.site, zh.issue_key)
   await submitDevice(client.site)
   const token = tokens.get(client.site)!
   await client.ui.reconnect(token)
   client.profile.X_PRINTER_DEVICE_TOKEN = token
   section("codes")
+}
+
+async function checkStationControls(access: string) {
+  const row = stationRow(east)
+  const published = async () => {
+    const response = await fetch(origin + "/api/access", { headers: { "x-print-access": access } })
+    const { printers }: Access = await response.json()
+    return printers.some(item => item.id === targets.get(east))
+  }
+  assert((await publish(east, false)).ok)
+  assert(await published())
+  stationAction(east, zh.rename_device)
+  browser("fill", ".device input[name=remark]", "East reception")
+  browser("click", ".device button[type=submit]")
+  await text("East reception")
+  assert(await published())
+  openMenu(`${row} [aria-haspopup=menu]`, [zh.rename_device, zh.manage_device, zh.disable, zh.rotate_key, zh.revoke_access, zh.delete_printer])
+  checkLayout("printer-center-menu")
+  click(zh.disable)
+  await until(() => evaluate(`document.querySelector('${row}').innerText.includes('${zh.paused}')`), "Station was not disabled")
+  assert((await publish(east, false)).ok)
+  assert(!await published())
+  stationAction(east, zh.enable)
+  await until(() => evaluate(`document.querySelector('${row}').innerText.includes('${zh.allow_printing}')`), "Station was not enabled")
+  assert(await published())
+  console.log("PASS station label changes, menu actions and persistent admin availability across heartbeats")
+}
+
+async function checkStationDeletion() {
+  const deviceId = stationId(west)
+  const row = stationRow(west)
+  const target = targets.get(west)!
+  const link = crypto.randomUUID()
+  const [history] = await database`SELECT id FROM print_jobs WHERE device_id=${deviceId} AND state='completed' LIMIT 1`
+  await database`INSERT INTO access_codes (id, name, enabled, starts_at, printer_id) VALUES (${link}, 'Fixed', true, now(), ${target})`
+  const connection = socketFor(tokens.get(west)!)
+  await until(() => connection.readyState === WebSocket.OPEN, "Station did not connect")
+  const report = () => device("heartbeat", { deviceId: west, enabled: true, printers: [
+    ...drivers(true), { name: "Private Windows queue", color: false, duplex: true }
+  ] })
+  assert((await report()).ok)
+  browser("tap", "[data-section=printers]")
+  await until(() => evaluate(`!!document.querySelector('${row} + .printer-row.nested + .printer-row.nested')`), "Missing secondary printer")
+  assert(!evaluate("document.body.innerText.includes('Private Windows queue')"))
+  checkLayout("printer-center-multi-mobile")
+  const begin = async () => {
+    browser("tap", `${row} [aria-haspopup=menu]`)
+    browser("wait", "[role=menu]")
+    click(en.delete_printer)
+    await text(en.delete_printer_warning)
+    assert.equal(evaluate("document.activeElement.getAttribute('aria-label')"), en.cancel)
+  }
+  await begin()
+  checkLayout("printer-delete-mobile")
+  click(en.cancel)
+  await until(() => evaluate(`document.activeElement.matches('${row} [aria-haspopup=menu]')`), "Printer focus not restored")
+  assert((await report()).ok)
+  await begin()
+  click(en.delete_printer)
+  await until(() => evaluate(`!document.querySelector('${row}, [role=dialog]')`), "Deleted station still listed")
+  await until(() => connection.readyState === WebSocket.CLOSED, "Deleted station socket still open")
+  assert.equal((await report()).status, 401)
+  assert.equal((await device("claim", { deviceId: west })).status, 401)
+  assert((await publish(east, false)).ok)
+  const access: Access = await (await fetch(origin + "/api/access", { headers: { "x-print-access": link } })).json()
+  assert(access.fixedPrinter && access.printers.length === 0)
+  assert.equal((await (await fetch(`${origin}/api/jobs/${history.id}`)).json()).state, "completed")
+  const [deleted] = await database`SELECT token_hash, token_version FROM devices WHERE id=${deviceId} AND deleted_at IS NOT NULL`
+  assert.equal(deleted.token_hash, null)
+  assert.equal(evaluate(`fetch('/api/admin/devices/rotate', { method: 'POST',
+    body: JSON.stringify({deviceId:'${deviceId}', version:${deleted.token_version}}) }).then(response => response.status)`), 409)
+  assert.equal(evaluate(`fetch('/api/admin/printers/${target}', { method: 'PUT',
+    body: JSON.stringify({name:'West desk',enabled:true,timeoutSeconds:45}) }).then(response => response.status)`), 409)
+  assert(!evaluate(`fetch('/api/admin').then(response => response.text()).then(body => body.includes('${deviceId}'))`))
+  section("codes")
+  await text(en.deleted_printer)
+  browser("tap", `[aria-label="${en.actions.replace("{name}", "Fixed")}"]`)
+  browser("wait", "[role=menu]")
+  click(en.edit)
+  browser("wait", ".code-form #printerId")
+  assert.equal(evaluate("document.querySelector('#printerId').innerText"), en.deleted_printer)
+  assert(evaluate("document.querySelector('.code-form button[type=submit]').disabled"))
+  browser("tap", "[data-slot=dialog-close]")
+  await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Fixed link dialog did not close")
+  console.log("PASS multiple queues, deletion, cancellation, session invalidation, stale edits, fixed QR and retained history")
+}
+
+async function checkHistory() {
+  section("queue")
+  await text(en.empty_jobs)
+  const [{ id }] = await database`SELECT id FROM print_jobs WHERE device_id=${stationId(west)} AND pages=2 LIMIT 1`
+  const history = (before?: number): JobHistory => evaluate(`fetch('/api/admin/jobs${before ? `?before=${before}` : ""}').then(result => result.json())`)
+  const original = history().jobs
+  const job = original.find(item => item.id === id)!
+  assert.equal(job.printer, "West desk")
+  assert.equal(job.state, "completed")
+  assert(job.finishedAt && Date.parse(job.finishedAt) >= Date.parse(job.createdAt))
+  assert.equal(job.client?.ip, "127.0.0.1")
+  assert(job.client.userAgent && job.client.device && job.client.timeZone)
+  assert.equal(job.client.mac, null)
+  assert.equal(job.client.region, null)
+  assert(!("objectKey" in job || "lease" in job || "deviceId" in job))
+  section("history")
+  await text(id)
+  checkLayout("history-touch")
+  const row = `[data-job="${id}"]`
+  browser("tap", `${row} [aria-label="${en.job_details}"]`)
+  await text(en.mac_unavailable)
+  await text(job.client.userAgent)
+  checkLayout("history-details-touch")
+  browser("tap", "[data-slot=dialog-close]")
+  await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Job details did not close")
+  browser("tap", `${row} [aria-label="${en.doc_preview}"]`)
+  await until(() => evaluate("!!document.querySelector('.job-preview canvas')"), "History preview did not render")
+  checkLayout("history-preview-touch")
+  browser("tap", `[aria-label="${en.doc_next}"]`)
+  await until(() => evaluate(`document.querySelector('.xp-pager input').value === '2' && !!document.querySelector('.job-preview canvas')`), "PDF pagination failed")
+  browser("tap", "[data-slot=dialog-close]")
+  await until(() => evaluate("!document.querySelector('[role=dialog]')"), "PDF preview did not close")
+  await database`INSERT INTO print_jobs (id, access, submission, object_key, sha256, settings, pages, state)
+    SELECT lpad(series::text, 16, '0'), access, gen_random_uuid(), 'test/' || series, sha256, settings, pages, 'failed'
+    FROM print_jobs CROSS JOIN generate_series(1,52) series WHERE id=${id}`
+  try {
+    const first = history()
+    const second = history(first.next!)
+    const third = history(second.next!)
+    assert.equal(first.jobs.length, 25)
+    assert.equal(second.jobs.length, 25)
+    assert.deepEqual(third.jobs.slice(2), original)
+    assert.equal(third.next, null)
+    assert.equal(new Set([...first.jobs, ...second.jobs, ...third.jobs].map(item => item.id)).size, 52 + original.length)
+    assert.equal(first.jobs[0].client, null)
+    assert.equal(evaluate("fetch('/api/admin/jobs?before=-1').then(result => result.status)"), 400)
+    assert.equal(evaluate(`fetch('/api/admin/jobs/${first.jobs[0].id}/pdf').then(result => result.status)`), 404)
+    await text(first.jobs[0].id)
+    browser("click", `[aria-label="${en.next_page}"]`)
+    await text(second.jobs[0].id)
+    browser("click", `[aria-label="${en.previous_page}"]`)
+    await text(first.jobs[0].id)
+    const pending = "AABBCCDDEEFF0011"
+    await database`INSERT INTO print_jobs (id, access, submission, object_key, sha256, settings, pages, state, client)
+      SELECT ${pending}, access, gen_random_uuid(), 'test/cancel', sha256, settings, pages, 'queued',
+        jsonb_set(client, '{ip}', '"2001:db8:abcd:1234:1111:2222:3333:4444"')
+      FROM print_jobs WHERE id=${id}`
+    browser("set", "media", "dark")
+    section("queue")
+    await text(pending)
+    openMenu(`[data-job="${pending}"] [aria-haspopup=menu]`, [en.job_details, en.doc_preview, en.stop])
+    click(en.job_details)
+    await text(en.mac_unavailable)
+    checkLayout("queue-details-ipv6-dark")
+    assert.equal(evaluate(`fetch('/api/admin/resolve', {method:'POST',
+      body: JSON.stringify({ id:'${pending}', attempt:0, state:'failed' }) }).then(result => result.status)`), 200)
+    await text(en.failed)
+    await text(en.empty_jobs)
+    const canceled = history().jobs[0]
+    assert.equal(canceled.id, pending)
+    assert(canceled.finishedAt)
+    browser("tap", "[data-slot=dialog-close]")
+    browser("set", "media", "light")
+  } finally {
+    await database`DELETE FROM print_jobs WHERE object_key LIKE 'test/%'`
+  }
+  console.log("PASS job history, cursor pagination, legacy records, source details and retained PDF preview")
 }
 
 async function signIn() {
@@ -831,25 +1057,23 @@ async function signIn() {
   assert((await publish(east, false)).ok)
   assert((await publish(west, true)).ok)
   for (const site of nativeSites) clients.push(launch(site))
+  for (const client of clients) await client.ui.connect(client.site, false, windowsQueues ? undefined : tokens.get(client.site))
   for (let count = 0; count < 80; count++) {
-    const rows = await database`SELECT id, device_id, enabled FROM printers`
+    const rows = await database`SELECT printers.id, devices.client_id, printers.enabled FROM printers JOIN devices ON printers.device_id=devices.id`
     if (rows.length === 2 + nativeSites.length) {
       for (const row of rows) {
         assert.equal(row.enabled, false)
-        targets.set(row.device_id, row.id)
+        targets.set(row.client_id, row.id)
       }
       break
     }
     await Bun.sleep(250)
   }
   assert.equal(targets.size, 2 + nativeSites.length)
-  for (const client of clients) await client.ui.connect(client.site)
-  if (native) {
-    await reconnectStation(clients[0])
-    await clients[0].ui.exercise(origin, tokens.get("North")!)
-    await publish(east, false)
-    await publish(west, true)
-  }
+  await reconnectStation(clients[0])
+  await clients[0].ui.exercise(origin, tokens.get("North")!, clients[0].child.stdin)
+  await publish(east, false)
+  await publish(west, true)
   browser("open", origin + "/admin")
   waitAction(zh.new_code)
   recordOverlays()
@@ -937,7 +1161,7 @@ async function signIn() {
   for (const [deviceId, id] of targets) {
     const form = `form[data-printer="${id}"]`
     const row = `[data-device="${id}"]`
-    browser("click", `${row} button`)
+    stationAction(deviceId, zh.manage_device)
     browser("wait", form)
     const name = deviceId === east ? "East desk" : deviceId === west ? "West desk" : deviceId
     browser("fill", `${form} input[name=name]`, name)
@@ -945,11 +1169,12 @@ async function signIn() {
     browser("click", `${form} [role=switch]`)
     if (deviceId === east) checkLayout("admin-printer-form")
     browser("click", `${form} button[type=submit]`)
-    await until(() => evaluate(`!document.querySelector('[role=dialog]') && document.querySelector('${row} strong').innerText === ${JSON.stringify(name)} && document.querySelector('${row}').innerText.includes(${JSON.stringify(zh.allow_printing)})`), "Printer approval failed")
+    await until(() => evaluate(`!document.querySelector('[role=dialog]') && document.querySelector('${row}').innerText.includes(${JSON.stringify(name)}) && document.querySelector('${row}').innerText.includes(${JSON.stringify(zh.allow_printing)})`), "Printer approval failed")
   }
   checkLayout("admin")
   browser("set", "viewport", "360", "780")
   checkLayout("admin-mobile")
+  await checkStationControls(new URL(url).hash.slice(8))
   section("codes")
   checkLayout("admin-codes-mobile")
   openCodeMenu()
@@ -1084,9 +1309,9 @@ async function checkPrintPolicy() {
   const access = await read()
   assert(access.fixedPrinter)
   assert.deepEqual(access.printers, [{ id: targets.get(west), name: "West desk", duplex: false, color: false }])
-  await database`UPDATE printers SET enabled=false WHERE device_id=${west}`
+  await database`UPDATE printers SET enabled=false WHERE device_id=${stationId(west)}`
   assert.deepEqual((await read()).printers, [])
-  await database`UPDATE printers SET enabled=true, seen=now()-interval '2 minutes' WHERE device_id=${west}`
+  await database`UPDATE printers SET enabled=true, seen=now()-interval '2 minutes' WHERE device_id=${stationId(west)}`
   assert.deepEqual((await read()).printers, [])
   browser("open", `${origin}/#access=${id}`)
   waitAction(zh.choose)
@@ -1121,7 +1346,7 @@ async function checkPrintPolicy() {
   const token = await verify()
   let pending: Promise<Response> | undefined
   await database.begin(async tx => {
-    await tx`SELECT pg_advisory_xact_lock(782816, hashtext(${west}))`
+    await tx`SELECT pg_advisory_xact_lock(782816, hashtext(${stationId(west)}))`
     pending = submit(token, west, false)
     for (let attempt = 0; attempt < 100; attempt++) {
       const [waiting] = await tx`SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=782816 AND NOT granted
@@ -1160,11 +1385,8 @@ async function checkPrintPolicy() {
   assert.equal(job.target, targets.get(west))
   assert.equal(job.settings.kind, "pdf")
   assert.equal(job.settings.color, true)
-  const lease = (await (await device("claim", { deviceId: west })).json()).job
-  assert.equal(lease.id, job.id)
-  for (const state of ["printing", "completed"]) {
-    assert((await device("event", { deviceId: west, id: job.id, lease: lease.lease, state })).ok)
-  }
+  await printNext(west, job.id)
+  await printed()
   evaluate("sessionStorage.removeItem('access')")
   await publish(east, false)
   await publish(west, true)
@@ -1216,22 +1438,65 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
   browser("fill", "input[name=password]", env.ADMIN_PASSWORD)
   browser("click", "button[type=submit]")
   waitAction(zh.new_code)
-  if (state === "queued") await checkCodeDeletion()
+  if (state === "queued") {
+    await checkCodeDeletion()
+    section("printers")
+    stationAction(east, zh.delete_printer)
+    await text(zh.delete_printer_warning)
+    click(zh.delete_printer)
+    await text(zh.device_busy)
+    click(zh.cancel)
+    await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Busy station dialog did not close")
+    assert((await publish(east, false)).ok)
+  }
   section("queue")
   await text(id)
+  const active: JobRecord[] = evaluate(`fetch('/api/admin').then(response => response.json()).then(data => data.jobs)`)
+  assert.deepEqual(active.map(job => job.id), (await database`SELECT id FROM print_jobs WHERE state NOT IN ('completed','failed') ORDER BY seq`).map(job => job.id))
+  assert(active.every(job => !job.finishedAt && job.client?.ip === "127.0.0.1"))
+  const menu = `[data-job="${id}"] [aria-haspopup=menu]`
   if (state === "review") {
-    openMenu(".job-row [aria-haspopup=menu]", [zh.confirm, zh.retry, zh.stop])
+    openMenu(menu, [zh.job_details, zh.doc_preview, zh.confirm, zh.retry, zh.stop])
     checkLayout("admin-review-menu")
     click(zh.retry)
     await menuClosed()
   } else {
     checkLayout("admin-queue-mobile")
+    openMenu(menu, [zh.job_details, zh.doc_preview, zh.stop])
+    click(zh.job_details)
+    await text(zh.mac_unavailable)
+    checkLayout("admin-details-mobile")
+    browser("press", "Escape")
+    await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Details did not close")
+    browser("set", "viewport", "1280", "800")
+    checkLayout("admin-active-queue")
+    openMenu(menu, [zh.job_details, zh.doc_preview, zh.stop])
+    click(zh.doc_preview)
+    await until(() => evaluate("!!document.querySelector('.job-preview canvas')"), "Queue preview did not render")
+    checkLayout("admin-preview")
+    browser("press", "Escape")
+    await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Preview did not close")
+    section("history")
+    await text(id)
+    checkLayout("admin-history")
+    section("queue")
+    browser("set", "viewport", "390", "844")
+    openMenu(menu, [zh.job_details, zh.doc_preview, zh.stop])
     click(zh.stop)
   }
   await text(zh.warning)
   browser("press", "Escape")
   await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Confirmation did not close")
   assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, state)
+  if (state === "review") {
+    openMenu(menu, [zh.job_details, zh.doc_preview, zh.confirm, zh.retry, zh.stop])
+    click(zh.retry)
+    await menuClosed()
+    await text(zh.warning)
+    click(zh.retry)
+    await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Retry did not close")
+    assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, "queued")
+  }
   click(zh.signout)
   await text(zh.signin)
   browser("open", previous)
@@ -1253,13 +1518,15 @@ async function checkAccessWindow(access: string) {
   await denied()
   await database`UPDATE access_codes SET expires_at=now()+interval '1 hour' WHERE id=${access}`
   const available = async () => (await (await fetch(origin + "/api/access", { headers })).json()).printers
-  await database`UPDATE printers SET seen=now()-interval '50 seconds' WHERE device_id IN (${east},${west})`
+  await database`UPDATE printers SET seen=now()-interval '50 seconds' WHERE device_id IN (${stationId(east)},${stationId(west)})`
   const list = await available()
   assert(!list.some((item: { id: string }) => item.id === targets.get(east)))
   assert(list.some((item: { id: string }) => item.id === targets.get(west)))
   assert((await publish(east, false)).ok)
   assert((await publish(west, true)).ok)
-  assert.equal((await available()).length, targets.size)
+  const online = new Set((await available()).map((printer: { id: string }) => printer.id))
+  for (const [site, id] of targets) assert(online.has(id), `Missing heartbeat from ${site}`)
+  assert.equal(online.size, targets.size)
   console.log("PASS printer authorization and independent health timeouts")
   const unverified = await fetch(origin + "/api/jobs", { method: "POST", headers })
   assert.equal(unverified.status, 403)
@@ -1268,7 +1535,7 @@ async function checkAccessWindow(access: string) {
 }
 
 async function checkReplay(access: string, id: string, revoked: boolean) {
-  const [{ submission }] = await database`SELECT submission FROM print_jobs WHERE id=${id}`
+  const [{ submission, client }] = await database`SELECT submission, client FROM print_jobs WHERE id=${id}`
   const response = await fetch(origin + "/api/jobs", {
     method: "POST", headers: { "x-print-access": access, "idempotency-key": submission }
   })
@@ -1276,6 +1543,12 @@ async function checkReplay(access: string, id: string, revoked: boolean) {
   assert.deepEqual(await response.json(), revoked ? { error: "expired" } : { id })
   const [row] = await database`SELECT count(*)::int AS total FROM print_jobs WHERE submission=${submission}`
   assert.equal(row.total, 1)
+  assert.deepEqual((await database`SELECT client FROM print_jobs WHERE id=${id}`)[0].client, client)
+  assert.equal((await fetch(`${origin}/api/admin/jobs`)).status, 401)
+  assert.equal((await fetch(`${origin}/api/admin/jobs/${id}`)).status, 401)
+  assert.equal((await fetch(`${origin}/api/admin/jobs/${id}/pdf`)).status, 401)
+  const status = await (await fetch(`${origin}/api/jobs/${id}`)).json()
+  assert(!("client" in status || "ip" in status || "objectKey" in status))
 }
 
 async function checkRateLimit(id: string) {
@@ -1299,6 +1572,9 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     await text(`${deviceId} · ${mode}`)
     assert(evaluate("!!document.querySelector('output#destination')"))
   } else {
+    assert((await publish(east, false)).ok)
+    assert((await publish(west, true)).ok)
+    await text(zh.online.replace("{count}", String(targets.size)))
     select(kind === "docx" ? east : deviceId)
   }
   browser("upload", "#file", resolve(file))
@@ -1364,13 +1640,16 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     browser("set", "viewport", "1280", "800")
     browser("set", "media")
   }
+  if (!nativeSites.includes(deviceId)) assert((await publish(deviceId, deviceId === west)).ok)
   browser("click", ".send button")
   await until(() => evaluate("!!document.querySelector('.result strong')"), "Missing job number")
   const id = evaluate("document.querySelector('.result strong').innerText")
   assert.match(id, /^[A-F0-9]{16}$/)
   const [row] = await database`SELECT * FROM print_jobs WHERE id=${id}`
-  assert.equal(row.device_id, deviceId)
+  assert.equal(row.device_id, stationId(deviceId))
   assert.equal(row.target, targets.get(deviceId))
+  assert.equal(row.client.userAgent, evaluate("navigator.userAgent"))
+  assert.equal(row.client.timeZone, evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone"))
   const bytes = await storage.file(row.object_key).arrayBuffer()
   if (kind === "docx") await Bun.write(resolve(folder, "docx-output.pdf"), bytes)
   const pdf = await PDFDocument.load(bytes)
@@ -1388,11 +1667,11 @@ async function checkQueue(ids: string[]) {
   await publish(west, true)
   const claim = async (deviceId: string) => (await (await device("claim", { deviceId })).json()).job
   assert.equal((await device("claim", { deviceId: "unregistered" })).status, 401)
-  await database`UPDATE printers SET enabled=false WHERE device_id=${east}`
+  await database`UPDATE printers SET enabled=false WHERE device_id=${stationId(east)}`
   assert.equal(await claim(east), null)
   await publish(east, false)
   assert.equal(await claim(east), null)
-  await database`UPDATE printers SET enabled=true WHERE device_id=${east}`
+  await database`UPDATE printers SET enabled=true WHERE device_id=${stationId(east)}`
   type Claim = { id: string; printer: string; url: string; sha256: string; lease: string }
   let parallel: Claim | undefined
   for (const [index, id] of ids.entries()) {
@@ -1402,7 +1681,7 @@ async function checkQueue(ids: string[]) {
     assert.equal(claims.length, 1)
     let [job] = claims
     assert.equal(job.id, id)
-    assert.equal(job.printer, "Office")
+    assert.equal(job.printer, simulatorName)
     if (!index) {
       parallel = await claim(west)
       assert.equal(parallel?.id, ids[1])
@@ -1430,24 +1709,31 @@ async function checkQueue(ids: string[]) {
       assert.equal((await event("renew")).status, 409)
       job = replacement
     }
-    assert((await event("printing")).ok)
-    assert.equal((await event("retry")).status, 409)
-    assert.equal(await pending(), null)
     if (index === 1) {
+      assert((await event("printing")).ok)
+      assert.equal((await event("retry")).status, 409)
+      assert.equal(await pending(), null)
       await database`UPDATE print_jobs SET lease_limit=now()+interval '0.1 second' WHERE id=${id}`
       assert((await event("renew")).ok)
       await Bun.sleep(5200)
       assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, "review")
       assert.equal(await pending(), null)
       await checkAdminQueue(id, "review")
+    } else {
+      assert((await event("retry")).ok)
     }
-    assert((await event("completed")).ok)
-    assert((await event("completed")).ok)
+    const lease = await printNext(deviceId, id)
+    assert.equal((await event("completed")).status, 409)
+    const [finished] = await database`SELECT finished_at::text FROM print_jobs WHERE id=${id}`
+    assert(finished.finished_at)
+    assert((await device("event", { id, deviceId, lease, state: "completed" })).ok)
+    assert.equal((await database`SELECT finished_at::text FROM print_jobs WHERE id=${id}`)[0].finished_at, finished.finished_at)
   }
-  console.log("PASS FIFO, exclusive claims, presigned downloads, stale lease, safe recovery and replay")
+  assert.deepEqual((await readdir(resolve(stationFolder(east), "output"))).sort(), [`${ids[0]}.pdf`, `${ids[2]}.pdf`].sort())
+  console.log("PASS virtual PDF, DOCX and image output, FIFO, exclusive claims, stale lease, admin retry and replay")
 }
 
-async function windowsPrint() {
+async function desktopPrint() {
   for (const client of clients) {
     const link = crypto.randomUUID()
     const mode = client.site === "South" ? "color" : "mono"
@@ -1460,10 +1746,13 @@ async function windowsPrint() {
     const [job] = await database`SELECT state,printer,device_id,access FROM print_jobs WHERE id=${id}`
     assert.equal(job.access, link)
     assert.equal(job.state, "completed")
-    assert.equal(job.device_id, client.site)
-    await client.ui.receipt(client.site, id)
-    assert(await Bun.file(client.output).exists())
-    if (client === clients[0]) assert.equal(await Bun.file(clients[1].output).exists(), false)
+    assert.equal(job.device_id, stationId(client.site))
+    await client.ui.receipt(client.site, id, client.child.stdin)
+    if (windowsQueues) assert(await Bun.file(client.output).exists())
+    else await verifySimulation(client.site, id)
+    if (client === clients[0]) {
+      assert.equal(await Bun.file(windowsQueues ? clients[1].output : simulationOutput(clients[1].site, id)).exists(), false)
+    }
     const result = new Database(client.sqlite, { readonly: true })
     try {
       assert.deepEqual(result.query("SELECT language, theme FROM preferences").all(),
@@ -1475,10 +1764,12 @@ async function windowsPrint() {
       result.close()
     }
   }
-  const { output: path, sqlite, profile } = clients[0]
+  const { output, sqlite, profile } = clients[0]
   await stopClients()
-  const [job] = await database`SELECT id, printer FROM print_jobs WHERE device_id=${profile.X_PRINTER_DEVICE_ID}`
+  const [job] = await database`SELECT id, printer FROM print_jobs WHERE device_id=${stationId(profile.X_PRINTER_DEVICE_ID)}`
   const id = job.id
+  const path = windowsQueues ? output : simulationOutput("North", id)
+  const modified = Bun.file(path).lastModified
   const pdf = await PDFDocument.load(await Bun.file(path).arrayBuffer())
   assert.equal(pdf.getPageCount(), 2)
   assert(pdf.getPages().every(page => page.getWidth() > page.getHeight()))
@@ -1492,11 +1783,12 @@ async function windowsPrint() {
     local.close()
   }
   const duplicate = resolve(folder, `${unique}-duplicate.pdf`)
-  const replay = Bun.spawn([nativeExecutable, "--headless", "--once", "--virtual-printer"], {
+  const replay = Bun.spawn([nativeExecutable, "--headless", "--once", windowsQueues ? "--virtual-printer" : "--simulate"], {
     env: { ...profile, X_PRINTER_OUTPUT: duplicate }, stdout: "inherit", stderr: "inherit"
   })
   assert.equal(await replay.exited, 0)
   assert.equal(await Bun.file(duplicate).exists(), false)
+  assert.equal(Bun.file(path).lastModified, modified)
   const recovered = new Database(sqlite, { readonly: true })
   try {
     assert.deepEqual(recovered.query("SELECT receipt FROM outbox").all(), [{ receipt: "accepted" }])
@@ -1525,7 +1817,69 @@ async function windowsPrint() {
   browser("screenshot", resolve(folder, "windows-output.png"))
   click(zh.track)
   waitAction(zh.check)
-  console.log(`PASS two concurrent MyGo clients, Windows routing, recovery and output → ${path}`)
+  console.log(`PASS two concurrent MyGo clients, ${windowsQueues ? "Windows" : "goprint"} routing, recovery and output → ${path}`)
+}
+
+async function checkEdge() {
+  const site = "Edge"
+  const deviceId = crypto.randomUUID()
+  const token = `xp_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`
+  const hash = new Bun.CryptoHasher("sha256").update(token).digest("hex")
+  tokens.set(site, token)
+  stationIds.set(site, deviceId)
+  await database`INSERT INTO devices (id, remark, enabled, printers, token_hash) VALUES (${deviceId}, ${site}, false, '[]', ${hash})`
+  const reserve = () => Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() })
+  const edge = reserve()
+  const upstream = reserve()
+  const address = edge.url.origin
+  const privateUrl = upstream.url.origin
+  const privatePort = String(upstream.port)
+  await Promise.all([edge.stop(true), upstream.stop(true)])
+  const gateway = Bun.spawn([process.execPath, "e2e/edge.ts"], {
+    env: { ...env, APP_URL: address, PORT: privatePort, S3_PUBLIC_ENDPOINT: address, BEHIND_CADDY: "true" },
+    stdout: "inherit", stderr: "inherit"
+  })
+  try {
+    for (let remaining = 50; remaining > 0; remaining--) {
+      if (await fetch(`${address}/api/health`).then(response => response.ok).catch(() => false)) break
+      await Bun.sleep(200)
+    }
+    assert.equal((await fetch(`${privateUrl}/api/admin`)).status, 401)
+    assert.equal((await fetch(`${address}/api/admin`)).status, 401)
+    const heartbeat = await fetch(`${address}/api/device/heartbeat`, {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId: site, enabled: true, printers: [{ name: simulatorName, color: true, duplex: true }] })
+    })
+    assert(heartbeat.ok)
+    const [printer] = await database`UPDATE printers SET enabled=true, name=${site} WHERE device_id=${deviceId} RETURNING id`
+    const link = crypto.randomUUID()
+    await database`INSERT INTO access_codes (id, name, enabled, starts_at, printer_id)
+      VALUES (${link}, ${site}, true, now(), ${printer.id})`
+    browser("set", "viewport", "1280", "800")
+    browser("open", `${address}/#access=${link}`)
+    browser("wait", ".intake-title")
+    const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
+    browser("upload", "#file", resolve(folder, "test.docx"))
+    await until(() => evaluate("!!document.querySelector('.xp-document canvas') && !!document.querySelector('cap-widget')?.shadowRoot"), "Missing Edge preview")
+    click(labels.color)
+    click(labels.double)
+    click(labels.more_copies)
+    browser("click", "cap-widget")
+    await until(() => evaluate("!document.querySelector('.send button').disabled"), "Edge Cap failed")
+    browser("click", ".send button")
+    await until(() => evaluate("!!document.querySelector('.result strong')"), "Missing Edge job")
+    const id = evaluate("document.querySelector('.result strong').innerText")
+    const [row] = await database`SELECT settings, client FROM print_jobs WHERE id=${id}`
+    assert(row.settings.color && row.settings.duplex && row.settings.copies === 2)
+    assert.equal(row.client.ip, "203.0.113.19")
+    assert.equal(row.client.region, "TW / Taipei")
+    await printNext(site, id, address)
+    await printed()
+    console.log("PASS Worker → local VPC stub → private Web API → signed RustFS download → color duplex simulator")
+  } finally {
+    gateway.kill()
+    await gateway.exited
+  }
 }
 
 async function checkApplication() {
@@ -1545,6 +1899,7 @@ async function checkApplication() {
   checkLayout("upload-mobile")
   browser("set", "viewport", "1280", "800")
   await checkEditor()
+  await checkInsertions()
   await publish(east, false)
   await publish(west, true)
   browser("upload", "#file", resolve("public/app-icon.png"))
@@ -1572,7 +1927,7 @@ async function checkApplication() {
   await checkQueue(ids)
   await printed()
   checkLayout("completed")
-  if (native) await windowsPrint()
+  await desktopPrint()
   browser("fill", ".query input", ids[0])
   click(zh.check)
   await text(ids[0])
@@ -1607,7 +1962,9 @@ try {
     if (await fetch(`${origin}/api/health`).then(response => response.ok).catch(() => false)) break
     await Bun.sleep(250)
   }
-  if (process.argv.includes("--editor")) {
+  if (process.argv.includes("--edge")) {
+    await checkEdge()
+  } else if (process.argv.includes("--editor")) {
     const id = crypto.randomUUID()
     await database`INSERT INTO access_codes (id, name, enabled, starts_at) VALUES (${id}, 'Office', true, now())`
     browser("open", `${origin}/#access=${id}`)
@@ -1615,8 +1972,12 @@ try {
     browser("set", "viewport", "1280", "800")
     await checkEditor()
     await checkInsertions()
-  } else await checkApplication()
-  await checkEditorTouch()
+    await checkEditorTouch()
+  } else {
+    await checkApplication()
+    await checkEditorTouch()
+    await checkEdge()
+  }
 } catch (error) {
   try { shot("failure") } catch {}
   throw error
