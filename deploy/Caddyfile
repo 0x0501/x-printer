@@ -1,0 +1,34 @@
+{$DOMAIN} {
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	@download {
+		method GET
+		path /{$S3_BUCKET}/jobs/*.pdf
+		query X-Amz-Signature=*
+	}
+	handle @download {
+		header Cache-Control "private, no-store"
+		reverse_proxy server:9000 {
+			header_up -Cookie
+			header_up -Authorization
+		}
+	}
+
+	@storage path /{$S3_BUCKET} /{$S3_BUCKET}/*
+	handle @storage {
+		respond 404
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy server:3000 {
+			header_up X-Printer-Client-IP {remote_host}
+		}
+	}
+}
