@@ -40,10 +40,11 @@ export function Shell({ children }: { children: ReactNode }) {
   if (!locale) return <div className="boot"><img src="/app-icon.png" width="48" alt="X Printer" /></div>
   return <Tooltip.Provider delayDuration={350}>
     <header className="topbar">
-      <Link to="/" className="brand" aria-label="X Printer"><img src="/app-icon.png" width="28" height="28" alt="" /><span>X Printer</span></Link>
+      <Link to="/" className="brand" aria-label="X Printer"><img src="/brand-mark.svg" width="20" height="20" alt="" /><span>X Printer</span></Link>
       <nav>
         <Link to="/" activeOptions={{ exact: true }}>{m.home()}</Link>
         <Link to="/jobs">{m.track()}</Link>
+        <span className="tab-indicator" aria-hidden="true" />
       </nav>
       <div className="tools">
         <Link to="/admin" className="admin-link" aria-label={m.admin()}><Settings2 size={16} /><span>{m.admin()}</span></Link>

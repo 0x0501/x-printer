@@ -1,14 +1,16 @@
 .admin { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
 @media (min-width: 1081px) {
   .topbar:has(+ main .admin) .brand {
-    width: calc(var(--sidebar-width) - var(--gutter)); height: 100%;
+    width: calc(var(--sidebar-width) - var(--brand-inset)); height: 100%;
     border-right: 1px solid var(--color-border); border-radius: 0;
   }
+  .topbar:has(+ main .admin) nav { margin-left: var(--section-gap); }
   .topbar:has(+ main .admin) nav::before { display: none; }
+  .admin-nav button[data-size="sm"] svg { width: 16px; height: 16px; }
 }
 .admin-nav {
   position: sticky; top: 0; align-self: start; display: flex; flex-direction: column; justify-content: space-between;
-  padding: var(--section-gap) var(--group-gap) var(--group-gap); border-right: 1px solid var(--color-border);
+  padding: var(--section-gap) var(--group-gap) var(--field-gap); border-right: 1px solid var(--color-border);
   min-height: calc(100svh - var(--header)); color: var(--color-muted-foreground);
 }
 .admin-nav nav { display: grid; gap: var(--spacing); }

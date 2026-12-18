@@ -22,6 +22,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .tab-indicator { transition: translate 200ms var(--ease-in-out); }
   :root[data-input="pointer"] [data-slot="switch-thumb"] {
     transition: translate 140ms var(--ease-in-out);
   }

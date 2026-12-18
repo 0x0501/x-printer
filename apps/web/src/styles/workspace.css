@@ -86,7 +86,7 @@ dialog.settings {
 }
 .counter input { flex: 1; width: 0; text-align: center; appearance: textfield; font-size: 14px; }
 .counter input::-webkit-inner-spin-button { appearance: none; }
-.send { display: grid; gap: var(--group-gap); padding: var(--group-gap) var(--panel-pad); background: var(--color-secondary); border-top: 1px solid var(--color-border); }
+.send { display: grid; gap: var(--control-pad); padding: var(--control-pad) var(--panel-pad); background: var(--color-secondary); border-top: 1px solid var(--color-border); }
 .submit-row .caption { font-size: 13px; color: var(--color-foreground); font-variant-numeric: tabular-nums; }
 .submit-row { flex-wrap: wrap; }
 .submit-row button { margin-left: auto; }
@@ -112,7 +112,7 @@ cap-widget {
   .settings fieldset { gap: var(--control-pad); margin-top: var(--group-gap); }
   .settings legend { padding-block: var(--control-pad); }
   .destination { margin-top: var(--group-gap); }
-  .send { gap: var(--field-gap); padding-block: var(--control-pad); }
+  .send { gap: var(--field-gap); }
 }
 @media (max-width: 840px) {
   .desk:not(.intake) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
@@ -136,7 +136,7 @@ cap-widget {
   .destination, .settings fieldset { margin-top: var(--group-gap); }
   .settings fieldset { gap: var(--control-pad); }
   .settings legend { padding-block: var(--control-pad); }
-  .send { padding-bottom: calc(var(--group-gap) + env(safe-area-inset-bottom)); gap: var(--field-gap); }
+  .send { padding-bottom: calc(var(--control-pad) + env(safe-area-inset-bottom)); gap: var(--field-gap); }
 }
 @media (max-height: 480px) {
   .send { padding-block: var(--field-gap); gap: var(--spacing); }
