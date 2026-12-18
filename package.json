@@ -1,0 +1,20 @@
+{
+  "name": "x-printer",
+  "private": true,
+  "workspaces": ["apps/web", "apps/native"],
+  "scripts": {
+    "setup": "bun scripts/setup.ts",
+    "icons": "bun apps/web/scripts/icons.tsx",
+    "build": "bun run --cwd apps/web build",
+    "start": "bun run --cwd apps/web start",
+    "check": "bun run --cwd apps/web check",
+    "native": "cd apps/native && go run -mod=readonly .",
+    "native:dev": "bun run --cwd apps/native dev",
+    "native:build": "bun run --cwd apps/native build",
+    "e2e": "bun run --cwd apps/web e2e",
+    "e2e:native": "bun run --cwd apps/web e2e --native"
+  },
+  "devDependencies": {
+    "agent-browser": "latest"
+  }
+}

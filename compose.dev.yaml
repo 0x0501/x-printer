@@ -1,0 +1,59 @@
+name: x-printer
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: xprinter
+      POSTGRES_DB: xprinter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U xprinter -d xprinter -w -c 'SELECT 1'"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:?Set S3_ACCESS_KEY_ID in .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY in .env}
+      RUSTFS_REGION: ${S3_REGION:-us-east-1}
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+      RUSTFS_BOOTSTRAP_ENDPOINT: http://127.0.0.1:9000
+      S3_BUCKET: ${S3_BUCKET:?Set S3_BUCKET in .env}
+    configs:
+      - source: buckets
+        target: /etc/rustfs/bootstrap/buckets.json
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - rustfs-data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsSI --aws-sigv4 "aws:amz:$$RUSTFS_REGION:s3"
+          --variable %RUSTFS_ACCESS_KEY --variable %RUSTFS_SECRET_KEY
+          --expand-user '{{RUSTFS_ACCESS_KEY}}:{{RUSTFS_SECRET_KEY}}'
+          "http://127.0.0.1:9000/$$S3_BUCKET"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+configs:
+  buckets:
+    content: '["${S3_BUCKET:?Set S3_BUCKET in .env}"]'
+
+volumes:
+  postgres-data:
+  rustfs-data:

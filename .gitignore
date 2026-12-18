@@ -1,0 +1,16 @@
+node_modules/
+dist/
+apps/native/*.syso
+apps/native/.mygo/
+.env
+.env.local
+.local/
+.tanstack/
+apps/web/src/paraglide/
+apps/web/src/routeTree.gen.ts
+apps/web/project.inlang/cache/
+apps/web/project.inlang/*
+!apps/web/project.inlang/settings.json
+*.log
+*.tsbuildinfo
+plans/
