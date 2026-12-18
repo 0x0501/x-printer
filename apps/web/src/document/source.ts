@@ -8,7 +8,7 @@ export type FixedSource =
 
 export type Source = FixedSource | { kind: 'docx'; editor: Editor }
 
-export async function openFile(file: File, host: HTMLDivElement, signal: AbortSignal): Promise<Source> {
+export async function openFile(file: File, host: HTMLDivElement, viewportId: string, signal: AbortSignal): Promise<Source> {
   if (/\.docx$/i.test(file.name) || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
     const [canvas, { default: docx }, arrayBuffer] = await Promise.all([
       import('@hufe921/canvas-editor'),
@@ -19,7 +19,7 @@ export async function openFile(file: File, host: HTMLDivElement, signal: AbortSi
     const container = document.createElement('div')
     host.append(container)
     const editor = new canvas.Editor(container, [], {
-      scrollContainerSelector: `#${CSS.escape(host.parentElement!.id)}`,
+      scrollContainerSelector: `#${CSS.escape(viewportId)}`,
       pageNumber: { disabled: true },
       lineBreak: { disabled: true },
       marginIndicatorSize: 12,

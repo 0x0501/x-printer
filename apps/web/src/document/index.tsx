@@ -1,42 +1,22 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { IRangeStyle } from '@hufe921/canvas-editor'
 import {
-  Bold, ChevronLeft, ChevronRight, FileWarning, Italic, LoaderCircle, Maximize,
-  Minus, MoveHorizontal, Plus, Redo2, RotateCw, Underline, Undo2, type LucideIcon,
+  ChevronDown, ChevronLeft, ChevronRight, FileWarning, LoaderCircle, Maximize,
+  Minus, MoveHorizontal, Plus, RotateCw,
 } from 'lucide-react'
 import { paperSize, pixelsPerPoint, type DocumentPreviewProps } from './paper'
 import { configureEditor, openFile, renderPage, type Source } from './source'
 import { m } from '../paraglide/messages.js'
 import { Button } from '../components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
+import { ScrollArea } from '../components/ui/scroll-area'
+import { Tool } from './tool'
+import { useWheelZoom, type Zoom } from './zoom'
 import './document.css'
 
 export type { DocumentPreviewProps } from './paper'
 
-const messages = () => ({
-  preview: m.doc_preview(), editing: m.doc_editing(), loading: m.doc_loading(),
-  undo: m.doc_undo(), redo: m.doc_redo(), bold: m.doc_bold(), italic: m.doc_italic(), underline: m.doc_underline(),
-  previous: m.doc_previous(), next: m.doc_next(), page: m.doc_page(), rotate: m.doc_rotate(),
-  zoomIn: m.doc_zoom_in(), zoomOut: m.doc_zoom_out(), fit: m.doc_fit(), width: m.doc_width(),
-})
-
-type ToolProps = {
-  icon: LucideIcon
-  label: string
-  onClick: () => void
-  pressed?: boolean
-  disabled?: boolean
-}
-
-function Tool({ icon: Icon, label, onClick, pressed, disabled }: ToolProps) {
-  return (
-    <Button variant="ghost" label={label} aria-pressed={pressed}
-      disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={onClick}>
-      <Icon />
-    </Button>
-  )
-}
-
-type Zoom = 'page' | 'width' | number
+const Toolbar = lazy(() => import('./toolbar'))
 type Failure = 'bad_file' | 'doc_locked' | 'doc_invalid'
 
 function pageHeight(host: HTMLDivElement) {
@@ -47,7 +27,6 @@ function pageHeight(host: HTMLDivElement) {
 
 export default function DocumentPreview(props: DocumentPreviewProps) {
   const { file, paper, orientation, margin, locale } = props
-  const text = useMemo(messages, [locale])
   const viewportId = useId()
   const viewport = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
@@ -71,7 +50,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
   const error = sheet ? failure : 'doc_invalid'
   const fitWidth = sheet ? area.width / (sheet.width * pixelsPerPoint) : 0
   const fitHeight = sheet ? area.height / (sheet.height * pixelsPerPoint) : 0
-  const scale = typeof zoom === 'number' ? zoom : zoom === 'width' ? fitWidth : Math.min(fitWidth, fitHeight)
+  const scale = typeof zoom === 'number' ? zoom : Math.min(3, fitWidth, zoom === 'width' ? Infinity : fitHeight)
 
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
@@ -96,7 +75,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     setZoom('page')
     viewport.current!.scrollTo(0, 0)
     latest.current.onReady(null)
-    openFile(file, mount, signal).then(result => {
+    openFile(file, mount, viewportId, signal).then(result => {
       if (signal.aborted) return
       if (result.kind === 'docx') {
         result.editor.listener.rangeStyleChange = setStyle
@@ -118,7 +97,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
       mount.replaceChildren()
       latest.current.onReady(null)
     }
-  }, [file])
+  }, [file, viewportId])
 
   useLayoutEffect(() => {
     if (!editor || !sheet || !scale) return
@@ -131,6 +110,8 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     scroll.scrollTop = offset * pageHeight(host.current!)
     setPages(host.current!.querySelectorAll('canvas[data-index]').length)
   }, [editor, sheet, scale, locale])
+
+  useWheelZoom(viewport, editor ? host : pageContent, source && !error ? scale : 0, setZoom)
 
   useLayoutEffect(() => {
     pageContent.current?.replaceChildren()
@@ -200,24 +181,26 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
 
   const fitPage = zoom === 'page'
   const showPaper = !!source && !error && !!scale
+  const rotate = () => setRotations({ ...rotations, [page]: (rotation + 90) % 360 })
   return (
-    <section className="xp-document" aria-label={text.preview} lang={locale}>
+    <section className="xp-document" aria-label={m.doc_preview()} lang={locale}>
+      {editor && !error && <Suspense fallback={<div className="xp-toolbar" />}>
+        <Toolbar editor={editor} style={style} pages={pages} page={page} goTo={goTo} />
+      </Suspense>}
+      <ScrollArea className="xp-scroll" orientation="both" contentClassName="xp-sheets"
+        viewportProps={{ className: 'xp-viewport', id: viewportId, ref: viewport, onScroll: trackPage, 'aria-label': m.doc_preview() }}>
+        <div ref={host} className="xp-editor" hidden={!editor || !showPaper} />
+        <div className="xp-paper" ref={pageContent} hidden={!!editor || !showPaper} role="img"
+          aria-label={`${file.name} · ${m.doc_page()} ${page} / ${pages}`}
+          style={sheet ? { width: sheet.width * pixelsPerPoint * scale, height: sheet.height * pixelsPerPoint * scale } : undefined} />
+      </ScrollArea>
       <div className="xp-tools" editor-component="menu" hidden={!source || !!error}>
-        {editor ? (
-          <div role="group" aria-label={text.editing} className="xp-edit">
-            <Tool icon={Undo2} label={text.undo} disabled={!style?.undo} onClick={() => editor.command.executeUndo()} />
-            <Tool icon={Redo2} label={text.redo} disabled={!style?.redo} onClick={() => editor.command.executeRedo()} />
-            <span className="xp-divider" />
-            <Tool icon={Bold} label={text.bold} pressed={!!style?.bold} onClick={() => editor.command.executeBold()} />
-            <Tool icon={Italic} label={text.italic} pressed={!!style?.italic} onClick={() => editor.command.executeItalic()} />
-            <Tool icon={Underline} label={text.underline} pressed={!!style?.underline} onClick={() => editor.command.executeUnderline()} />
-          </div>
-        ) : (
-          <Tool icon={RotateCw} label={text.rotate} onClick={() => setRotations({ ...rotations, [page]: (rotation + 90) % 360 })} />
-        )}
+        {!editor && <div className="xp-rotate">
+          <Tool icon={RotateCw} label={m.doc_rotate()} onClick={rotate} />
+        </div>}
         <div className="xp-pager">
-          <Tool icon={ChevronLeft} label={text.previous} disabled={page <= 1} onClick={() => goTo(page - 1)} />
-          <input aria-label={text.page} inputMode="numeric" value={draft ?? page}
+          <Tool icon={ChevronLeft} label={m.doc_previous()} disabled={page <= 1} onClick={() => goTo(page - 1)} />
+          <input aria-label={m.doc_page()} inputMode="numeric" value={draft ?? page}
             onFocus={event => event.currentTarget.select()}
             onChange={event => setDraft(event.target.value.replace(/\D/g, ''))}
             onBlur={() => goTo(draft ? Number(draft) : page)}
@@ -228,27 +211,33 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
               }
             }} />
           <span>/</span><span>{pages}</span>
-          <Tool icon={ChevronRight} label={text.next} disabled={page >= pages} onClick={() => goTo(page + 1)} />
+          <Tool icon={ChevronRight} label={m.doc_next()} disabled={page >= pages} onClick={() => goTo(page + 1)} />
         </div>
         <div className="xp-zoom">
-          <Tool icon={Minus} label={text.zoomOut} disabled={scale <= 0.15} onClick={() => setZoom(Math.max(0.15, scale / 1.25))} />
-          <span>{Math.round(scale * 100)}%</span>
-          <Tool icon={Plus} label={text.zoomIn} disabled={scale >= 3} onClick={() => setZoom(Math.min(3, scale * 1.25))} />
+          <Tool icon={Minus} label={m.doc_zoom_out()} disabled={scale <= 0.15} onClick={() => setZoom(Math.max(0.15, scale / 1.25))} />
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" caption label={`${Math.round(scale * 100)}%`} aria-haspopup="menu"><ChevronDown /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent editor-component="menu" className="min-w-32">
+              <DropdownMenuItem onSelect={() => setZoom('width')}><MoveHorizontal />{m.doc_width()}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setZoom('page')}><Maximize />{m.doc_fit()}</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map(value =>
+                <DropdownMenuItem key={value} onSelect={() => setZoom(value)}>{value * 100}%</DropdownMenuItem>)}
+              {!editor && <DropdownMenuItem onSelect={rotate}><RotateCw />{m.doc_rotate()}</DropdownMenuItem>}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Tool icon={Plus} label={m.doc_zoom_in()} disabled={scale >= 3} onClick={() => setZoom(Math.min(3, scale * 1.25))} />
           <span className="xp-divider" />
-          <Tool icon={fitPage ? MoveHorizontal : Maximize} label={fitPage ? text.width : text.fit}
+          <Tool icon={fitPage ? MoveHorizontal : Maximize} label={fitPage ? m.doc_width() : m.doc_fit()}
             onClick={() => setZoom(fitPage ? 'width' : 'page')} />
         </div>
-      </div>
-      <div className="xp-viewport" id={viewportId} ref={viewport} onScroll={trackPage}>
-        <div ref={host} className="xp-editor" hidden={!editor || !showPaper} />
-        <div className="xp-paper" ref={pageContent} hidden={!!editor || !showPaper} role="img"
-          aria-label={`${file.name} · ${text.page} ${page} / ${pages}`}
-          style={sheet ? { width: sheet.width * pixelsPerPoint * scale, height: sheet.height * pixelsPerPoint * scale } : undefined} />
       </div>
       {!showPaper && (
         <div className="xp-message" role={error ? 'alert' : 'status'}>
           {error ? <FileWarning size={24} /> : <LoaderCircle size={24} className="xp-spinner" />}
-          {error ? m[error]() : text.loading}
+          {error ? m[error]() : m.doc_loading()}
         </div>
       )}
     </section>
