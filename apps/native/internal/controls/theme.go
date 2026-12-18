@@ -5,7 +5,6 @@ import (
 
 	"x-printer/assets"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -62,10 +61,9 @@ var (
 	Button  = style.Of(Target, style.Height(ButtonHeight), style.NoShrink(true), style.Padding(0, ButtonInset), style.Gap(ButtonGap))
 	Sidebar = style.Of(style.Width(SidebarWidth), style.Height(style.Fill), style.NoShrink(true),
 		style.BorderWidth(0, 1, 0, 0), style.BorderColor(Border))
-	Outline   = style.Of(style.Background(Paper), style.BorderWidth(1), style.BorderColor(Stroke))
-	Primary   = style.Of(style.Background(Ink), style.Hover(style.Background(pair("#383838", "#cccccc"))))
-	icons     = loadIcons()
-	menuIcons = loadMenuIcons()
+	Outline = style.Of(style.Background(Paper), style.BorderWidth(1), style.BorderColor(Stroke))
+	Primary = style.Of(style.Background(Ink), style.Hover(style.Background(pair("#383838", "#cccccc"))))
+	icons   = loadIcons()
 )
 
 func loadIcons() map[string]*ui.SVG {
@@ -80,40 +78,37 @@ func loadIcons() map[string]*ui.SVG {
 	return loaded
 }
 
-func loadMenuIcons() map[string]*mygo.MenuIcon {
-	loaded := map[string]*mygo.MenuIcon{}
-	for _, name := range []string{"Monitor", "Sun", "Moon"} {
-		icon, err := mygo.NewMenuIconSVG(icons[name], true)
-		if err != nil {
-			panic(err)
-		}
-		loaded[name] = icon
-	}
-	return loaded
-}
-
 type Choice struct {
-	Value, Label, Icon string
+	Value, Label string
 }
 
-func Preference(key, label string, symbol, current func() string, choices []Choice, change func(string)) {
-	ui.ButtonBase().Group().Key(key).Label(label).Tooltip(label).PopoverMenuButton(func(menu *ui.Menu) {
-		for _, choice := range choices {
-			item := menu.Item(choice.Label).ID(key + "-" + choice.Value).Radio(current() == choice.Value)
-			if choice.Icon != "" {
-				item.Icon(menuIcons[choice.Icon])
-			}
-			item.OnClick(func() { change(choice.Value) })
-		}
-	}, ui.PopoverMenuButtonOptions{
-		Placement: ui.Placement{Align: style.End},
-		Panel:     style.Of(style.Background(Paper), style.BorderColor(Border), style.Radius(Inset), style.Padding(Unit), style.MinWidth(144)),
-		Item:      style.Of(style.Height(ButtonHeight), style.FontSize(13), style.Radius(Radius)),
-	}).Style(Target, Feedback, style.Width(ButtonHeight), style.Height(ButtonHeight), style.NoShrink(true),
-		style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+func IconButton(key string, symbol, label func() string) ui.Element {
+	return ui.ButtonBase().Group().Key(key).Label(label).Tooltip(label).Style(Target, Feedback,
+		style.Width(ButtonHeight), style.Height(ButtonHeight), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		ui.Icon(func() *ui.SVG { return icons[symbol()] }).Style(Feedback, style.Width(Group), style.Height(Group),
 			style.TextColor(Muted), style.GroupHover(style.TextColor(Ink)))
 	})
+}
+
+func PreferenceMenu(key, symbol, label, current string, choices []Choice, change func(string)) {
+	button := IconButton(key, func() string { return symbol }, func() string { return label })
+	menu := button.MenuBase(ui.NewSignal(false))
+	menu.Popup(func(panel ui.Element) {
+		panel.Style(style.Width(144), style.Padding(Unit), style.Radius(Inset), style.Background(Paper),
+			style.BorderWidth(1), style.BorderColor(Border), style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, .12)}))
+		selected := ui.NewSignal(current)
+		for _, choice := range choices {
+			menu.RadioItem(selected, choice.Value).Key(key+"-"+choice.Value).Label(choice.Label).
+				OnClick(func() { change(choice.Value) }).
+				Style(Row, Target, style.Height(ButtonHeight), style.Padding(0, Field), style.Focused(style.Background(Hover))).
+				Children(func() {
+					ui.Text(choice.Label).Style(Fill, style.FontSize(13), style.TextColor(Ink))
+					if current == choice.Value {
+						Icon("Check", Group, Ink)
+					}
+				})
+		}
+	}, ui.Placement{Align: style.End, Offset: Unit})
 }
 
 func Icon[Color style.ColorValue](name string, size int, color Color) {

@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router"
 import { Settings2 } from "lucide-react"
 import { Tooltip } from "radix-ui"
 import { useEffect, useState, type ReactNode } from "react"
-import { LanguageContext, LanguageMenu, ThemeMenu } from "@/components/preferences"
+import { LanguageContext, LanguageMenu, ThemeButton } from "@/components/preferences"
 import { m } from "@/paraglide/messages.js"
 import { getLocale, localStorageKey, setLocale, type Locale } from "@/paraglide/runtime.js"
 
@@ -44,7 +44,7 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="tools">
         <Link to="/admin" className="admin-link" aria-label={m.admin()}><Settings2 size={16} /><span>{m.admin()}</span></Link>
         <LanguageMenu locale={locale} change={changeLanguage} />
-        <ThemeMenu />
+        <ThemeButton />
       </div>
     </header>
     <main><LanguageContext.Provider value={locale}>{children}</LanguageContext.Provider></main>

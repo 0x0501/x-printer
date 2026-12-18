@@ -1,4 +1,4 @@
-import { Languages, Monitor, Moon, Sun, SunMoon } from "lucide-react"
+import { Languages, Moon, Sun, SunMoon } from "lucide-react"
 import { createContext, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -26,12 +26,12 @@ export function LanguageMenu({ locale, change }: { locale: Locale; change: (next
 
 const themeKey = "x-printer.theme"
 const darkQuery = "(prefers-color-scheme: dark)"
-const themes = [
-  { value: "system", label: m.theme_system, icon: Monitor },
-  { value: "light", label: m.theme_light, icon: Sun },
-  { value: "dark", label: m.theme_dark, icon: Moon }
-] as const
-type Theme = (typeof themes)[number]["value"]
+const themes = {
+  system: { label: m.theme_system, icon: SunMoon, next: "light" },
+  light: { label: m.theme_light, icon: Sun, next: "dark" },
+  dark: { label: m.theme_dark, icon: Moon, next: "system" }
+} as const
+type Theme = keyof typeof themes
 
 export const themeScript = `(() => {
   let theme
@@ -48,9 +48,9 @@ function savedTheme() {
   try { return preference(localStorage.getItem(themeKey)) } catch { return "system" }
 }
 
-export function ThemeMenu() {
+export function ThemeButton() {
   const [theme, setTheme] = useState<Theme>(savedTheme)
-  const Icon = theme === "system" ? SunMoon : theme === "light" ? Sun : Moon
+  const { label, icon: Icon, next } = themes[theme]
   useEffect(() => {
     const media = window.matchMedia(darkQuery)
     const apply = () => {
@@ -67,20 +67,11 @@ export function ThemeMenu() {
       window.removeEventListener("storage", sync)
     }
   }, [theme])
-  return <DropdownMenu modal={false}>
-    <DropdownMenuTrigger asChild>
-      <Button variant="ghost" label={m.theme()}><Icon /></Button>
-    </DropdownMenuTrigger>
-    <DropdownMenuContent className="min-w-36">
-      <DropdownMenuRadioGroup value={theme} onValueChange={value => {
-        const next = preference(value)
-        setTheme(next)
-        try { localStorage.setItem(themeKey, next) } catch {}
-      }}>
-        {themes.map(({ value, label, icon: OptionIcon }) => <DropdownMenuRadioItem key={value} value={value}>
-          <OptionIcon />{label()}
-        </DropdownMenuRadioItem>)}
-      </DropdownMenuRadioGroup>
-    </DropdownMenuContent>
-  </DropdownMenu>
+  function cycleTheme() {
+    setTheme(next)
+    try { localStorage.setItem(themeKey, next) } catch {}
+  }
+  return <Button variant="ghost" label={m.theme({ current: label(), next: themes[next].label() })} onClick={cycleTheme}>
+    <Icon />
+  </Button>
 }

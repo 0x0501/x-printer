@@ -4,7 +4,7 @@
   "admin": "Admin",
   "language": "Language",
   "language_name": "English",
-  "theme": "Theme",
+  "theme": "Theme · {current}, switch to {next}",
   "theme_system": "Auto",
   "theme_light": "Light",
   "theme_dark": "Dark",

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 
 	"x-printer/assets"
@@ -14,6 +15,12 @@ import (
 
 type preferences struct {
 	Language, Theme string
+}
+
+var themes = map[string]struct{ label, icon, next string }{
+	"system": {"Auto", "SunMoon", "light"},
+	"light":  {"Light", "Sun", "dark"},
+	"dark":   {"Dark", "Moon", "system"},
 }
 
 var chinese = assets.Chinese()
@@ -59,9 +66,9 @@ func (app *panel) savePreferences(next preferences) {
 	}
 }
 
-func (app *panel) preferenceMenus() {
+func (app *panel) preferenceControls() {
 	ui.Row().Style(style.Align(style.Center), style.Gap(controls.Unit), style.NoShrink(true)).Children(func() {
-		controls.Preference("language", app.tr("Language"), func() string { return "Languages" }, app.language,
+		controls.PreferenceMenu("language", "Languages", app.tr("Language"), app.language(),
 			[]controls.Choice{
 				{Value: "zh", Label: chinese["Simplified Chinese"]},
 				{Value: "en", Label: "English"},
@@ -70,23 +77,14 @@ func (app *panel) preferenceMenus() {
 				next.Language = value
 				app.savePreferences(next)
 			})
-		theme := func() string { return app.preferences.Get().Theme }
-		controls.Preference("theme", app.tr("Theme"), func() string {
-			switch theme() {
-			case "light":
-				return "Sun"
-			case "dark":
-				return "Moon"
-			default:
-				return "SunMoon"
-			}
-		}, theme, []controls.Choice{
-			{Value: "system", Label: app.tr("Auto"), Icon: "Monitor"},
-			{Value: "light", Label: app.tr("Light"), Icon: "Sun"},
-			{Value: "dark", Label: app.tr("Dark"), Icon: "Moon"},
-		}, func(value string) {
+		controls.IconButton("theme", func() string {
+			return themes[app.preferences.Get().Theme].icon
+		}, func() string {
+			mode := themes[app.preferences.Get().Theme]
+			return fmt.Sprintf(app.tr("Theme · %s, switch to %s"), app.tr(mode.label), app.tr(themes[mode.next].label))
+		}).OnClick(func() {
 			next := app.preferences.Peek()
-			next.Theme = value
+			next.Theme = themes[next.Theme].next
 			app.savePreferences(next)
 		})
 		ui.Box().Style(style.Width(1), style.Height(20), style.Margin(0, controls.Field), style.Background(controls.Border))

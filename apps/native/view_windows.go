@@ -47,7 +47,7 @@ func (app *panel) titleBar() {
 			}).Key("connection").
 				Style(controls.Fill, controls.Small, style.SingleLine(true))
 		})
-		app.preferenceMenus()
+		app.preferenceControls()
 		controls.CaptionButton("minimize", func() string { return "Minus" }, func() string { return app.tr("Minimize") }, app.window.Minimize)
 		controls.CaptionButton("maximize", func() string {
 			if app.maximized.Get() {
