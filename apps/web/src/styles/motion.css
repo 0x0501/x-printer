@@ -1,12 +1,15 @@
-[data-slot="button"], [data-slot="dialog-close"], [data-slot="switch"] > span {
+[data-slot="button"], [data-slot="dialog-close"], [data-slot="switch"] > span, [data-slot="select-trigger"], [data-slot="date-trigger"] {
   transition: background-color var(--feedback), border-color var(--feedback);
 }
 :is(.xp-tools, .counter, .admin-nav) [data-slot="button"] { transition: none; }
 [data-slot="button"]:not(:disabled):active, [data-slot="dialog-close"]:active { opacity: .8; }
 @media (hover: hover) and (pointer: fine) {
-  :is([data-slot="input"], [data-slot="native-select"]):enabled:hover:not(:focus, [aria-invalid="true"]) { border-color: var(--color-input-hover); }
+  :is([data-slot="input"], [data-slot="select-trigger"], [data-slot="date-trigger"]):enabled:hover:not(:focus, [aria-invalid="true"]) { border-color: var(--color-input-hover); }
 }
 
+:is([data-slot="select-content"], [data-slot="popover-content"])[data-state="open"] {
+  transition: opacity 125ms var(--ease-out);
+}
 [data-slot="dropdown-menu-content"][data-state="open"] {
   transform-origin: var(--radix-dropdown-menu-content-transform-origin);
   transition: opacity 150ms var(--ease-out), scale 150ms var(--ease-out);
@@ -17,6 +20,7 @@
 .action-tip[data-state="delayed-open"] { transition: opacity 125ms var(--ease-out); }
 
 @starting-style {
+  :root[data-input="pointer"] :is([data-slot="select-content"], [data-slot="popover-content"])[data-state="open"],
   :root[data-input="pointer"] :is([data-slot="dropdown-menu-content"], [data-slot="dialog-content"], [data-slot="dialog-overlay"])[data-state="open"],
   .action-tip[data-state="delayed-open"] { opacity: 0; }
 }

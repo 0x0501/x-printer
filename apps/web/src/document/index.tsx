@@ -8,6 +8,7 @@ import { paperSize, pixelsPerPoint, type DocumentPreviewProps } from './paper'
 import { configureEditor, openFile, renderPage, type Source } from './source'
 import { m } from '../paraglide/messages.js'
 import { Button } from '../components/ui/button'
+import { Input } from '../components/ui/input'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import { ScrollArea } from '../components/ui/scroll-area'
 import { Tool } from './tool'
@@ -200,7 +201,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
         </div>}
         <div className="xp-pager">
           <Tool icon={ChevronLeft} label={m.doc_previous()} disabled={page <= 1} onClick={() => goTo(page - 1)} />
-          <input aria-label={m.doc_page()} inputMode="numeric" value={draft ?? page}
+          <Input aria-label={m.doc_page()} inputMode="numeric" value={draft ?? page}
             onFocus={event => event.currentTarget.select()}
             onChange={event => setDraft(event.target.value.replace(/\D/g, ''))}
             onBlur={() => goTo(draft ? Number(draft) : page)}

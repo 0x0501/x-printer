@@ -116,6 +116,8 @@
 
 .xp-pager input {
   box-sizing: border-box;
+  min-height: 0;
+  box-shadow: none;
   width: 36px;
   height: 28px;
   padding: 0 var(--spacing);

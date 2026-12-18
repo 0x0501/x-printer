@@ -18,8 +18,10 @@
 @layer base {
   * { border-color: var(--color-border); }
   body { min-height: 100dvh; font: 14px/20px var(--font-sans); color: var(--color-foreground); background: var(--color-secondary); }
-  button, select, a { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-  button:disabled, select:disabled { cursor: default; }
+  button, a { cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  button:disabled { cursor: default; }
+  input[type="number"] { appearance: textfield; }
+  input[type="number"]::-webkit-inner-spin-button { appearance: none; }
   :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
   h1, h2, h3, strong { font-weight: 600; }
   h1 { font-size: 24px; letter-spacing: -.04em; line-height: 32px; }
@@ -103,8 +105,7 @@
     content: ""; position: absolute; inset: calc(-1 * var(--spacing));
   }
   [data-slot="button"][data-size="sm"]:not(.admin-nav button)::after { inset-inline: 0; }
-  [data-slot="input"], [data-slot="native-select"] { min-height: var(--control-height); }
-  [data-slot="native-select"] { font-size: 16px; }
+  [data-slot="input"] { min-height: var(--control-height); }
 }
 @media (max-width: 428px) {
   .brand { position: relative; }

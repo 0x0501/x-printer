@@ -7,6 +7,7 @@ import {
   Subscript, Superscript, Table2, Trash2, Underline, Undo2, X, type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
@@ -145,7 +146,7 @@ function InsertImage({ editor }: { editor: Editor }) {
   }
   return <>
     <Tool icon={ImagePlus} label={m.doc_image()} onClick={() => input.current?.click()} />
-    <input hidden ref={input} type="file" accept="image/png,image/jpeg,image/webp" onChange={event => {
+    <Input hidden ref={input} type="file" accept="image/png,image/jpeg,image/webp" onChange={event => {
       const file = event.target.files?.[0]
       if (file) void insert(file)
       event.target.value = ''

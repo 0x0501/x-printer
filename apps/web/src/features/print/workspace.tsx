@@ -1,14 +1,16 @@
 import type { CapWidget } from "@cap.js/widget"
 import { useNavigate } from "@tanstack/react-router"
 import { FileText, Image, LoaderCircle, Minus, Plus, Printer, Replace, ShieldCheck, Upload, X } from "lucide-react"
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { create } from "zustand"
 import { compatible, jobColor, maxMargin, pageMargins, pageNumbers, papers, type Access, type Destination, type Settings } from "../../../domain"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { NativeSelect } from "@/components/ui/native-select"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Sheet, SheetClose, SheetContent } from "@/components/ui/sheet"
 import type { DocumentPreviewProps } from "@/document"
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
@@ -34,14 +36,15 @@ function Options({ title, selected, options, onChange }: {
   options: [string, boolean?][]
   onChange: (second: boolean) => void
 }) {
-  const name = useId()
-  return <div className="option setting" role="radiogroup" aria-label={title}><span>{title}</span><div>
-    {options.map(([text, disabled], index) =>
-      <label key={text}>
-        <input type="radio" name={name} disabled={disabled} checked={selected === Boolean(index)} onChange={() => onChange(!!index)} />
-        {text}
-      </label>)}
-  </div></div>
+  return <div className="option setting"><span>{title}</span>
+    <RadioGroup aria-label={title} value={String(selected)} onValueChange={value => onChange(value === "true")}>
+      {options.map(([text, disabled], index) =>
+        <label key={text}>
+          <RadioGroupItem value={String(Boolean(index))} disabled={disabled} />
+          {text}
+        </label>)}
+    </RadioGroup>
+  </div>
 }
 
 function MarginInput({ id, label, value, onChange }: {
@@ -135,7 +138,8 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
   const [drag, setDrag] = useState(false)
   const submission = useRef("")
   const picker = useRef<HTMLInputElement>(null)
-  const panel = useRef<HTMLDialogElement>(null)
+  const [compact, setCompact] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const hasPrinters = access.printers.length > 0
   const printer = access.fixedPrinter ? access.printers[0] : access.printers.find(item => item.id === target)
   const settings = { ...draft, color: jobColor(access.colorMode, draft) }
@@ -146,17 +150,15 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
   const problem = disconnected ? m.network() : tooMany ? m.pages_limit() : preview && !pages.length ? m.bad_range() : unavailable ? m.no_mode() : ""
 
   useLayoutEffect(() => {
-    const dialog = panel.current
-    if (!file || !dialog) return
-    const compact = matchMedia("(max-width: 840px)")
+    const media = matchMedia("(max-width: 840px)")
     const sync = () => {
-      dialog.close()
-      dialog.open = !compact.matches
+      setCompact(media.matches)
+      setDrawerOpen(false)
     }
     sync()
-    compact.addEventListener("change", sync)
-    return () => compact.removeEventListener("change", sync)
-  }, [file])
+    media.addEventListener("change", sync)
+    return () => media.removeEventListener("change", sync)
+  }, [])
 
   useEffect(() => {
     if (access.fixedPrinter) setTarget("")
@@ -233,24 +235,22 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
   }
   const availability = hasPrinters && !disconnected && <span className="status good">{m.online({ count: access.printers.length })}</span>
   const printAction = <Button className="print-trigger" label={m.doc_print()} caption aria-haspopup="dialog"
-    disabled={sending} onClick={() => panel.current?.showModal()}><Printer /></Button>
+    disabled={sending} onClick={() => setDrawerOpen(true)}><Printer /></Button>
   const destination = <div className="destination">
     <label htmlFor="destination">{m.printer()}</label>
     <div className="icon-input"><Printer />{access.fixedPrinter || !hasPrinters ?
       <output id="destination">{printer ? destinationLabel(printer) : m.offline()}</output> :
-      <NativeSelect id="destination" value={printer?.id ?? ""} disabled={sending}
-        onChange={event => {
-          setTarget(event.target.value)
-          setError("")
-        }}>
-        <option value="" disabled>{m.select_printer()}</option>
-        {access.printers.map(item => <option key={item.id} value={item.id}>{destinationLabel(item)}</option>)}
-      </NativeSelect>}</div>
+      <Select value={printer?.id ?? ""} disabled={sending} onValueChange={id => { setTarget(id); setError("") }}>
+        <SelectTrigger id="destination"><SelectValue placeholder={m.select_printer()} /></SelectTrigger>
+        <SelectContent>
+          {access.printers.map(item => <SelectItem key={item.id} value={item.id}>{destinationLabel(item)}</SelectItem>)}
+        </SelectContent>
+      </Select>}</div>
   </div>
   return <div className={file ? "desk" : "desk intake panel"}>
       <h1 className="sr-only">{m.ready()}</h1>
       <section className="upload">
-        <input type="file" ref={picker} hidden id="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" disabled={sending}
+        <Input type="file" ref={picker} hidden id="file" accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" disabled={sending}
           onChange={event => { select(event.target.files?.[0]); event.target.value = "" }} />
         {file ? <div className="file-bar">
             <h2>{settings.kind === "image" ? <Image /> : <FileText />}<span className="truncate" title={file.name}>{file.name}</span></h2>
@@ -272,24 +272,21 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
           </Suspense>
         </div>}
       </section>
-      {file ? <dialog className="settings" ref={panel} aria-label={m.settings()}
-        onCancel={event => { if (sending) event.preventDefault() }}
-        onClick={event => {
-          const dialog = event.currentTarget
-          if (!sending && event.target === dialog && event.clientY < dialog.getBoundingClientRect().top) dialog.close()
-        }}>
+      {file ? <Sheet open={compact && drawerOpen} onOpenChange={open => { if (!sending) setDrawerOpen(open) }}>
+        <SheetContent inline={!compact} className="settings" aria-label={m.settings()}>
         <div className="settings-title">
           <h2 className="truncate" title={access.name}>{access.name}</h2>{availability}
-          <Button className="print-close" variant="ghost" label={m.doc_close()} title={m.doc_close()} disabled={sending} onClick={() => panel.current?.close()}><X /></Button>
+          <SheetClose render={<Button className="print-close" variant="ghost" label={m.doc_close()} title={m.doc_close()} disabled={sending}><X /></Button>} />
         </div>
         <ScrollArea className="settings-scroll" contentClassName="settings-body">
         {destination}
         <fieldset disabled={sending}>
           <legend>{m.settings()}</legend>
           <div className="setting"><label htmlFor="paper">{m.paper()}</label>
-            <NativeSelect id="paper" value={settings.paper} onChange={event => update({ paper: event.target.value as Settings["paper"] })}>
-              {papers.map(size => <option key={size}>{size}</option>)}
-            </NativeSelect>
+            <Select value={settings.paper} disabled={sending} onValueChange={paper => update({ paper: paper as Settings["paper"] })}>
+              <SelectTrigger id="paper"><SelectValue /></SelectTrigger>
+              <SelectContent>{papers.map(size => <SelectItem key={size} value={size}>{size}</SelectItem>)}</SelectContent>
+            </Select>
           </div>
           <Options title={m.orientation()} options={[[m.portrait()], [m.landscape()]]}
             selected={settings.orientation === "landscape"} onChange={horizontal => update({ orientation: horizontal ? "landscape" : "portrait" })} />
@@ -310,7 +307,7 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
             <Options title={m.mode()} options={[[m.mono(), access.colorMode === "color"], [m.color(), !printer?.color]]} selected={settings.color} onChange={color => update({ color })} />
             <div className="setting"><label htmlFor="copies">{m.copies()}</label><div className="counter">
                 <Button variant="ghost" label={m.fewer_copies()} disabled={settings.copies <= 1} onClick={() => update({ copies: settings.copies - 1 })}><Minus /></Button>
-                <input id="copies" type="number" min={1} max={99} value={settings.copies} onChange={event => update({ copies: Math.max(1, Math.min(99, Math.floor(+event.target.value))) })} />
+                <Input id="copies" type="number" min={1} max={99} className="h-8 border-0 shadow-none" value={settings.copies} onChange={event => update({ copies: Math.max(1, Math.min(99, Math.floor(+event.target.value))) })} />
                 <Button variant="ghost" label={m.more_copies()} disabled={settings.copies >= 99} onClick={() => update({ copies: settings.copies + 1 })}><Plus /></Button>
               </div></div>
           </>}
@@ -327,7 +324,8 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
             </Button>
           </div>
         </div>
-      </dialog> : <section className="settings">
+        </SheetContent>
+      </Sheet> : <section className="settings">
         <div className="settings-body">{destination}</div>
         <div className="panel-footer">
           {problem ? <ErrorText text={problem} /> : <div className="hint"><ShieldCheck size={16} />{m.safe()}</div>}
