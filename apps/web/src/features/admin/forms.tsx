@@ -125,7 +125,7 @@ export function CodeRow({ code, printer, edit, toggle, remove, saving }: {
   code: Code; printer?: Dashboard["printers"][number]; edit: () => void; toggle: () => void; remove: () => void; saving: boolean
 }) {
   const title = useRef<HTMLHeadingElement>(null)
-  const { copy, copied } = useCopy(code.url, m.copy_link())
+  const { copy, copied, fallback } = useCopy(code.url, m.copy_link())
   const qr = useQuery({
     queryKey: ["qr", code.url],
     queryFn: () => QRCode.toDataURL(code.url, { width: 640, margin: 4 }),
@@ -135,6 +135,7 @@ export function CodeRow({ code, printer, edit, toggle, remove, saving }: {
     code.expiresAt && Date.parse(code.expiresAt) <= Date.now() ? "ended" : "enabled"
   const status = <span className={`status ${state === "enabled" ? "good" : ""}`}>{m[state]()}</span>
   return <div className="code-row">
+    {fallback}
     <Dialog>
       <DialogTrigger asChild>
         <Button className="qr" variant="outline" label={m.view_qr()} disabled={!qr.data}>
