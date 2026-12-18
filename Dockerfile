@@ -5,15 +5,14 @@ FROM oven/bun:1.4.5-alpine AS bun
 FROM bun AS workspace
 WORKDIR /app
 COPY package.json bun.lock ./
-COPY apps/native/package.json apps/native/
 COPY apps/web/package.json apps/web/
 
 FROM workspace AS dependencies
-RUN bun install --frozen-lockfile --production --omit=optional --omit=peer \
+RUN bun install --frozen-lockfile --filter @x-printer/web --production --omit=optional --omit=peer \
     && find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' \) -delete
 
 FROM workspace AS build
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --filter @x-printer/web
 COPY apps/web/ apps/web/
 RUN bun run build
 
@@ -33,7 +32,8 @@ HEALTHCHECK --interval=15s --timeout=6s --start-period=60s --retries=3 \
     CMD curl -fsS --max-time 3 "http://127.0.0.1:${PORT}/api/health" && bucket.sh
 
 FROM runtime AS production
-COPY --from=dependencies /app/ /app/
+COPY --from=dependencies /app/node_modules /app/node_modules
+COPY --from=dependencies /app/apps/web/ ./
 COPY --from=build /app/apps/web/dist/ dist/
 COPY apps/web/server/ server/
 COPY apps/web/server.ts apps/web/domain.ts ./

@@ -2,8 +2,6 @@
 !package.json
 !bun.lock
 !apps/
-!apps/native/
-!apps/native/package.json
 !apps/web/
 !apps/web/**
 !deploy/
