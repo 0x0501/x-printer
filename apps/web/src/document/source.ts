@@ -74,17 +74,22 @@ export async function openFile(file: File, host: HTMLDivElement, signal: AbortSi
 
 export function configureEditor(editor: Editor, sheet: Sheet) {
   const { command } = editor
-  const options = command.getOptions()
   const width = Math.round(sheet.width * pixelsPerPoint)
   const height = Math.round(sheet.height * pixelsPerPoint)
-  const margin = sheet.margin * pixelsPerPoint
-  if (options.width !== width || options.height !== height) command.executePaperSize(width, height)
-  if (options.margins.some(value => value !== margin) || options.header.top !== margin || options.footer.bottom !== margin) {
+  const current = command.getOptions()
+  if (current.width !== width || current.height !== height) command.executePaperSize(width, height)
+  const options = command.getOptions()
+  const { top, right, bottom, left } = sheet.margins
+  const margins: typeof options.margins = [
+    top * pixelsPerPoint, right * pixelsPerPoint, bottom * pixelsPerPoint, left * pixelsPerPoint,
+  ]
+  if (options.margins.some((value, index) => value !== margins[index]) ||
+    options.header.top !== margins[0] || options.footer.bottom !== margins[2]) {
     command.executeUpdateOptions({
       ...options,
-      margins: [margin, margin, margin, margin],
-      header: { ...options.header, top: margin },
-      footer: { ...options.footer, bottom: margin },
+      margins,
+      header: { ...options.header, top: margins[0] },
+      footer: { ...options.footer, bottom: margins[2] },
     })
   }
 }

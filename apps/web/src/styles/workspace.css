@@ -61,9 +61,17 @@
 .range-input > div { overflow: hidden; overflow-clip-margin: var(--spacing); }
 .range-input:not([inert]) > div { overflow: clip; min-height: 0; }
 .range-input input { margin-top: var(--field-gap); }
-.measurement { position: relative; }
+.page-margins { display: grid; gap: var(--field-gap); }
+.page-margins > .measurement { margin-left: calc(var(--label-width) + var(--field-gap)); }
+.margin-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--field-gap) var(--group-gap); }
+.margin-grid > div { display: grid; grid-template-columns: 2em minmax(0, 1fr); gap: var(--field-gap); align-items: center; }
+.margin-grid:lang(en) > div { grid-template-columns: 48px minmax(0, 1fr); }
+.measurement { position: relative; min-width: 0; }
 .measurement input { padding-right: calc(11 * var(--spacing)); }
-.measurement span { position: absolute; right: var(--control-pad); top: 50%; transform: translateY(-50%); color: var(--color-muted-foreground); pointer-events: none; }
+.measurement span { position: absolute; right: var(--control-pad); top: 50%; transform: translateY(-50%); color: var(--color-muted-foreground); pointer-events: none; font-size: 13px; }
+.margin-grid input { padding-inline: var(--field-gap) calc(9 * var(--spacing)); appearance: textfield; }
+.margin-grid input::-webkit-inner-spin-button { appearance: none; }
+.margin-grid .measurement span { right: var(--field-gap); }
 .counter {
   display: flex; align-items: center; border-radius: var(--radius-md);
   box-shadow: inset 0 0 0 1px var(--color-input), var(--shadow-xs);
@@ -116,5 +124,5 @@ cap-widget {
 }
 @media (max-width: 352px) {
   .setting { grid-template-columns: minmax(0, 1fr); }
-  .range-input { margin-left: 0; }
+  .range-input, .page-margins > .measurement { margin-left: 0; }
 }

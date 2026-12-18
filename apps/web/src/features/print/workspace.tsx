@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { FileText, Image, LoaderCircle, Minus, Plus, Printer, Replace, ShieldCheck, Upload, X } from "lucide-react"
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react"
 import { create } from "zustand"
-import { compatible, jobColor, pageNumbers, papers, type Access, type Destination, type Settings } from "../../../domain"
+import { compatible, jobColor, maxMargin, pageMargins, pageNumbers, papers, type Access, type Destination, type Settings } from "../../../domain"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -41,6 +41,49 @@ function Options({ title, selected, options, onChange }: {
         {text}
       </label>)}
   </div></div>
+}
+
+function MarginInput({ id, label, value, onChange }: {
+  id: string
+  label: string
+  value: number
+  onChange: (value: number) => void
+}) {
+  const [empty, setEmpty] = useState(false)
+  return <div className="measurement">
+    <Input id={id} type="number" inputMode="numeric" aria-label={label} aria-describedby={`${id}-unit`}
+      min={0} max={maxMargin} value={empty ? "" : value} onBlur={() => setEmpty(false)}
+      onChange={event => {
+        const number = event.target.valueAsNumber
+        setEmpty(Number.isNaN(number))
+        if (Number.isFinite(number)) onChange(Math.max(0, Math.min(maxMargin, Math.floor(number))))
+      }} />
+    <span id={`${id}-unit`}>mm</span>
+  </div>
+}
+
+function MarginSettings({ value, onChange, onToggle }: {
+  value: Settings["margin"]
+  onChange: (value: Settings["margin"]) => void
+  onToggle: () => void
+}) {
+  const sides = [
+    ["top", m.margin_top()], ["bottom", m.margin_bottom()],
+    ["left", m.margin_left()], ["right", m.margin_right()]
+  ] as const
+  return <div className="page-margins">
+    <Options title={m.margin()} options={[[m.margin_uniform()], [m.margin_custom()]]}
+      selected={typeof value !== "number"} onChange={onToggle} />
+    {typeof value === "number" ?
+      <MarginInput id="margin" label={m.margin()} value={value} onChange={onChange} /> :
+      <div className="margin-grid" role="group" aria-label={m.margin_custom()}>
+        {sides.map(([side, label]) => <div key={side}>
+          <label htmlFor={`margin-${side}`}>{label}</label>
+          <MarginInput id={`margin-${side}`} label={label} value={value[side]}
+            onChange={distance => onChange({ ...value, [side]: distance })} />
+        </div>)}
+      </div>}
+  </div>
 }
 
 function localizeWidget(widget: CapWidget, locale: Locale) {
@@ -81,6 +124,7 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
   const [preview, setPreview] = useState<PreviewApi>(null)
   const [custom, setCustom] = useState(false)
   const [range, setRange] = useState("")
+  const alternateMargin = useRef<Settings["margin"]>(undefined)
   const [token, setToken] = useState("")
   const [challenge, setChallenge] = useState(0)
   const [sending, setSending] = useState(false)
@@ -130,6 +174,7 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
       return setError(next.size > 30 * 1024 * 1024 ? "large" : "bad_file")
     }
     const kind = /\.docx$/i.test(next.name) ? "docx" : /\.pdf$/i.test(next.name) ? "pdf" : "image"
+    alternateMargin.current = undefined
     update({ ...initial, kind, margin: kind === "docx" ? 20 : 0 })
     submission.current = submissionId()
     setFile(next)
@@ -233,14 +278,11 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
             </div>
           </div>
           {word && <>
-            <div className="setting">
-              <label htmlFor="margin">{m.margin()}</label>
-              <div className="measurement">
-                <Input id="margin" type="number" aria-describedby="margin-unit" min={0} max={50} value={settings.margin}
-                  onChange={event => update({ margin: Math.max(0, Math.min(50, Math.floor(+event.target.value))) })} />
-                <span id="margin-unit">mm</span>
-              </div>
-            </div>
+            <MarginSettings value={settings.margin} onChange={margin => update({ margin })} onToggle={() => {
+              const margin = alternateMargin.current ?? pageMargins(settings.margin)
+              alternateMargin.current = settings.margin
+              update({ margin })
+            }} />
             <hr />
             <Options title={m.sides()} options={[[m.single()], [m.double(), !printer?.duplex]]} selected={settings.duplex} onChange={duplex => update({ duplex })} />
             <Options title={m.mode()} options={[[m.mono(), access.colorMode === "color"], [m.color(), !printer?.color]]} selected={settings.color} onChange={color => update({ color })} />

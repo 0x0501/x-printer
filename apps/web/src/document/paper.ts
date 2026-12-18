@@ -1,8 +1,10 @@
+import { maxMargin, pageMargins, type Margins, type Settings } from '../../domain'
+
 export type DocumentPreviewProps = {
   file: File
   paper: 'A4' | 'Letter' | 'A3' | 'A5'
   orientation: 'portrait' | 'landscape'
-  margin: number
+  margin: Settings['margin']
   locale: 'zh' | 'en'
   onReady: (api: { pages: number; exportPdf: (pages: number[]) => Promise<Blob> } | null) => void
   onError: (message: 'bad_file' | 'doc_locked' | 'doc_invalid' | 'doc_export') => void
@@ -15,34 +17,38 @@ const sizes = {
   Letter: [215.9, 279.4],
 }
 
-export type Sheet = { width: number; height: number; margin: number }
+export type Sheet = { width: number; height: number; margins: Margins }
 export const pixelsPerPoint = 96 / 72
 
 export function paperSize(
   paper: DocumentPreviewProps['paper'],
   orientation: DocumentPreviewProps['orientation'],
-  margin: number,
+  margin: Settings['margin'],
 ): Sheet | null {
   const [short, long] = sizes[paper]
-  if (!Number.isFinite(margin) || margin < 0 || 2 * margin >= short) return null
-  const points = 72 / 25.4
   const landscape = orientation === 'landscape'
+  const width = landscape ? long : short
+  const height = landscape ? short : long
+  const { top, right, bottom, left } = pageMargins(margin)
+  if ([top, right, bottom, left].some(value => !Number.isInteger(value) || value < 0 || value > maxMargin)
+    || left + right >= width || top + bottom >= height) return null
+  const points = 72 / 25.4
   return {
-    width: (landscape ? long : short) * points,
-    height: (landscape ? short : long) * points,
-    margin: margin * points,
+    width: width * points,
+    height: height * points,
+    margins: { top: top * points, right: right * points, bottom: bottom * points, left: left * points },
   }
 }
 
 export function fit(sheet: Sheet, width: number, height: number) {
-  const scale = Math.min(
-    (sheet.width - 2 * sheet.margin) / width,
-    (sheet.height - 2 * sheet.margin) / height,
-  )
+  const { top, right, bottom, left } = sheet.margins
+  const availableWidth = sheet.width - left - right
+  const availableHeight = sheet.height - top - bottom
+  const scale = Math.min(availableWidth / width, availableHeight / height)
   return {
     width: width * scale,
     height: height * scale,
-    x: (sheet.width - width * scale) / 2,
-    y: (sheet.height - height * scale) / 2,
+    x: left + (availableWidth - width * scale) / 2,
+    y: bottom + (availableHeight - height * scale) / 2,
   }
 }
