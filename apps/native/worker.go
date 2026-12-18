@@ -1,0 +1,354 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/timzifer/goprint"
+)
+
+type notice struct {
+	key, job, detail string
+}
+
+func (info notice) format(label string) string {
+	if info.job != "" {
+		label = info.job + " · " + label
+	}
+	if info.detail != "" {
+		label += " · " + info.detail
+	}
+	return label
+}
+
+type status struct {
+	Activity, Connection notice
+	Warning              string
+	Online               bool
+	History              []record
+	Printers             []printer
+}
+
+type station struct {
+	local      *store
+	system     printSystem
+	mu         sync.Mutex
+	state      status
+	discovered time.Time
+	changed    chan struct{}
+	stop       context.CancelFunc
+	done       chan struct{}
+}
+
+func (station *station) update(change func(*status)) {
+	station.mu.Lock()
+	defer station.mu.Unlock()
+	change(&station.state)
+	select {
+	case station.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (station *station) snapshot() status {
+	station.mu.Lock()
+	defer station.mu.Unlock()
+	return station.state
+}
+
+func (station *station) activity(message notice) {
+	log.Print(message.format(message.key))
+	station.update(func(state *status) { state.Activity = message })
+}
+
+func (station *station) history(progress string) {
+	rows, err := station.local.history()
+	if err != nil {
+		station.activity(notice{key: err.Error()})
+		return
+	}
+	if progress != "" && len(rows) > 0 {
+		rows[0].Status, rows[0].Detail = progress, ""
+	}
+	station.update(func(state *status) { state.History = rows })
+}
+
+func (station *station) scan(ctx context.Context) {
+	devices, err := station.system.discover(ctx)
+	station.update(func(state *status) {
+		state.Printers = devices
+		station.discovered = time.Now()
+		if err != nil {
+			state.Activity = notice{key: "Printer discovery failed", detail: err.Error()}
+		}
+	})
+}
+
+func (station *station) monitor(ctx context.Context) {
+	for ctx.Err() == nil {
+		station.scan(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+	}
+}
+
+func (station *station) selected(profile config) []printer {
+	station.mu.Lock()
+	defer station.mu.Unlock()
+	if time.Since(station.discovered) > 30*time.Second {
+		return nil
+	}
+	var devices []printer
+	for _, device := range station.state.Printers {
+		if slices.Contains(profile.Printers, device.Name) {
+			devices = append(devices, device)
+		}
+	}
+	return devices
+}
+
+func (station *station) drain(ctx context.Context, server *api) error {
+	for {
+		message, err := station.local.pending(server)
+		if err != nil || message == nil {
+			return err
+		}
+		receipt := "accepted"
+		if err := server.report(ctx, *message); errors.Is(err, errStale) {
+			receipt = "stale"
+		} else if err != nil {
+			return err
+		}
+		if err := station.local.acknowledge(server, *message, receipt); err != nil {
+			return err
+		}
+		log.Printf("%s · %s · %s", message.ID, message.State, receipt)
+		station.update(func(state *status) { state.Activity = notice{} })
+		station.history("")
+	}
+}
+
+func keepLease(ctx context.Context, server *api, message event, stop context.CancelFunc) {
+	message.State, message.Detail = renew, ""
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	last := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := server.report(ctx, message); err != nil {
+				if errors.Is(err, errStale) || time.Since(last) >= 45*time.Second {
+					stop()
+					return
+				}
+				log.Printf("Lease renewal failed: %v", err)
+			} else {
+				last = time.Now()
+			}
+		}
+	}
+}
+
+func prepare(ctx context.Context, server *api, item *job, devices []printer) (goprint.Settings, []byte, error) {
+	for _, device := range devices {
+		if item.Printer == device.Name {
+			plan, err := printPlan(device, item.Settings)
+			if err != nil {
+				return plan, nil, err
+			}
+			pdf, err := server.download(ctx, item)
+			return plan, pdf, err
+		}
+	}
+	return goprint.Settings{}, nil, errors.New("requested printer is unavailable")
+}
+
+func (station *station) execute(ctx context.Context, server *api, item *job, devices []printer) error {
+	message := event{item.lease, server.device, retry, "Interrupted before printing"}
+	if err := station.local.begin(server, message, item.Printer); err != nil {
+		return err
+	}
+	defer station.history("")
+	station.history("Downloading")
+	station.activity(notice{key: "Verifying PDF", job: item.ID})
+	work, stop := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer stop()
+	go keepLease(work, server, message, stop)
+	download, cancel := context.WithCancel(work)
+	unsubscribe := context.AfterFunc(ctx, cancel)
+	plan, pdf, err := prepare(download, server, item, devices)
+	unsubscribe()
+	cancel()
+	if err == nil && (ctx.Err() != nil || work.Err() != nil) {
+		err = errors.New("station stopped or lease expired")
+	}
+	if err == nil {
+		message.State, message.Detail = review, "Interrupted while requesting approval or submitting to Windows"
+		if err := station.local.update(server, message); err != nil {
+			return err
+		}
+		station.history("Waiting for approval")
+		started := time.Now()
+		err = server.report(work, event{lease: item.lease, Device: server.device, State: printing})
+		if errors.Is(err, errStale) {
+			return station.local.acknowledge(server, message, "stale")
+		}
+		if err == nil && (time.Since(started) >= 45*time.Second || ctx.Err() != nil || work.Err() != nil) {
+			err = errors.New("printing approval no longer valid")
+		}
+		if err == nil {
+			station.history("Printing")
+			station.activity(notice{key: "Printing", job: item.ID, detail: item.Printer})
+			printCtx, finish := context.WithTimeout(work, 5*time.Minute)
+			err = station.system.print(printCtx, item.ID, pdf, plan)
+			finish()
+		}
+	}
+	stop()
+	if err != nil {
+		detail := []rune(err.Error())
+		message.Detail = string(detail[:min(len(detail), 900)])
+	} else {
+		message.State, message.Detail = completed, ""
+	}
+	if saveErr := station.local.update(server, message); saveErr != nil {
+		return saveErr
+	}
+	if reportErr := station.drain(context.Background(), server); reportErr != nil {
+		return reportErr
+	}
+	return err
+}
+
+func (station *station) pull(ctx context.Context, server *api, devices []printer) error {
+	if err := station.drain(ctx, server); err != nil {
+		return err
+	}
+	if len(devices) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	item, err := server.claim(ctx)
+	if err != nil || item == nil {
+		return err
+	}
+	return station.execute(ctx, server, item, devices)
+}
+
+func (station *station) advertise(ctx context.Context, server *api, profile config) ([]printer, error) {
+	devices := station.selected(profile)
+	enabled := profile.Enabled && len(devices) != 0
+	err := server.heartbeat(ctx, enabled, devices)
+	station.update(func(state *status) {
+		state.Online = err == nil && enabled
+		switch {
+		case err != nil:
+			state.Connection = notice{key: "Connection failed", detail: err.Error()}
+		case !profile.Enabled:
+			state.Connection = notice{key: "Paused"}
+		case !enabled:
+			state.Connection = notice{key: "Select an available printer"}
+		default:
+			state.Connection = notice{key: "Connected printers", detail: strconv.Itoa(len(devices))}
+		}
+	})
+	if err != nil || !enabled {
+		return nil, err
+	}
+	return devices, nil
+}
+
+func (station *station) session(ctx context.Context, profile config, once bool) error {
+	server, err := newAPI(profile)
+	if err != nil {
+		station.update(func(state *status) {
+			state.Online = false
+			state.Connection = notice{key: "Not configured"}
+		})
+		return err
+	}
+	defer server.client.CloseIdleConnections()
+	defer server.heartbeat(context.Background(), false, nil)
+	devices, err := station.advertise(ctx, server, profile)
+	if once {
+		if err != nil {
+			return err
+		}
+		if err := station.pull(ctx, server, devices); err != nil {
+			return err
+		}
+		if len(devices) == 0 {
+			return errors.New("no matching silent printer available")
+		}
+		return nil
+	}
+	go server.listen(ctx)
+	heartbeat := time.NewTicker(10 * time.Second)
+	poll := time.NewTicker(5 * time.Second)
+	defer heartbeat.Stop()
+	defer poll.Stop()
+	server.signal()
+	var running chan error
+	var next time.Time
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			if running != nil {
+				<-running
+			}
+			return nil
+		case <-heartbeat.C:
+			devices, _ = station.advertise(ctx, server, profile)
+			server.signal()
+		case <-poll.C:
+			server.signal()
+		case <-server.wake:
+			if running == nil && time.Now().After(next) && ctx.Err() == nil {
+				running = make(chan error, 1)
+				go func(done chan error, ready []printer) {
+					done <- station.pull(ctx, server, ready)
+				}(running, devices)
+			}
+		case err := <-running:
+			running = nil
+			if err != nil {
+				failures = min(5, failures+1)
+				next = time.Now().Add(time.Second << failures)
+				station.activity(notice{key: err.Error()})
+			} else {
+				failures = 0
+			}
+		}
+	}
+}
+
+func (station *station) restart(profile config) {
+	if station.stop != nil {
+		station.stop()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	previous := station.done
+	done := make(chan struct{})
+	station.stop, station.done = cancel, done
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		if ctx.Err() == nil {
+			if err := station.session(ctx, profile, false); err != nil {
+				log.Print(err)
+			}
+		}
+	}()
+}
