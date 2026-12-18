@@ -1,9 +1,11 @@
 import { isIP } from "node:net"
 import { resolve, sep } from "node:path"
-import { api, authorizeDevice, failure, maxPdf } from "./server/api"
+import { api, maxPdf } from "./server/api"
 import { initAuth } from "./server/auth"
 import { migrate } from "./server/db"
-import { eventSchema, HttpError, reap, report } from "./server/queue"
+import { authorizeDevice, deviceHash } from "./server/devices"
+import { failure, HttpError } from "./server/http"
+import { eventSchema, reap, report } from "./server/queue"
 
 const root = resolve(import.meta.dir, "dist/client")
 const entry = "./dist/server/server.js"
@@ -21,8 +23,19 @@ function limit(ip: string, path: string, method: string) {
   counters.set(key, count)
 }
 
-function wake() {
-  server.publish("devices", "wake")
+type DeviceSocket = { id: string; version: number; hash: string }
+const connections = new Set<Bun.ServerWebSocket<DeviceSocket>>()
+
+function wake(id?: string) {
+  for (const socket of connections) {
+    if (id === undefined || socket.data.id === id) socket.send("wake")
+  }
+}
+
+function disconnect(id: string, version: number) {
+  for (const socket of connections) {
+    if (socket.data.id === id && socket.data.version <= version) socket.close(1008, "authorization expired")
+  }
 }
 
 const server = Bun.serve({
@@ -33,8 +46,9 @@ const server = Bun.serve({
       const path = new URL(request.url).pathname
       if (path.startsWith("/api/")) {
         if (path === "/api/device/ws") {
-          authorizeDevice(request)
-          if (server.upgrade(request)) return
+          const hash = deviceHash(request)
+          const device = await authorizeDevice(hash)
+          if (server.upgrade(request, { data: { ...device, hash } })) return
           throw new HttpError(400, "upgrade")
         }
         const forwarded = request.headers.get("x-printer-client-ip")
@@ -42,7 +56,7 @@ const server = Bun.serve({
           ? forwarded : server.requestIP(request)?.address ?? "unknown"
         if (!path.startsWith("/api/device/")) limit(peer, path, request.method)
         request.headers.set("x-printer-peer", peer)
-        return await api(request, path, wake)
+        return await api(request, path, wake, disconnect)
       }
       const filePath = resolve(root, `.${path}`)
       if (filePath.startsWith(root + sep) && path !== "/" && !path.endsWith("/")) {
@@ -59,15 +73,24 @@ const server = Bun.serve({
     }
   },
   websocket: {
+    data: {} as DeviceSocket,
     maxPayloadLength: 8192,
-    open(socket) {
-      socket.subscribe("devices")
-      socket.send("wake")
+    async open(socket) {
+      connections.add(socket)
+      try {
+        await authorizeDevice(socket.data.hash, socket.data.id)
+        socket.send("wake")
+      } catch {
+        socket.close(1008, "authorization expired")
+      }
+    },
+    close(socket) {
+      connections.delete(socket)
     },
     async message(socket, data) {
       try {
         const event = eventSchema.parse(JSON.parse(data.toString()))
-        if (await report(event) && ["completed", "retry"].includes(event.state)) wake()
+        if (await report(event, socket.data.hash) && ["completed", "retry"].includes(event.state)) wake(socket.data.id)
       } catch {
         socket.close(1008, "invalid event")
       }

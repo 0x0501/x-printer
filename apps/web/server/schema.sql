@@ -9,8 +9,12 @@ CREATE TABLE IF NOT EXISTS devices (
   id text PRIMARY KEY,
   enabled boolean NOT NULL,
   printers jsonb NOT NULL,
-  seen timestamptz NOT NULL
+  seen timestamptz
 );
+ALTER TABLE devices ALTER COLUMN seen DROP NOT NULL;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS token_hash text;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 0;
+CREATE UNIQUE INDEX IF NOT EXISTS device_token_hash ON devices(token_hash);
 CREATE TABLE IF NOT EXISTS print_jobs (
   seq bigserial PRIMARY KEY,
   id text UNIQUE NOT NULL,
@@ -46,6 +50,8 @@ CREATE TABLE IF NOT EXISTS printers (
   CHECK (NOT enabled OR length(trim(name)) > 0)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS public_printer_names ON printers(lower(name)) WHERE enabled;
+UPDATE devices SET enabled=false WHERE token_hash IS NULL AND enabled;
+UPDATE printers SET ready=false WHERE ready AND device_id IN (SELECT id FROM devices WHERE token_hash IS NULL);
 ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS printer_id uuid REFERENCES printers(id) ON DELETE RESTRICT;
 ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS color_mode text NOT NULL DEFAULT 'both' CHECK (color_mode IN ('both', 'mono', 'color'));
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS target uuid REFERENCES printers(id);

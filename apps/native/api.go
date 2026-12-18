@@ -85,6 +85,7 @@ func newAPI(profile config) (*api, error) {
 }
 
 var errStale = errors.New("stale lease")
+var errUnauthorized = errors.New("Check device name and token")
 
 func (server *api) post(ctx context.Context, method string, body, result any) error {
 	data, err := json.Marshal(body)
@@ -104,6 +105,9 @@ func (server *api) post(ctx context.Context, method string, body, result any) er
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusUnauthorized {
+		return errUnauthorized
+	}
 	if method == "event" && response.StatusCode == http.StatusConflict {
 		return errStale
 	}

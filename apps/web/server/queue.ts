@@ -2,13 +2,9 @@ import { and, asc, count, eq, inArray, lt, sql } from "drizzle-orm"
 import { z } from "zod"
 import { compatible, type JobState, type PrintPolicy } from "../domain"
 import { db, devices, jobs, printers } from "./db"
+import { authorizeDevice, claimSchema } from "./devices"
+import { HttpError } from "./http"
 
-export class HttpError extends Error {
-  constructor(public status: number, code: string) { super(code) }
-}
-
-const deviceId = z.string().trim().min(1).max(128)
-export const claimSchema = z.object({ deviceId })
 export const heartbeatSchema = claimSchema.extend({
   enabled: z.boolean(),
   printers: z.array(z.object({
@@ -30,12 +26,12 @@ const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
 const live = sql<boolean>`${printers.ready} AND ${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
 const deadline = sql`clock_timestamp() + interval '60 seconds'`
 
-export async function heartbeat(payload: z.infer<typeof heartbeatSchema>) {
+export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: string) {
   const { deviceId, ...status } = payload
-  const values = { ...status, seen: sql`now()` }
   await db.transaction(async tx => {
-    await tx.insert(devices).values({ ...values, id: deviceId })
-      .onConflictDoUpdate({ target: devices.id, set: values })
+    const [device] = await tx.update(devices).set({ ...status, seen: sql`clock_timestamp()` })
+      .where(and(eq(devices.id, deviceId), eq(devices.tokenHash, hash))).returning({ id: devices.id })
+    if (!device) throw new HttpError(401, "unauthorized")
     await tx.update(printers).set({ ready: false }).where(eq(printers.deviceId, deviceId))
     if (status.printers.length) {
       await tx.insert(printers).values(status.printers.map(item => ({
@@ -107,8 +103,9 @@ export async function reap() {
   })
 }
 
-export async function report(event: Event) {
+export async function report(event: Event, hash: string) {
   return db.transaction(async tx => {
+    await authorizeDevice(hash, event.deviceId, tx)
     const [job] = await tx.select({ job: jobs, expired: sql<boolean>`${jobs.deadline} <= clock_timestamp()` })
       .from(jobs).where(and(eq(jobs.id, event.id), eq(jobs.lease, event.lease), eq(jobs.deviceId, event.deviceId))).for("update")
     if (!job) return false
@@ -127,8 +124,9 @@ export async function report(event: Event) {
   })
 }
 
-export async function claim(id: string) {
+export async function claim(id: string, hash: string) {
   return db.transaction(async tx => {
+    await authorizeDevice(hash, id, tx)
     await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${id}))`)
     const [head] = await tx.select().from(jobs).where(and(active, eq(jobs.deviceId, id))).orderBy(asc(jobs.seq)).limit(1).for("update")
     if (head?.state !== "queued" || !head.target) return null

@@ -21,8 +21,10 @@ export type Access = { name: string; printers: Destination[]; fixedPrinter: bool
 export type Code = PrintPolicy & { id: string; name: string; enabled: boolean; startsAt: string; expiresAt: string | null; url: string }
 export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed"
 export type Status = { id: string; state: JobState; pages: number; copies: number; createdAt: string; ahead: number; destination: string | null }
+export type Station = { id: string; version: number; authorized: boolean; seen: string | null }
 export type Dashboard = {
   codes: Code[]
+  stations: Station[]
   printers: (Destination & { deviceId: string; localName: string; enabled: boolean; online: boolean; seen: string; timeoutSeconds: number })[]
   jobs: { id: string; printer: string | null; state: JobState; createdAt: string; detail: string | null; attempt: number }[]
 }

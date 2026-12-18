@@ -147,7 +147,7 @@ func keepLease(ctx context.Context, server *api, message event, stop context.Can
 			return
 		case <-ticker.C:
 			if err := server.report(ctx, message); err != nil {
-				if errors.Is(err, errStale) || time.Since(last) >= 45*time.Second {
+				if errors.Is(err, errStale) || errors.Is(err, errUnauthorized) || time.Since(last) >= 45*time.Second {
 					stop()
 					return
 				}
@@ -251,6 +251,8 @@ func (station *station) advertise(ctx context.Context, server *api, profile conf
 	station.update(func(state *status) {
 		state.Online = err == nil && enabled
 		switch {
+		case errors.Is(err, errUnauthorized):
+			state.Connection = notice{key: errUnauthorized.Error()}
 		case err != nil:
 			state.Connection = notice{key: "Connection failed", detail: err.Error()}
 		case !profile.Enabled:
@@ -277,8 +279,11 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 		return err
 	}
 	defer server.client.CloseIdleConnections()
-	defer server.heartbeat(context.Background(), false, nil)
 	devices, err := station.advertise(ctx, server, profile)
+	if errors.Is(err, errUnauthorized) {
+		return err
+	}
+	defer server.heartbeat(context.Background(), false, nil)
 	if once {
 		if err != nil {
 			return err
@@ -291,6 +296,8 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 		}
 		return nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go server.listen(ctx)
 	heartbeat := time.NewTicker(10 * time.Second)
 	poll := time.NewTicker(5 * time.Second)
@@ -308,7 +315,14 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 			}
 			return nil
 		case <-heartbeat.C:
-			devices, _ = station.advertise(ctx, server, profile)
+			devices, err = station.advertise(ctx, server, profile)
+			if errors.Is(err, errUnauthorized) {
+				cancel()
+				if running != nil {
+					<-running
+				}
+				return err
+			}
 			server.signal()
 		case <-poll.C:
 			server.signal()

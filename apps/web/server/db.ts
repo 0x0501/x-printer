@@ -15,9 +15,11 @@ export const db = drizzle(client)
 const instant = (name: string) => timestamp(name, { withTimezone: true })
 export const devices = pgTable("devices", {
   id: text().primaryKey(),
+  tokenHash: text("token_hash").unique(),
+  tokenVersion: integer("token_version").notNull().default(0),
   enabled: boolean().notNull(),
   printers: jsonb().$type<Printer[]>().notNull(),
-  seen: instant("seen").notNull()
+  seen: instant("seen")
 })
 export const printers = pgTable("printers", {
   id: uuid().primaryKey(),

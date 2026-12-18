@@ -38,7 +38,7 @@ func fromEnvironment() config {
 	if name == "" {
 		name = os.Getenv("COMPUTERNAME")
 	}
-	profile := config{URL: origin, Device: name, Token: os.Getenv("DEVICE_TOKEN")}
+	profile := config{URL: origin, Device: name, Token: os.Getenv("X_PRINTER_DEVICE_TOKEN")}
 	if target := os.Getenv("X_PRINTER_PRINTER"); target != "" {
 		profile.Printers = []string{target}
 	}

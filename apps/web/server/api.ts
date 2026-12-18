@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { S3Client } from "bun"
 import { and, desc, eq, gt, isNull, lte, or, sql } from "drizzle-orm"
 import { PDFDocument } from "pdf-lib"
@@ -7,11 +7,11 @@ import { colorModes, permitsJob, settingsSchema } from "../domain"
 import { handleAuth, isAdmin } from "./auth"
 import { handleCap, verifyCap } from "./cap"
 import { codes, db, jobs, printers as registry, required } from "./db"
-import { catalog, claim, claimSchema, destination, eventSchema, heartbeat, heartbeatSchema, HttpError, onlinePrinters, report, resolve, status } from "./queue"
+import { changeKey, claimSchema, deviceHash, keyChange, registerDevice, registration, stations, type Disconnect } from "./devices"
+import { HttpError } from "./http"
+import { catalog, claim, destination, eventSchema, heartbeat, heartbeatSchema, onlinePrinters, report, resolve, status } from "./queue"
 
 const origin = new URL(required("APP_URL")).origin
-const deviceSecret = Buffer.from(`Bearer ${required("DEVICE_TOKEN")}`)
-if (deviceSecret.length < 39) throw new Error("Set DEVICE_TOKEN to at least 32 random characters")
 const storage = {
   endpoint: required("S3_ENDPOINT"), region: process.env.S3_REGION || "us-east-1",
   accessKeyId: required("S3_ACCESS_KEY_ID"), secretAccessKey: required("S3_SECRET_ACCESS_KEY"),
@@ -29,11 +29,6 @@ const json = (data: unknown) => Response.json(data, { headers: { "Cache-Control"
 const ok = () => json({ ok: true })
 export const maxPdf = 30 * 1024 * 1024
 
-export function authorizeDevice(request: Request) {
-  const value = Buffer.from(request.headers.get("authorization") ?? "")
-  if (value.length !== deviceSecret.length || !timingSafeEqual(value, deviceSecret)) throw new HttpError(401, "unauthorized")
-}
-
 async function access(request: Request, executor: Pick<typeof db, "select"> = db) {
   const id = z.uuid().safeParse(request.headers.get("x-print-access"))
   if (!id.success) throw new HttpError(403, "expired")
@@ -46,7 +41,7 @@ async function access(request: Request, executor: Pick<typeof db, "select"> = db
   return code
 }
 
-async function submit(request: Request) {
+async function submit(request: Request, wake: (id: string) => void) {
   const code = await access(request)
   const submission = z.uuid().parse(request.headers.get("idempotency-key"))
   const [known] = await db.select({ id: jobs.id }).from(jobs)
@@ -92,6 +87,7 @@ async function submit(request: Request) {
       return prior
     })
     if (result.id !== id) await file.delete()
+    else wake(selected.deviceId)
     return json(result)
   } catch (error) {
     if (error instanceof HttpError) await file.delete()
@@ -99,11 +95,12 @@ async function submit(request: Request) {
   }
 }
 
-async function admin(request: Request, path: string) {
+async function admin(request: Request, path: string, disconnect: Disconnect) {
   if (!await isAdmin(request)) throw new HttpError(401, "unauthorized")
   if (request.method === "GET" && path === "/api/admin") {
-    const [allCodes, printers, recent, blocked] = await Promise.all([
+    const [allCodes, devices, printers, recent, blocked] = await Promise.all([
       db.select().from(codes).orderBy(desc(codes.startsAt)),
+      stations(),
       catalog(),
       db.select().from(jobs).orderBy(desc(jobs.seq)).limit(50),
       db.selectDistinctOn([jobs.deviceId]).from(jobs).where(sql`${jobs.state} in ('queued','review','printing','leased')`).orderBy(jobs.deviceId, jobs.seq)
@@ -111,9 +108,18 @@ async function admin(request: Request, path: string) {
     const visible = [...blocked.filter(head => !recent.some(job => job.id === head.id)), ...recent]
     return json({
       codes: allCodes.map(code => ({ ...code, url: `${origin}/#access=${code.id}` })),
+      stations: devices,
       printers,
       jobs: visible.map(({ id, printer, destination, state, createdAt, detail, attempt }) => ({ id, printer: destination ?? printer, state, createdAt, detail, attempt }))
     })
+  }
+  if (request.method === "POST" && path === "/api/admin/devices") {
+    const { deviceId } = registration.parse(await request.json())
+    return json(await registerDevice(deviceId))
+  }
+  if (request.method === "POST" && (path === "/api/admin/devices/rotate" || path === "/api/admin/devices/revoke")) {
+    const input = keyChange.parse(await request.json())
+    return json(await changeKey(input, path.endsWith("/revoke"), disconnect))
   }
   if (request.method === "PUT" && path.startsWith("/api/admin/printers/")) {
     const id = z.uuid().parse(path.slice("/api/admin/printers/".length))
@@ -159,7 +165,7 @@ async function admin(request: Request, path: string) {
   throw new HttpError(404, "missing")
 }
 
-export async function api(request: Request, path: string, wake: () => void) {
+export async function api(request: Request, path: string, wake: (id?: string) => void, disconnect: Disconnect) {
   const method = request.method
   if (request.headers.has("origin") && request.headers.get("origin") !== origin && method !== "GET") {
     throw new HttpError(403, "origin")
@@ -171,7 +177,7 @@ export async function api(request: Request, path: string, wake: () => void) {
   if (path.startsWith("/api/auth/")) return handleAuth(request)
   if (path.startsWith("/api/cap/")) return handleCap(request)
   if (path.startsWith("/api/admin")) {
-    const response = await admin(request, path)
+    const response = await admin(request, path, disconnect)
     if (path.endsWith("/resolve") || path.includes("/printers/")) wake()
     return response
   }
@@ -180,38 +186,27 @@ export async function api(request: Request, path: string, wake: () => void) {
     const printers = await onlinePrinters(code)
     return json({ name: code.name, expiresAt: code.expiresAt, fixedPrinter: code.printerId !== null, colorMode: code.colorMode, printers })
   }
-  if (path === "/api/jobs" && method === "POST") {
-    const result = await submit(request)
-    wake()
-    return result
-  }
+  if (path === "/api/jobs" && method === "POST") return submit(request, wake)
   if (path.startsWith("/api/jobs/") && method === "GET") return json(await status(idSchema.parse(path.slice(10))))
   if (path.startsWith("/api/device/") && method === "POST") {
-    authorizeDevice(request)
+    const hash = deviceHash(request)
     const body = await request.json()
     if (path === "/api/device/heartbeat") {
-      await heartbeat(heartbeatSchema.parse(body))
+      await heartbeat(heartbeatSchema.parse(body), hash)
       return ok()
     }
     if (path === "/api/device/claim") {
-      const claimed = await claim(claimSchema.parse(body).deviceId)
+      const claimed = await claim(claimSchema.parse(body).deviceId, hash)
       if (!claimed) return json({ job: null })
       const { objectKey, ...job } = claimed
       return json({ job: { ...job, url: downloads.file(objectKey).presign({ expiresIn: 120 }) } })
     }
     if (path === "/api/device/event") {
       const event = eventSchema.parse(body)
-      if (!await report(event)) throw new HttpError(409, "stale")
-      if (event.state === "completed" || event.state === "retry") wake()
+      if (!await report(event, hash)) throw new HttpError(409, "stale")
+      if (event.state === "completed" || event.state === "retry") wake(event.deviceId)
       return ok()
     }
   }
   throw new HttpError(404, "missing")
-}
-
-export function failure(error: unknown) {
-  if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status })
-  if (error instanceof z.ZodError || error instanceof SyntaxError) return Response.json({ error: "invalid" }, { status: 400 })
-  console.error("Request failed", error instanceof Error ? error.name : "unknown")
-  return Response.json({ error: "server" }, { status: 500 })
 }
