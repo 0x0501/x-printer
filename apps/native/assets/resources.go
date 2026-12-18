@@ -8,6 +8,9 @@ import (
 //go:embed app-icon.png
 var Logo []byte
 
+//go:embed brand-mark.svg
+var BrandMark []byte
+
 //go:embed tray.png
 var Tray []byte
 
