@@ -1,0 +1,160 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func testPanel(worker *station, profile config) *panel {
+	snapshot := worker.snapshot()
+	return &panel{
+		station:      worker,
+		profile:      ui.NewSignal(&profile),
+		state:        ui.NewSignal(&snapshot),
+		preferences:  ui.NewSignal(preferences{Language: "en", Theme: "system"}),
+		tokenVisible: ui.NewSignal(false),
+	}
+}
+
+func TestPrintingStatusAndTray(test *testing.T) {
+	for _, item := range []struct {
+		name    string
+		link    connection
+		enabled bool
+		heading string
+		footer  string
+		action  string
+	}{
+		{"initial", connection{}, false, "Not configured", "Set up the station to print", ""},
+		{"rejected", connection{state: unauthorized}, true, "Check device name and token", "Printing unavailable", ""},
+		{"rejected while paused", connection{state: unauthorized}, false, "Check device name and token", "Printing unavailable", ""},
+		{"offline", connection{state: disconnected}, true, "Connection failed", "Reconnecting…", "Pause printing"},
+		{"no printer", connection{state: connected}, true, "Connected to server", "Waiting for a printer", "Pause printing"},
+		{"paused", connection{state: connected, printers: 1}, false, "Connected to server", "Printing paused", "Resume printing"},
+		{"ready", connection{state: connected, printers: 1}, true, "Connected printers", "Running in the background", "Pause printing"},
+	} {
+		test.Run(item.name, func(test *testing.T) {
+			profile := testProfile()
+			profile.Enabled = item.enabled
+			worker := &station{state: status{Connection: item.link}}
+			app := testPanel(worker, profile)
+			if item.link.heading(item.enabled).key != item.heading || item.link.idleMessage(item.enabled) != item.footer {
+				test.Fatal("inconsistent connection and printing status")
+			}
+			want := []string{"Open X Printer"}
+			if item.action != "" {
+				want = append(want, item.action)
+			}
+			want = append(want, "Quit")
+			var labels []string
+			for _, entry := range app.trayItems() {
+				if entry.Label != "" {
+					labels = append(labels, entry.Label)
+				}
+			}
+			if !slices.Equal(labels, want) {
+				test.Fatalf("tray actions %v, want %v", labels, want)
+			}
+			if item.action == "" {
+				app.send(togglePrinting)
+				if app.profile.Peek().Enabled != item.enabled || worker.snapshot().Warning != "" {
+					test.Fatal("a stale tray action changed the station")
+				}
+			}
+		})
+	}
+}
+
+func TestIncompleteProfileCannotResume(test *testing.T) {
+	for _, profile := range []config{
+		{URL: "http://localhost:3000", Device: "Office"},
+		{URL: "invalid", Device: "Office", Token: "example", Printers: []string{"Printer"}},
+		{URL: "http://localhost:3000", Device: "Office", Token: "example"},
+	} {
+		worker := &station{}
+		worker.restart(profile)
+		worker.stop()
+		<-worker.done
+		app := testPanel(worker, profile)
+		if app.canTogglePrinting() || worker.snapshot().Connection.state != unconfigured {
+			test.Fatal("incomplete profile can resume printing")
+		}
+		app.send(togglePrinting)
+		if worker.snapshot().Warning != "" || app.profile.Peek().Enabled {
+			test.Fatal("unexpected warning or state change before setup")
+		}
+	}
+}
+
+func TestTrayPausesAndResumesSavedProfile(test *testing.T) {
+	var advertised atomic.Bool
+	advertised.Store(true)
+	endpoint := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/api/device/heartbeat":
+			var heartbeat struct{ Enabled bool }
+			if err := json.NewDecoder(request.Body).Decode(&heartbeat); err != nil {
+				test.Error(err)
+			}
+			advertised.Store(heartbeat.Enabled)
+		case "/api/device/claim":
+			if !advertised.Load() {
+				test.Error("paused station tried to claim a job")
+			}
+		}
+		fmt.Fprint(response, `{"ok":true,"job":null}`)
+	}))
+	defer endpoint.Close()
+	local, err := openStore(filepath.Join(test.TempDir(), "station.sqlite3"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer local.close()
+	profile := testProfile()
+	profile.URL = endpoint.URL
+	worker := &station{
+		local: local, changed: make(chan struct{}, 1), discovered: time.Now(),
+		state: status{Connection: connection{state: connected, printers: 1}, Printers: []printer{{Name: "Office"}}},
+	}
+	app := testPanel(worker, profile)
+	defer func() {
+		if worker.stop != nil {
+			worker.stop()
+			<-worker.done
+		}
+	}()
+	for _, enabled := range []bool{false, true} {
+		toggle := app.trayItems()[1]
+		toggle.Click(toggle, nil)
+		timeout := time.After(5 * time.Second)
+		for worker.snapshot().Connection.state != connected {
+			select {
+			case <-worker.changed:
+			case <-timeout:
+				test.Fatal("station did not reconnect")
+			}
+		}
+		snapshot := worker.snapshot()
+		app.state.Set(&snapshot)
+		if advertised.Load() != enabled {
+			test.Fatal("tray action did not update the server heartbeat")
+		}
+		var saved config
+		if err := local.load(&saved); err != nil {
+			test.Fatal(err)
+		}
+		if saved.Enabled != enabled || app.profile.Peek().Enabled != enabled || saved.Device != profile.Device ||
+			!slices.Equal(saved.Printers, profile.Printers) || snapshot.Warning != "" {
+			test.Fatal("tray action did not preserve the saved station settings")
+		}
+	}
+}

@@ -48,6 +48,22 @@ export function desktop(session: string) {
     run("screenshot", resolve(folder, `native-${name}.png`))
     run("pointer", "move", "key=logo", "--settle")
   }
+  function checkEdits(editing: boolean, language: "zh" | "en" = "zh") {
+    const nodes = tree()
+    if (!editing) {
+      assert(!nodes.some(node => node.key === "save" || node.key === "cancel"), "Unexpected edit actions")
+      return
+    }
+    const save = control("save", nodes)
+    const cancel = control("cancel", nodes)
+    assert.equal(save.label, language === "en" ? "Save and enable" : zh["Save and enable"])
+    assert.equal(cancel.label, language === "en" ? "Cancel edits" : zh["Cancel edits"])
+    assert(Math.abs(save.bounds.x - cancel.bounds.x - cancel.bounds.width - 8) < 0.01, "Expected Cancel edits 8px to the left of Save and enable")
+    assert.equal(cancel.bounds.y, save.bounds.y)
+    assert.equal(save.bounds.y, control("theme", nodes).bounds.y)
+    const notice = control("notice", nodes).bounds
+    assert(notice.x + notice.width <= cancel.bounds.x)
+  }
   function checkActions() {
     const nodes = tree()
     const actions = nodes.filter(node => node.role === "button")
@@ -57,7 +73,7 @@ export function desktop(session: string) {
     for (const { key, label, bounds } of actions) {
       assert(label, `Missing action label on ${key}`)
       if (key && caption.includes(key)) {
-        assert.equal(bounds.width, 48, `Unexpected width on ${key}`)
+        assert.equal(bounds.width, 44, `Unexpected width on ${key}`)
         assert.equal(bounds.height, bounds.width, `Expected a square control on ${key}`)
       } else {
         assert.equal(bounds.height, 32, `Unexpected height on ${key}`)
@@ -71,9 +87,27 @@ export function desktop(session: string) {
       assert.equal(box.x, boxes[0].x + index * box.width)
     }
     const brand = boundsFor("brand")
+    const logo = boundsFor("logo")
     const sidebar = boundsFor("sidebar")
+    assert.equal(brand.height, 44)
+    assert.equal(logo.width, 20)
+    assert.equal(logo.height, logo.width)
+    assert.equal(logo.y + logo.height / 2, brand.y + brand.height / 2)
+    assert.equal(logo.x - brand.x, 16)
+    for (const key of ["settings", "history", "toggle"]) {
+      assert.equal(boundsFor("brand-name").x, boundsFor(key).x + 32, `Misaligned sidebar label on ${key}`)
+    }
     assert.equal(brand.x + brand.width, sidebar.x + sidebar.width)
-    assert.equal(boundsFor("toggle").y, boundsFor(actions.some(node => node.key === "save") ? "save" : "tray").y)
+    const toggle = boundsFor("toggle")
+    const language = boundsFor("language")
+    const theme = boundsFor("theme")
+    assert.equal(sidebar.y + sidebar.height - (toggle.y + toggle.height), 8)
+    assert.equal(language.x, boundsFor("settings").x)
+    assert.equal(language.y - (sidebar.y + sidebar.height + 1), 8)
+    assert.equal(theme.y, language.y)
+    assert.equal(theme.x, language.x + language.width + 4)
+    assert(theme.x + theme.width < sidebar.x + sidebar.width)
+    if (actions.some(node => node.key === "tray")) assert.equal(boundsFor("tray").y, theme.y)
   }
   async function waitFor(check: () => boolean, message: string) {
     for (let count = 0; count < 90; count++) {
@@ -84,9 +118,16 @@ export function desktop(session: string) {
   }
   function openLanguage(expected: "zh" | "en") {
     run("click", "key=language", "--settle")
-    const choices = tree().filter(node => node.role === "menuItemRadio")
+    const nodes = tree()
+    const choices = nodes.filter(node => node.role === "menuItemRadio")
     assert.deepEqual(choices.map(node => node.label), [zh["Simplified Chinese"], "English"])
     assert.deepEqual(choices.filter(node => node.states?.includes("checked")).map(node => node.key), [`language-${expected}`])
+    const trigger = control("language", nodes).bounds
+    const sidebar = control("sidebar", nodes).bounds
+    for (const { bounds } of choices) {
+      assert(bounds.y + bounds.height <= trigger.y)
+      assert(bounds.x >= trigger.x && bounds.x + bounds.width <= sidebar.x + sidebar.width)
+    }
   }
   function checkTheme(current: string, next: string) {
     const nodes = tree()
@@ -120,13 +161,16 @@ export function desktop(session: string) {
     press("settings")
     assert(control("token").states?.includes("password"))
     run("fill", "key=token", original, "--settle")
+    checkEdits(false)
     console.log("PASS MyGo token visibility, caret, keyboard control and masking after navigation")
   }
   async function preferences() {
-    run("fill", "key=device", "Unsaved", "--settle")
     checkTheme(zh.Auto, zh.Light)
     run("click", "key=theme", "--settle")
     checkTheme(zh.Light, zh.Dark)
+    checkEdits(false)
+    run("fill", "key=device", "Unsaved", "--settle")
+    checkEdits(true)
     press("theme")
     checkTheme(zh.Dark, zh.Auto)
     await shot("dark")
@@ -136,6 +180,7 @@ export function desktop(session: string) {
     run("screenshot", resolve(folder, "native-language-menu.png"))
     run("click", "key=language-en", "--settle")
     await waitFor(() => control("save").label === "Save and enable", "Language did not change")
+    checkEdits(true, "en")
     assert.equal(control("device").value, "Unsaved")
     assert.equal(control("connection").label, "Connected printers · 1")
     checkTheme("Auto", "Light")
@@ -147,9 +192,10 @@ export function desktop(session: string) {
     openLanguage("en")
     run("screenshot", resolve(folder, "native-language-menu-dark.png"))
     run("click", "key=language-zh", "--settle")
-    assert.equal(control("save").label, zh["Save and enable"])
+    checkEdits(true)
     assert.equal(control("device").value, "Unsaved")
     run("fill", "key=device", "North", "--settle")
+    checkEdits(false)
     assert(control("printer-0").states?.includes("checked"))
     console.log("PASS MyGo theme cycle, language menu, live connection text and unsaved fields")
   }
@@ -169,9 +215,9 @@ export function desktop(session: string) {
       assert(control("token").states?.includes("password"))
       assert.equal(control("token-visibility").label, site === "South" ? "Show device token" : zh["Show device token"])
       assert(control("printer-0").states?.includes("checked"))
-      assert.equal(control("logo").bounds.width, 28)
-      assert.equal(control("save").label, site === "South" ? "Save and enable" : zh["Save and enable"])
-      const save = control("save").bounds
+      checkEdits(false)
+      const ready = site === "South" ? "Running in the background" : zh["Running in the background"]
+      await waitFor(() => control("notice").label === ready, "Station did not become ready")
       const field = control("device").bounds
       const token = control("token").bounds
       const eye = control("token-visibility").bounds
@@ -183,7 +229,6 @@ export function desktop(session: string) {
       assert(control("settings").bounds.x + control("settings").bounds.width < field.x)
       assert(control("toggle").bounds.y > field.y)
       assert(token.x >= field.x + field.width + 16)
-      assert(save.y > control("printer-0").bounds.y)
       await shot(restored ? `${site}-restored` : site)
       checkActions()
       if (restored) {
@@ -195,18 +240,25 @@ export function desktop(session: string) {
     },
     async waitForRevocation() {
       await waitFor(() => control("connection").label === zh["Check device name and token"], "Missing authorization warning")
+      assert(!tree().some(node => node.key === "toggle"), "Revoked station still offers printing controls")
+      assert.equal(control("notice").label, zh["Printing unavailable"])
     },
     async reconnect(token: string) {
       run("fill", "key=token", token, "--settle")
+      checkEdits(true)
       press("save")
       await waitFor(() => control("connection").label === `${zh["Connected printers"]} · 1`, "Station did not reconnect")
       assert(control("token").states?.includes("password"))
+      checkEdits(false)
       console.log("PASS MyGo live device revocation and reconnection with a new token")
     },
     async exercise(origin: string, token: string) {
       await tokenVisibility(token)
       await preferences()
+      run("fill", "key=device", "Draft", "--settle")
+      await shot("editing")
       await shot("hover", "save")
+      await shot("cancel-hover", "cancel")
       await shot("hide-hover", "hide")
       assert.equal(control("maximize").label, zh.Maximize)
       press("maximize")
@@ -220,37 +272,67 @@ export function desktop(session: string) {
       const baseline = control("save").bounds
       for (const tab of ["history", "settings", "history", "settings"]) {
         press(tab)
+        checkEdits(tab === "settings")
         const next = control(tab === "history" ? "tray" : "save").bounds
         assert.equal(next.y, baseline.y, "Footer moved on tab change")
-        assert.equal(next.x + next.width, baseline.x + baseline.width, "Footer edge moved on tab change")
+        assert(Math.abs(next.x + next.width - baseline.x - baseline.width) < 0.01, "Footer edge moved on tab change")
       }
       run("click", "key=history", "--settle")
       assert.equal(control("empty").role, "text")
       await shot("empty")
       checkActions()
       press("settings")
+      assert.equal(control("device").value, "Draft")
       const original = control("notice").label
       run("fill", "key=url", "invalid", "--settle")
+      run("fill", "key=token", "temporary", "--settle")
+      press("printer-0")
       press("save")
-      await waitFor(() => control("notice").label !== original, "Invalid URL accepted")
-      const warning = control("notice").label
+      assert.equal(control("notice").label, zh["Check connection settings"])
+      checkEdits(true)
       await shot("invalid")
+      press("token-visibility")
+      assert.equal(control("token").value, "temporary")
+      run("click", "key=cancel", "--settle")
+      checkEdits(false)
+      assert.equal(control("url").value, origin)
+      assert.equal(control("device").value, "North")
+      assert(control("token").states?.includes("password"))
+      assert(control("printer-0").states?.includes("checked"))
+      assert.equal(control("notice").label, original)
+      run("fill", "key=url", "invalid", "--settle")
+      checkEdits(true)
       run("fill", "key=url", origin, "--settle")
+      checkEdits(false)
       press("printer-0")
       assert(!control("printer-0").states?.includes("checked"))
+      checkEdits(true)
       press("save")
-      await waitFor(() => control("notice").label !== warning, "Empty printer selection accepted")
+      assert.equal(control("notice").label, zh["Select at least one printer."])
+      checkEdits(true)
       press("printer-0")
-      press("save")
-      await waitFor(() => control("notice").label === original && !!control("connection").label?.endsWith("1"), "Station did not start")
+      checkEdits(false)
+      assert.equal(control("notice").label, original)
+      console.log("PASS MyGo conditional edit actions, manual revert, cancel, validation and restored printer and masked token")
       const running = control("toggle").label
       assert.equal(running, zh["Pause printing"])
+      run("fill", "key=device", "Not saved", "--settle")
       run("click", "key=toggle", "--settle")
-      await waitFor(() => control("toggle").label !== running && !control("connection").label?.endsWith("1"), "Pause failed")
+      await waitFor(() => control("connection").label === zh["Connected to server"], "Paused station lost its server connection")
+      assert.equal(control("notice").label, zh["Printing paused"])
       assert.equal(control("toggle").label, zh["Resume printing"])
+      checkEdits(true)
+      assert.equal(control("device").value, "Not saved")
+      press("cancel")
+      checkEdits(false)
+      assert.equal(control("device").value, "North")
+      assert.equal(control("toggle").label, zh["Resume printing"])
+      assert.equal(control("notice").label, zh["Printing paused"])
       await shot("paused")
       press("toggle")
       await waitFor(() => control("toggle").label === running && !!control("connection").label?.endsWith("1"), "Resume failed")
+      assert.equal(control("notice").label, zh["Running in the background"])
+      checkEdits(false)
       console.log("PASS MyGo Automation aligned controls, maximize, restore, tray, hover, history, form validation, printer selection, save, pause and resume")
     },
     async receipt(site: string, id: string) {

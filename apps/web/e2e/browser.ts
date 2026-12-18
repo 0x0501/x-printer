@@ -58,8 +58,21 @@ function checkLayout(name: string) {
     .filter(animation => animation.effect.getTiming().iterations !== Infinity)
     .map(animation => animation.finished)).then(() => true)`)
   assert(evaluate("document.documentElement.scrollWidth <= innerWidth"), `${name} overflows horizontally`)
-  assert(evaluate("document.querySelector('.brand img')?.naturalWidth === 256"), "Brand PNG missing")
-  assert.equal(evaluate("document.querySelector('.topbar').offsetHeight"), 56, "Top navigation must fit in one row")
+  assert(evaluate(`(() => {
+    const mark = document.querySelector('.brand img')
+    const style = getComputedStyle(mark)
+    return mark.src.endsWith('/brand-mark.svg') && mark.naturalWidth > 0 && mark.width === 20 && mark.height === 20
+      && mark.getBoundingClientRect().left === (innerWidth <= 352 ? 12 : 16)
+      && style.boxShadow === 'none' && style.borderWidth === '0px'
+  })()`), `${name} has an incorrect brand mark or inset`)
+  assert.equal(evaluate("document.querySelector('.topbar').offsetHeight"), 48, "Top navigation must fit in one row")
+  assert(evaluate(`(() => {
+    const active = document.querySelector('.topbar nav a.active')
+    const line = document.querySelector('.tab-indicator').getBoundingClientRect()
+    if (!active) return !line.width
+    const tab = active.getBoundingClientRect()
+    return line.height === 2 && Math.abs(line.left - tab.left - 8) < 1 && Math.abs(tab.right - line.right - 8) < 1
+  })()`), `${name} has a misplaced active tab indicator`)
   assert(evaluate(`Array.from(document.querySelectorAll('.topbar nav a')).every(link => {
     const text = document.createRange()
     text.selectNodeContents(link)
@@ -67,8 +80,19 @@ function checkLayout(name: string) {
       && link.getBoundingClientRect().right <= document.querySelector('.tools').getBoundingClientRect().left
   })`), `${name} has a crowded header`)
   assert.equal(evaluate("document.title"), "X Printer")
-  assert(evaluate(`innerWidth <= 1080 || !document.querySelector('.admin-nav') ||
-    document.querySelector('.brand').getBoundingClientRect().right === document.querySelector('.admin-nav').getBoundingClientRect().right`), `${name} has misaligned dividers`)
+  assert(evaluate(`(() => {
+    const sidebar = document.querySelector('.admin-nav')
+    if (innerWidth <= 1080 || !sidebar) return true
+    const brandLeft = document.querySelector('.brand span').getBoundingClientRect().left
+    const aligned = Array.from(sidebar.querySelectorAll('nav a, button')).every(item => {
+      const label = document.createRange()
+      label.selectNodeContents(item)
+      label.setStartAfter(item.querySelector('svg'))
+      return Math.abs(label.getBoundingClientRect().left - brandLeft) < 1
+    })
+    return aligned && getComputedStyle(sidebar).paddingBottom === '8px'
+      && document.querySelector('.brand').getBoundingClientRect().right === sidebar.getBoundingClientRect().right
+  })()`), `${name} has a misaligned sidebar`)
   assert(evaluate(`Array.from(document.querySelectorAll('.admin-nav a')).every(link =>
     link.offsetHeight <= parseFloat(getComputedStyle(link).minHeight) && link.scrollWidth <= link.offsetWidth
   )`), `${name} has a wrapped or clipped navigation label`)
@@ -168,6 +192,34 @@ async function checkPreferences() {
   console.log("PASS theme cycle, reload, live system changes, keyboard and language menu")
 }
 
+function checkTabSwitch(back = false) {
+  const result = evaluate(`(async () => {
+    const indicator = document.querySelector('.tab-indicator')
+    const target = document.querySelector('.topbar nav a:not(.active)')
+    const center = element => {
+      const rect = element.getBoundingClientRect()
+      return rect.left + rect.width / 2
+    }
+    const start = center(indicator)
+    const end = center(target)
+    const samples = []
+    ${back ? "history.back()" : "target.click()"}
+    for (let frame = 0; frame < 120; frame++) {
+      await new Promise(requestAnimationFrame)
+      samples.push(center(indicator))
+      if (target.classList.contains('active') && !indicator.getAnimations().length) break
+    }
+    return {
+      active: target.getAttribute('aria-current'), distance: Math.abs(center(indicator) - end),
+      moved: samples.some(point => (point - start) * (point - end) < -1),
+      reduced: matchMedia('(prefers-reduced-motion: reduce)').matches
+    }
+  })()`)
+  assert.equal(result.active, "page")
+  assert(result.distance < 1, "Underline missed its destination")
+  assert.equal(result.moved, !result.reduced, "Unexpected tab indicator motion")
+}
+
 async function checkFeedback() {
   const action = ".link-input button"
   const background = () => evaluate(`getComputedStyle(document.querySelector('${action}')).backgroundColor`)
@@ -181,6 +233,8 @@ async function checkFeedback() {
   browser("set", "media", "reduced-motion")
   assert(evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches"))
   assert(evaluate(`getComputedStyle(document.querySelector('${action}')).transitionProperty.includes('background-color')`))
+  checkTabSwitch()
+  checkTabSwitch(true)
   browser("set", "media")
   browser("hover", ".brand")
   browser("press", "Escape")
@@ -196,6 +250,11 @@ async function checkTouch() {
   browser("tap", "button[type=submit]")
   browser("wait", ".code-row img")
   checkLayout("admin-touch")
+  assert(evaluate(`(() => {
+    const brand = document.querySelector('.brand')
+    const mark = brand.querySelector('img').getBoundingClientRect()
+    return [-21, 21].every(offset => document.elementFromPoint(mark.left + mark.width / 2 + offset, mark.top + mark.height / 2)?.closest('a') === brand)
+  })()`), "Mobile brand link has a dead edge")
   const theme = themeButtons(en)
   for (const selector of [".admin-title button", codeMenu, theme.system, `.tools button[aria-label="${en.language}"]`]) {
     assert(evaluate(`(() => {
@@ -696,9 +755,17 @@ async function signIn() {
   waitAction(zh.enter)
   browser("set", "viewport", "1440", "900")
   checkLayout("home")
+  checkTabSwitch()
+  checkLayout("jobs")
+  checkTabSwitch(true)
   await checkPreferences()
   await checkFeedback()
   browser("set", "viewport", "360", "780")
+  await changeLanguage("en")
+  checkTabSwitch()
+  checkLayout("jobs-mobile-en")
+  checkTabSwitch(true)
+  await changeLanguage("zh")
   browser("hover", ".brand")
   browser("focus", "#link")
   browser("press", "Escape")
