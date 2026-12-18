@@ -65,10 +65,10 @@
 .field-pair label { display: grid; gap: var(--field-gap); min-width: 0; }
 .field-pair select { text-overflow: ellipsis; font-weight: 400; }
 [data-slot="dialog-overlay"] { background: var(--scrim); }
-[data-slot="dialog-content"] { padding: var(--panel-pad); max-height: calc(100dvh - 32px); overflow-y: auto; box-shadow: var(--shadow-modal); border: 0; }
+[data-slot="dialog-content"] { box-shadow: var(--shadow-modal); }
 [data-slot="dialog-header"] { margin: 0 var(--control-height) var(--field-gap) 0; text-align: left; }
 [data-slot="dialog-title"] { font-size: 20px; line-height: 28px; }
-[data-slot="dialog-content"] > [data-slot="dialog-title"] { margin-right: var(--control-height); overflow-wrap: anywhere; }
+[data-slot="scroll-area-content"] > [data-slot="dialog-title"] { margin-right: var(--control-height); overflow-wrap: anywhere; }
 [data-slot="dialog-footer"] {
   margin: var(--field-gap) calc(-1 * var(--panel-pad)) calc(-1 * var(--panel-pad)); padding: var(--group-gap) var(--panel-pad);
   background: var(--color-secondary); border-top: 1px solid var(--color-border);

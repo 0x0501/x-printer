@@ -1,12 +1,16 @@
-import { Link } from "@tanstack/react-router"
+import { Link, useLocation } from "@tanstack/react-router"
 import { Settings2 } from "lucide-react"
 import { Tooltip } from "radix-ui"
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { LanguageContext, LanguageMenu, ThemeButton } from "@/components/preferences"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { m } from "@/paraglide/messages.js"
 import { getLocale, localStorageKey, setLocale, type Locale } from "@/paraglide/runtime.js"
 
 export function Shell({ children }: { children: ReactNode }) {
+  const path = useLocation({ select: location => location.pathname })
+  const viewport = useRef<HTMLDivElement>(null)
+  useEffect(() => { viewport.current?.scrollTo(0, 0) }, [path])
   const [locale, setLanguage] = useState<Locale>()
   useEffect(() => {
     const root = document.documentElement
@@ -47,6 +51,10 @@ export function Shell({ children }: { children: ReactNode }) {
         <ThemeButton />
       </div>
     </header>
-    <main><LanguageContext.Provider value={locale}>{children}</LanguageContext.Provider></main>
+    <main>
+      <ScrollArea className="h-[calc(100dvh-var(--header))]" viewportProps={{ ref: viewport }}>
+        <LanguageContext.Provider value={locale}>{children}</LanguageContext.Provider>
+      </ScrollArea>
+    </main>
   </Tooltip.Provider>
 }

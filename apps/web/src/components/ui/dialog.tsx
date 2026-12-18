@@ -3,6 +3,7 @@ import { cn } from "@/lib/utils"
 import { m } from "@/paraglide/messages.js"
 import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
+import { ScrollArea } from "./scroll-area"
 
 function Dialog({
   ...props
@@ -58,12 +59,15 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border bg-background p-6 shadow-lg outline-none sm:max-w-lg",
+          "fixed top-[50%] left-[50%] z-50 w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] rounded-lg bg-background outline-none sm:max-w-lg",
           className
         )}
         {...props}
       >
-        {children}
+        <ScrollArea className="rounded-[inherit]" viewportProps={{ className: "max-h-[calc(100dvh-32px)]" }}
+          contentClassName="grid gap-4 p-(--panel-pad)">
+          {children}
+        </ScrollArea>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
