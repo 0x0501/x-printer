@@ -1,4 +1,3 @@
-import { isIP } from "node:net"
 import { resolve, sep } from "node:path"
 import { api, maxPdf } from "./server/api"
 import { initAuth } from "./server/auth"
@@ -6,6 +5,7 @@ import { migrate } from "./server/db"
 import { authorizeDevice, deviceHash } from "./server/devices"
 import { failure, HttpError } from "./server/http"
 import { eventSchema, reap, report } from "./server/queue"
+import { visitor } from "./server/visitor"
 
 const root = resolve(import.meta.dir, "dist/client")
 const entry = "./dist/server/server.js"
@@ -45,18 +45,17 @@ const server = Bun.serve({
     try {
       const path = new URL(request.url).pathname
       if (path.startsWith("/api/")) {
+        const source = visitor(request.headers, server.requestIP(request)?.address)
         if (path === "/api/device/ws") {
           const hash = deviceHash(request)
           const device = await authorizeDevice(hash)
           if (server.upgrade(request, { data: { ...device, hash } })) return
           throw new HttpError(400, "upgrade")
         }
-        const forwarded = request.headers.get("x-printer-client-ip")
-        const peer = process.env.BEHIND_CADDY === "true" && forwarded && isIP(forwarded)
-          ? forwarded : server.requestIP(request)?.address ?? "unknown"
+        const peer = source.ip ?? "unknown"
         if (!path.startsWith("/api/device/")) limit(peer, path, request.method)
         request.headers.set("x-printer-peer", peer)
-        return await api(request, path, wake, disconnect)
+        return await api(request, path, wake, disconnect, source)
       }
       const filePath = resolve(root, `.${path}`)
       if (filePath.startsWith(root + sep) && path !== "/" && !path.endsWith("/")) {

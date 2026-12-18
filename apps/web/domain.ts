@@ -31,11 +31,33 @@ export type Code = PrintPolicy & { id: string; name: string; enabled: boolean; s
 export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed"
 export type Status = { id: string; state: JobState; pages: number; copies: number; createdAt: string; ahead: number; destination: string | null }
 export type Station = { id: string; version: number; authorized: boolean; seen: string | null }
+export type JobClient = {
+  device: string | null
+  ip: string | null
+  timeZone: string | null
+  region: string | null
+  locale: string | null
+  mac: string | null
+  userAgent: string | null
+}
+export type JobRecord = {
+  id: string
+  printer: string | null
+  state: JobState
+  createdAt: string
+  finishedAt: string | null
+  client: JobClient | null
+  detail: string | null
+  attempt: number
+  pages: number
+  settings: Settings
+}
+export type JobHistory = { jobs: JobRecord[]; next: number | null }
 export type Dashboard = {
   codes: Code[]
   stations: Station[]
   printers: (Destination & { deviceId: string; localName: string; enabled: boolean; online: boolean; seen: string; timeoutSeconds: number })[]
-  jobs: { id: string; printer: string | null; state: JobState; createdAt: string; detail: string | null; attempt: number }[]
+  jobs: JobRecord[]
 }
 
 export function compatible(printer: Printer, settings: Pick<Settings, "color" | "duplex">) {

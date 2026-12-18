@@ -6,7 +6,7 @@
     "build": "vite build",
     "start": "bun --env-file=../../.env server.ts",
     "check": "tsc --noEmit",
-    "e2e": "bun --env-file=../../.env e2e/browser.ts"
+    "e2e": "bun e2e/proxy.ts && bun --env-file=../../.env e2e/browser.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

@@ -57,6 +57,8 @@ ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS color_mode text NOT NULL DEFAU
 ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS target uuid REFERENCES printers(id);
 ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS destination text;
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS client jsonb;
+ALTER TABLE print_jobs ADD COLUMN IF NOT EXISTS finished_at timestamptz;
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_per_client ON print_jobs(device_id) WHERE state IN ('leased','printing','review');
 DROP INDEX IF EXISTS single_active_job;
 CREATE INDEX IF NOT EXISTS device_fifo ON print_jobs(device_id, seq) WHERE state IN ('queued','leased','printing','review');

@@ -9,7 +9,8 @@ import { handleCap, verifyCap } from "./cap"
 import { codes, db, jobs, printers as registry, required } from "./db"
 import { changeKey, claimSchema, deviceHash, keyChange, registerDevice, registration, stations, type Disconnect } from "./devices"
 import { HttpError } from "./http"
-import { catalog, claim, destination, eventSchema, heartbeat, heartbeatSchema, onlinePrinters, report, resolve, status } from "./queue"
+import { catalog, claim, destination, eventSchema, heartbeat, heartbeatSchema, history, jobRecord, onlinePrinters, printQueue, report, resolve, status } from "./queue"
+import { jobClient, type Visitor } from "./visitor"
 
 const origin = new URL(required("APP_URL")).origin
 const storage = {
@@ -45,7 +46,7 @@ async function access(request: Request, executor: Pick<typeof db, "select"> = db
   return code
 }
 
-async function submit(request: Request, wake: (id: string) => void) {
+async function submit(request: Request, wake: (id: string) => void, source: Visitor) {
   const code = await access(request)
   const submission = z.uuid().parse(request.headers.get("idempotency-key"))
   const [known] = await db.select({ id: jobs.id }).from(jobs)
@@ -82,7 +83,8 @@ async function submit(request: Request, wake: (id: string) => void) {
       const printer = await destination(tx, target, settings)
       const [inserted] = await tx.insert(jobs).values({
         id, submission, access: code.id, objectKey, sha256, settings, pages, state: "queued",
-        target, destination: printer.name, deviceId: printer.deviceId, printer: printer.localName
+        target, destination: printer.name, deviceId: printer.deviceId, printer: printer.localName,
+        client: jobClient(request.headers, source)
       }).onConflictDoNothing({ target: jobs.submission }).returning({ id: jobs.id })
       if (inserted) return inserted
       const [prior] = await tx.select({ id: jobs.id }).from(jobs)
@@ -102,20 +104,36 @@ async function submit(request: Request, wake: (id: string) => void) {
 async function admin(request: Request, path: string, disconnect: Disconnect) {
   if (!await isAdmin(request)) throw new HttpError(401, "unauthorized")
   if (request.method === "GET" && path === "/api/admin") {
-    const [allCodes, devices, printers, recent, blocked] = await Promise.all([
+    const [allCodes, allStations, printers, queue] = await Promise.all([
       db.select().from(codes).where(isNull(codes.deletedAt)).orderBy(desc(codes.startsAt)),
       stations(),
       catalog(),
-      db.select().from(jobs).orderBy(desc(jobs.seq)).limit(50),
-      db.selectDistinctOn([jobs.deviceId]).from(jobs).where(sql`${jobs.state} in ('queued','review','printing','leased')`).orderBy(jobs.deviceId, jobs.seq)
+      printQueue()
     ])
-    const visible = [...blocked.filter(head => !recent.some(job => job.id === head.id)), ...recent]
     return json({
       codes: allCodes.map(code => ({ ...code, url: `${origin}/#access=${code.id}` })),
-      stations: devices,
+      stations: allStations,
       printers,
-      jobs: visible.map(({ id, printer, destination, state, createdAt, detail, attempt }) => ({ id, printer: destination ?? printer, state, createdAt, detail, attempt }))
+      jobs: queue
     })
+  }
+  if (request.method === "GET" && path === "/api/admin/jobs") {
+    const before = new URL(request.url).searchParams.get("before")
+    return json(await history(before === null ? null : z.int().positive().parse(Number(before))))
+  }
+  const record = /^\/api\/admin\/jobs\/([0-9A-F]{16})(\/pdf)?$/.exec(path)
+  if (request.method === "GET" && record) {
+    const [, id, pdf] = record
+    if (!pdf) return json(await jobRecord(id))
+    const [job] = await db.select({ key: jobs.objectKey }).from(jobs).where(eq(jobs.id, id))
+    if (!job) throw new HttpError(404, "missing")
+    const file = bucket.file(job.key)
+    if (!await file.exists()) throw new HttpError(404, "missing")
+    return new Response(file.stream(), { headers: {
+      "Content-Type": "application/pdf", "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+      "Content-Disposition": `inline; filename="${id}.pdf"`
+    } })
   }
   if (request.method === "POST" && path === "/api/admin/devices") {
     const { deviceId } = registration.parse(await request.json())
@@ -176,7 +194,7 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
   throw new HttpError(404, "missing")
 }
 
-export async function api(request: Request, path: string, wake: (id?: string) => void, disconnect: Disconnect) {
+export async function api(request: Request, path: string, wake: (id?: string) => void, disconnect: Disconnect, source: Visitor) {
   const method = request.method
   if (request.headers.has("origin") && request.headers.get("origin") !== origin && method !== "GET") {
     throw new HttpError(403, "origin")
@@ -197,7 +215,7 @@ export async function api(request: Request, path: string, wake: (id?: string) =>
     const printers = await onlinePrinters(code)
     return json({ name: code.name, expiresAt: code.expiresAt, fixedPrinter: code.printerId !== null, colorMode: code.colorMode, printers })
   }
-  if (path === "/api/jobs" && method === "POST") return submit(request, wake)
+  if (path === "/api/jobs" && method === "POST") return submit(request, wake, source)
   if (path.startsWith("/api/jobs/") && method === "GET") return json(await status(idSchema.parse(path.slice(10))))
   if (path.startsWith("/api/device/") && method === "POST") {
     const hash = deviceHash(request)

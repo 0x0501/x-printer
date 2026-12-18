@@ -220,6 +220,7 @@ export function Workspace({ access, accessKey, disconnected, locale }: { access:
           "X-Printer-Id": printer.id,
           "X-Cap-Token": token,
           "X-Print-Settings": JSON.stringify(settings),
+          "X-Print-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
           "Idempotency-Key": submission.current
         }
       })

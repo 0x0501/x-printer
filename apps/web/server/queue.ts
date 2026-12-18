@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, lt, sql } from "drizzle-orm"
+import { and, asc, count, desc, eq, inArray, lt, sql } from "drizzle-orm"
 import { z } from "zod"
 import { compatible, type JobState, type PrintPolicy } from "../domain"
 import { db, devices, jobs, printers } from "./db"
@@ -25,6 +25,35 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
 const live = sql<boolean>`${printers.ready} AND ${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
 const deadline = sql`clock_timestamp() + interval '60 seconds'`
+const jobFields = {
+  id: jobs.id, printer: jobs.destination, state: jobs.state, createdAt: jobs.createdAt,
+  finishedAt: jobs.finishedAt, client: jobs.client, attempt: jobs.attempt, pages: jobs.pages, settings: jobs.settings,
+  detail: sql<string | null>`case when ${jobs.detail} in ('admin', 'lease_timeout', 'capability') then ${jobs.detail} end`
+}
+
+export function printQueue() {
+  return db.select(jobFields).from(jobs).where(active).orderBy(jobs.seq)
+}
+
+export async function jobRecord(id: string) {
+  const [job] = await db.select(jobFields).from(jobs).where(eq(jobs.id, id))
+  if (!job) throw new HttpError(404, "missing")
+  return job
+}
+
+export async function history(before: number | null) {
+  const size = 25
+  const rows = await db.select({ ...jobFields, seq: jobs.seq }).from(jobs)
+    .where(before === null ? undefined : lt(jobs.seq, before)).orderBy(desc(jobs.seq)).limit(size + 1)
+  return {
+    jobs: rows.slice(0, size).map(({ seq, ...record }) => record),
+    next: rows.length > size ? rows[size - 1].seq : null
+  }
+}
+
+function finishedAt(state: JobState) {
+  return state === "completed" || state === "failed" ? sql`clock_timestamp()` : null
+}
 
 export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: string) {
   const { deviceId, ...status } = payload
@@ -89,6 +118,7 @@ async function advance(tx: Transaction, job: Job, event: Event["state"] | "timeo
   if (next === job.state && !holding) return true
   await tx.update(jobs).set({
     state: next,
+    finishedAt: finishedAt(next),
     deadline: holding ? sql`least(${deadline}, ${jobs.leaseLimit})` : null,
     detail: event === "timeout" ? "lease_timeout" : detail ?? null
   }).where(eq(jobs.seq, job.seq))
@@ -145,7 +175,7 @@ export async function claim(id: string, hash: string) {
 
 export async function resolve(id: string, attempt: number, state: "completed" | "failed" | "queued") {
   const rows = await db.update(jobs).set({
-    state, lease: null, detail: "admin", deadline: null
+    state, finishedAt: finishedAt(state), lease: null, detail: "admin", deadline: null
   }).where(and(eq(jobs.id, id), eq(jobs.attempt, attempt), inArray(jobs.state, state === "failed" ? ["queued", "review"] : ["review"])))
     .returning({ id: jobs.id })
   if (!rows.length) throw new HttpError(409, "stale")

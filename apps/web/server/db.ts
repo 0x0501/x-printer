@@ -2,7 +2,7 @@ import { drizzle } from "drizzle-orm/postgres-js"
 import { fileURLToPath } from "node:url"
 import { bigserial, boolean, integer, jsonb, pgTable, text, timestamp, unique, uuid } from "drizzle-orm/pg-core"
 import postgres from "postgres"
-import type { ColorMode, JobState, Printer, Settings } from "../domain"
+import type { ColorMode, JobClient, JobState, Printer, Settings } from "../domain"
 
 export function required(key: string) {
   const value = process.env[key]
@@ -62,6 +62,8 @@ export const jobs = pgTable("print_jobs", {
   target: uuid(),
   destination: text(),
   detail: text(),
+  client: jsonb().$type<JobClient>(),
+  finishedAt: instant("finished_at"),
   createdAt: instant("created_at").notNull().defaultNow()
 })
 
