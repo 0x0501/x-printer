@@ -9,6 +9,7 @@ apps/edge/.dev.vars*
 .env.local
 .local/
 /fonts/
+/verification/
 .tanstack/
 apps/web/src/paraglide/
 apps/web/src/routeTree.gen.ts

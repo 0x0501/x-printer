@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, readdir } from "node:fs/promises"
+import { mkdir, readdir, rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import { S3Client } from "bun"
 import { Database } from "bun:sqlite"
@@ -422,28 +422,82 @@ async function verifySimulation(site: string, id: string) {
   assert.equal(new Bun.CryptoHasher("sha256").update(pdf).digest("hex"), row.sha256)
   const outbox = new Database(resolve(stationFolder(site), "queue.sqlite3"), { readonly: true })
   try {
-    assert.deepEqual(outbox.query("SELECT printer, lease, receipt FROM outbox WHERE job=?").all(id), [
-      { printer: simulatorName, lease: row.lease, receipt: "accepted" }
-    ])
+    const receipts = outbox.query("SELECT printer, lease, receipt FROM outbox WHERE job=? ORDER BY rowid DESC").all(id)
+    assert(receipts.length > 0)
+    assert.deepEqual(receipts[0], { printer: simulatorName, lease: row.lease, receipt: "accepted" })
   } finally {
     outbox.close()
   }
   return row.lease as string
 }
 
-async function printNext(site: string, id: string, address = origin) {
+async function waitForJobState(id: string, state: string) {
+  for (let tries = 0; tries < 100; tries++) {
+    const [row] = await database`SELECT state FROM print_jobs WHERE id=${id}`
+    if (row?.state === state) return
+    await Bun.sleep(100)
+  }
+  const [row] = await database`SELECT state FROM print_jobs WHERE id=${id}`
+  throw new Error(`Job ${id} did not reach ${state}, current state is ${row?.state}`)
+}
+
+async function startSimulator(site: string, id: string, address = origin, behavior = "") {
+  const release = behavior === "hold" ? resolve(stationFolder(site), `${id}.release`) : undefined
+  if (release) await rm(release, { force: true })
   const child = Bun.spawn([nativeExecutable, "--simulate", "--headless", "--once"], {
     env: {
       ...env, X_PRINTER_URL: address, X_PRINTER_DEVICE_ID: site, X_PRINTER_DEVICE_TOKEN: tokens.get(site)!,
       X_PRINTER_DB: resolve(stationFolder(site), "queue.sqlite3"),
-      X_PRINTER_SIMULATOR_PROFILE: site === east ? "mono-duplex" : site === west ? "color-simplex" : "office"
+      X_PRINTER_SIMULATOR_PROFILE: site === east ? "mono-duplex" : site === west ? "color-simplex" : "office",
+      ...(behavior ? { X_PRINTER_SIMULATOR_BEHAVIOR: behavior } : {}),
+      ...(release ? { X_PRINTER_SIMULATOR_RELEASE: release } : {})
     },
     stdout: "inherit", stderr: "inherit"
   })
+  return { child, release }
+}
+
+async function printNext(site: string, id: string, address = origin) {
+  const { child } = await startSimulator(site, id, address)
   assert.equal(await child.exited, 0)
   const lease = await verifySimulation(site, id)
   if (site === east || site === west) assert((await publish(site, site === west)).ok)
   return lease
+}
+
+async function checkPrinterFaults(access: string) {
+  browser("open", `${origin}/#access=${access}`)
+  waitAction(zh.choose)
+  const held = await send(resolve(folder, "pages.pdf"), "pdf", east)
+  const heldRun = await startSimulator(east, held, origin, "hold")
+  await waitForJobState(held, "printing")
+  assert(heldRun.release)
+  await Bun.write(heldRun.release, "")
+  assert.equal(await heldRun.child.exited, 0)
+  await verifySimulation(east, held)
+  await printed()
+  assert((await publish(east, false)).ok)
+
+  click(zh.another)
+  waitAction(zh.choose)
+  const failed = await send(resolve(folder, "pages.pdf"), "pdf", east)
+  const failedRun = await startSimulator(east, failed, origin, "fault")
+  assert.notEqual(await failedRun.child.exited, 0)
+  await waitForJobState(failed, "review")
+  assert.equal(await Bun.file(simulationOutput(east, failed)).exists(), false)
+  const [review] = await database`SELECT lease FROM print_jobs WHERE id=${failed}`
+  const outbox = new Database(resolve(stationFolder(east), "queue.sqlite3"), { readonly: true })
+  try {
+    const receipts = outbox.query("SELECT printer, lease, receipt FROM outbox WHERE job=? ORDER BY rowid DESC").all(failed)
+    assert(receipts.length > 0)
+    assert.deepEqual(receipts[0], { printer: simulatorName, lease: review.lease, receipt: "accepted" })
+  } finally {
+    outbox.close()
+  }
+  await checkAdminQueue(failed, "review")
+  await printNext(east, failed)
+  await printed()
+  console.log("PASS goprint held job, printer fault, review state, SQLite outbox receipt and admin retry")
 }
 
 function launch(site: string, language = site === "South" ? "en" : "zh") {
@@ -2130,6 +2184,7 @@ async function checkApplication() {
   await checkAdminQueue(ids[2])
   await checkQueue(ids)
   await printed()
+  await checkPrinterFaults(access)
   checkLayout("completed")
   await desktopPrint()
   browser("fill", ".query input", ids[0])

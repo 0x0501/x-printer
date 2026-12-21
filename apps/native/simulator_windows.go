@@ -9,6 +9,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
 	"github.com/timzifer/goprint"
 	"github.com/timzifer/goprint/virtualprinter"
@@ -17,6 +19,8 @@ import (
 type simulator struct {
 	provider *virtualprinter.Provider
 	output   string
+	behavior string
+	release  string
 }
 
 func init() {
@@ -34,6 +38,18 @@ func newSimulator(directory, profile string) (printBackend, error) {
 	default:
 		return nil, errors.New("expected X_PRINTER_SIMULATOR_PROFILE to be office, mono-duplex or color-simplex")
 	}
+	behavior := os.Getenv("X_PRINTER_SIMULATOR_BEHAVIOR")
+	switch behavior {
+	case "", "fault", "offline", "hold":
+	case "latency":
+		value, err := strconv.Atoi(os.Getenv("X_PRINTER_SIMULATOR_LATENCY_MS"))
+		if err != nil || value < 1 || value > 300000 {
+			return nil, errors.New("X_PRINTER_SIMULATOR_LATENCY_MS must be between 1 and 300000")
+		}
+		office.Latency = time.Duration(value) * time.Millisecond
+	default:
+		return nil, errors.New("expected X_PRINTER_SIMULATOR_BEHAVIOR to be empty, fault, offline, hold or latency")
+	}
 	output, err := filepath.Abs(directory)
 	if err != nil {
 		return nil, err
@@ -42,10 +58,24 @@ func newSimulator(directory, profile string) (printBackend, error) {
 		return nil, err
 	}
 	log.Printf("Simulator PDF output: %s", output)
-	return &simulator{
+	sim := &simulator{
 		provider: virtualprinter.New("simulator", office),
 		output:   output,
-	}, nil
+		behavior: behavior,
+		release:  os.Getenv("X_PRINTER_SIMULATOR_RELEASE"),
+	}
+	switch behavior {
+	case "fault":
+		sim.provider.FailNext(errors.New("simulated printer fault"))
+	case "offline":
+		sim.provider.SetOffline(simulatorName, true)
+	case "hold":
+		if sim.release == "" {
+			return nil, errors.New("X_PRINTER_SIMULATOR_RELEASE is required for hold behavior")
+		}
+		sim.provider.HoldJobs(true)
+	}
+	return sim, nil
 }
 
 func (sim *simulator) discover(ctx context.Context) ([]printer, error) {
@@ -72,6 +102,20 @@ func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan gop
 	job, err := sim.provider.Print(ctx, goprint.PDFBytes("X Printer "+id, pdf), plan)
 	if err != nil {
 		return err
+	}
+	if sim.behavior == "hold" {
+		go func() {
+			for {
+				if _, err := os.Stat(sim.release); err == nil {
+					jobs := sim.provider.Jobs()
+					if len(jobs) > 0 {
+						_ = jobs[len(jobs)-1].SetState(goprint.JobCompleted)
+						return
+					}
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		}()
 	}
 	if err := job.Wait(ctx); err != nil {
 		return err
