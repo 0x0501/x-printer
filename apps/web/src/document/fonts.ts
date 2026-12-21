@@ -10,8 +10,9 @@ import chineseBold from '@expo-google-fonts/noto-sans-sc/700Bold/NotoSansSC_700B
 type LocalFont = { family: string; style: string; blob(): Promise<Blob> }
 type FontWindow = Window & { queryLocalFonts?: () => Promise<LocalFont[]> }
 export type Face = Omit<FontInfo, 'url'> & { read: () => Promise<ArrayBuffer> }
+export type RasterText = { canvas: HTMLCanvasElement; left: number; top: number; width: number; height: number }
 const latinRange = 'U+0000-2E7F'
-const asianRange = 'U+2E80-FFFF'
+const asianRange = 'U+2E80-FFFF, U+20000-323AF'
 const defaults = [
   'Microsoft YaHei', 'SimSun', 'SimHei', 'KaiTi', 'FangSong', 'PingFang SC', 'Arial',
   'Calibri', 'Cambria', 'Georgia', 'Times New Roman', 'Verdana', 'Segoe UI', 'Ink Free', 'Fantasy',
@@ -179,10 +180,63 @@ export class DocumentFonts {
       }
     }
     const tasks = []
-    if (/[\u0020-\u2e7f]/u.test(text)) tasks.push(this.load(this.match(this.latin, isBold, isItalic)!, name, latinRange))
-    if (/[\u2e80-\uffff]/u.test(text)) tasks.push(this.load(this.match(this.cjk, isBold, isItalic)!, name, asianRange))
+    const codepoints = [...text].map(character => character.codePointAt(0)!)
+    if (codepoints.some(code => code >= 0x0020 && code <= 0x2e7f)) {
+      tasks.push(this.load(this.match(this.latin, isBold, isItalic)!, name, latinRange))
+    }
+    if (codepoints.some(code => (code >= 0x2e80 && code <= 0xffff) || (code >= 0x20000 && code <= 0x323af))) {
+      tasks.push(this.load(this.match(this.cjk, isBold, isItalic)!, name, asianRange))
+    }
     const results = await Promise.allSettled(tasks)
     if (results.some(result => result.status === 'rejected')) throw new Error('Font fallback failed')
+  }
+
+  async rasterize(font: string, text: string, x: number, baseline: number, fillStyle: unknown,
+    textAlign: CanvasTextAlign, direction: CanvasDirection) {
+    const match = /^(.*?)\s+(\d*\.?\d+)px\s+(.+)$/u.exec(font)
+    const style = match?.[1] ?? ''
+    const family = match?.[3] ?? this.latin[0].family
+    const size = Number(match?.[2] ?? 16)
+    const bold = /\bbold\b|\b[6-9]\d{2}\b/u.test(style)
+    const italic = /\bitalic\b|\boblique\b/u.test(style)
+    await this.preview(family, bold, italic, text)
+    this.signal.throwIfAborted()
+
+    const measure = document.createElement('canvas').getContext('2d')
+    if (!measure) throw new Error('Canvas text measurement is unavailable')
+    measure.font = font
+    measure.direction = direction
+    const metrics = measure.measureText(text)
+    const ascent = Math.max(1, metrics.actualBoundingBoxAscent || size)
+    const descent = Math.max(1, metrics.actualBoundingBoxDescent || size * 0.25)
+    const padding = Math.max(2, Math.ceil(size * 0.25))
+    const width = Math.max(1, metrics.width + padding * 2)
+    const height = Math.max(1, ascent + descent + padding * 2)
+    const scale = 4
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.ceil(width * scale)
+    canvas.height = Math.ceil(height * scale)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Canvas text rendering is unavailable')
+    context.scale(scale, scale)
+    context.font = font
+    context.fillStyle = typeof fillStyle === 'string' ? fillStyle : '#000'
+    context.direction = direction
+    context.textAlign = 'left'
+    context.textBaseline = 'alphabetic'
+    context.fillText(text, padding, padding + ascent)
+
+    const rtl = direction === 'rtl'
+    const offset = textAlign === 'center' ? metrics.width / 2
+      : textAlign === 'right' || (textAlign === 'end' && !rtl) || (textAlign === 'start' && rtl)
+        ? metrics.width : 0
+    return {
+      canvas,
+      left: x - offset - padding,
+      top: baseline - padding - ascent,
+      width,
+      height,
+    } satisfies RasterText
   }
 
   async prepare(data: IEditorData, defaultFont: string) {

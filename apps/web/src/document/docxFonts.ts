@@ -1,8 +1,9 @@
 import type { IEditorData, IElement } from '@hufe921/canvas-editor'
 import JSZip from 'jszip'
 
-type FontPair = { latin: string; eastAsian: string }
+type FontPair = { latin: string; eastAsian: string; complex: string }
 const eastAsian = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe4f\uff01-\uffef]/u
+const complexScript = /[\u0590-\u08ff\u0900-\u0dff\u0f00-\u0fff\u1000-\u109f\u1200-\u137f\u1780-\u17ff\u1800-\u18af]/u
 const runs = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe4f\uff01-\uffef]+|[^\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe4f\uff01-\uffef]+/gu
 
 function themeFamilies(theme?: string, language?: string) {
@@ -17,11 +18,13 @@ function themeFamilies(theme?: string, language?: string) {
     const latin = group.getElementsByTagNameNS('*', 'latin')[0]?.getAttribute('typeface')
     const asian = group.getElementsByTagNameNS('*', 'ea')[0]?.getAttribute('typeface') ||
       [...group.getElementsByTagNameNS('*', 'font')].find(font => font.getAttribute('script') === script)?.getAttribute('typeface')
+    const complex = group.getElementsByTagNameNS('*', 'cs')[0]?.getAttribute('typeface')
     if (latin) {
       families.set(`${kind}Ascii`, latin)
       families.set(`${kind}HAnsi`, latin)
     }
     if (asian) families.set(`${kind}EastAsia`, asian)
+    if (complex) families.set(`${kind}Cs`, complex)
   }
   return families
 }
@@ -34,10 +37,17 @@ function splitFamilies(data: IEditorData, defaultFont: string, pairs: Map<string
       const pair = pairs.get(element.font || defaultFont)
       if (!pair) return [element]
       if (element.type && element.type !== 'text') {
-        return [{ ...element, font: eastAsian.test(element.value) ? pair.eastAsian : pair.latin }]
+        return [{
+          ...element,
+          font: complexScript.test(element.value) ? pair.complex
+            : eastAsian.test(element.value) ? pair.eastAsian : pair.latin,
+        }]
       }
       return (element.value.match(runs) ?? ['']).map(value => ({
-        ...element, value, font: eastAsian.test(value) ? pair.eastAsian : pair.latin,
+        ...element,
+        value,
+        font: complexScript.test(value) ? pair.complex
+          : eastAsian.test(value) ? pair.eastAsian : pair.latin,
       }))
     })
   }
@@ -59,7 +69,7 @@ export async function docxFonts(input: ArrayBuffer, signal: AbortSignal) {
   const pairs = new Map<string, FontPair>()
   const aliases = new Map<string, string>()
   let changed = false
-  for (const file of archive.file(/^word\/(document|styles|header\d*|footer\d*)\.xml$/)) {
+  for (const file of archive.file(/^word\/(document|styles|header\d*|footer\d*|footnotes|endnotes|comments|glossary\/document)\.xml$/)) {
     signal.throwIfAborted()
     const text = await file.async('text')
     if (!text.includes('w:rFonts')) continue
@@ -69,15 +79,19 @@ export async function docxFonts(input: ArrayBuffer, signal: AbortSignal) {
       const resolve = (name: string) => families.get(fonts.getAttribute(`w:${name}Theme`) ?? '') || fonts.getAttribute(`w:${name}`)
       const latin = resolve('ascii') || resolve('hAnsi')
       const asian = resolve('eastAsia')
-      let name = asian || latin
-      if (latin && asian && latin !== asian) {
-        const key = `${latin}\0${asian}`
+      const complex = resolve('cs') || latin
+      let name = asian || latin || complex
+      if (latin && asian && complex && (latin !== asian || complex !== latin)) {
+        const key = `${latin}\0${asian}\0${complex}`
         name = aliases.get(key) ?? `XPrinterDocxPair${pairs.size}`
         aliases.set(key, name)
-        pairs.set(name, { latin, eastAsian: asian })
+        pairs.set(name, { latin, eastAsian: asian, complex })
       }
-      if (!name || name === (fonts.getAttribute('w:eastAsia') || fonts.getAttribute('w:ascii') || fonts.getAttribute('w:hAnsi'))) continue
-      fonts.setAttribute('w:eastAsia', name)
+      if (!name || name === (fonts.getAttribute('w:eastAsia') || fonts.getAttribute('w:ascii')
+        || fonts.getAttribute('w:hAnsi') || fonts.getAttribute('w:cs'))) continue
+      for (const attribute of ['w:eastAsia', 'w:ascii', 'w:hAnsi', 'w:cs']) {
+        if (fonts.hasAttribute(attribute)) fonts.setAttribute(attribute, name)
+      }
       modified = true
     }
     if (!modified) continue

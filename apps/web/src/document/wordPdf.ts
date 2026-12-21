@@ -1,7 +1,8 @@
 import { DrawPdf } from 'canvas-editor-pdf'
 import { EditorMode } from '@hufe921/canvas-editor'
 import { jsPDF } from 'jspdf'
-import { pdfFonts } from './fontSubset'
+import { pdfFonts, requiresRasterText } from './fontSubset'
+import type { DocumentFonts } from './fonts'
 import { pixelsPerPoint } from './paper'
 import type { Selection } from './export'
 import type { Source } from './source'
@@ -24,34 +25,57 @@ function layout(draw: DrawPdf, selected: number[]) {
   return { pages, renderer: backend.renderer }
 }
 
-async function setPageFonts(draw: DrawPdf, operations: Operation[], fonts: ReturnType<typeof pdfFonts>) {
+async function setPageFonts(draw: DrawPdf, operations: Operation[], fonts: ReturnType<typeof pdfFonts>,
+  documentFonts: DocumentFonts) {
   const output: Operation[] = []
-  const stack: string[] = []
+  const stack: Array<{
+    font: string
+    fillStyle: unknown
+    textAlign: CanvasTextAlign
+    direction: CanvasDirection
+  }> = []
   const options = draw.getOptions()
   let font = `${options.defaultSize}px ${options.defaultFont}`
+  let fillStyle: unknown = '#000'
+  let textAlign: CanvasTextAlign = 'left'
+  let direction: CanvasDirection = 'ltr'
   for (const operation of operations) {
-    if (operation.type === 'save') stack.push(font)
-    if (operation.type === 'restore') font = stack.pop() ?? font
+    if (operation.type === 'save') stack.push({ font, fillStyle, textAlign, direction })
+    if (operation.type === 'restore') {
+      const state = stack.pop()
+      if (state) ({ font, fillStyle, textAlign, direction } = state)
+    }
     if (operation.type === 'set' && operation.property === 'font') {
       font = String(operation.value)
       continue
     }
+    if (operation.type === 'set' && operation.property === 'fillStyle') fillStyle = operation.value
+    if (operation.type === 'set' && operation.property === 'textAlign') textAlign = operation.value as CanvasTextAlign
+    if (operation.type === 'set' && operation.property === 'direction') direction = operation.value as CanvasDirection
     if (operation.type === 'setFont') continue
     if (operation.type !== 'fillText') {
       output.push(operation)
       continue
     }
     const [text, left, baseline] = operation.args as [string, number, number]
+    if (requiresRasterText(text)) {
+      const raster = await documentFonts.rasterize(font, text, left, baseline, fillStyle, textAlign, direction)
+      output.push({
+        type: 'drawImage',
+        args: [raster.canvas, raster.left, raster.top, raster.width, raster.height],
+      })
+      continue
+    }
     const spans = await fonts.spans(font, text)
     const size = /(\d*\.?\d+)px/.exec(font)?.[1] ?? options.defaultSize
     let position = left
-    for (const span of spans) {
+    for (const [index, span] of spans.entries()) {
+      if (index) position += draw.measureText(font, spans[index - 1].text).width
       output.push(
         { type: 'set', property: 'font', value: `${size}px ${span.id}` },
         { type: 'setFont', args: [span.id, 'normal'] },
         { type: 'fillText', args: [span.text, position, baseline] },
       )
-      if (spans.length > 1) position += draw.measureText(font, span.text).width
     }
   }
   return output
@@ -69,7 +93,7 @@ export async function wordPdf(source: Extract<Source, { kind: 'docx' }>, selecti
       signal.throwIfAborted()
       const operations = layoutResult.pages.get(number)
       if (!operations) throw new Error('Printed page missing from the document layout')
-      prepared.push(await setPageFonts(draw, operations, fonts))
+      prepared.push(await setPageFonts(draw, operations, fonts, source.fonts))
     }
     const orientation = sheet.width > sheet.height ? 'landscape' : 'portrait'
     const format = [sheet.width * pixelsPerPoint, sheet.height * pixelsPerPoint]
