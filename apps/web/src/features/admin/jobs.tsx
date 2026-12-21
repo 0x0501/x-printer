@@ -27,16 +27,27 @@ function Preview({ job }: { job: JobRecord }) {
   })
   if (pdf.error) return <ErrorText text={m.preview_failed()} />
   if (!pdf.data) return <Busy />
-  return <div className="job-preview">
-    <Suspense fallback={<Busy />}>
-      <DocumentPreview file={pdf.data} paper={job.settings.paper} orientation={job.settings.orientation}
-        margin={0} locale={locale} onReady={() => {}} onError={() => {}} action={null} />
-    </Suspense>
-  </div>
+  return (
+    <div className="job-preview">
+      <Suspense fallback={<Busy />}>
+        <DocumentPreview
+          file={pdf.data}
+          paper={job.settings.paper}
+          orientation={job.settings.orientation}
+          margin={0}
+          locale={locale}
+          onReady={() => {}}
+          onError={() => {}}
+          action={null}
+        />
+      </Suspense>
+    </div>
+  )
 }
 
 function JobStatus({ job }: { job: JobRecord }) {
-  const tone = job.state === "completed" ? "good" : job.state === "review" ? "warning" : job.state === "failed" ? "failed" : ""
+  const tone =
+    job.state === "completed" ? "good" : job.state === "review" ? "warning" : job.state === "failed" ? "failed" : ""
   return <span className={`status ${tone}`}>{m[job.state]()}</span>
 }
 
@@ -46,32 +57,52 @@ function Details({ id, current }: { id: string; current?: JobRecord }) {
     queryKey: ["admin", "job", id],
     queryFn: ({ signal }) => request<JobRecord>(`admin/jobs/${id}`, { signal }),
     enabled: !current,
-    refetchInterval: query => query.state.error || query.state.data?.finishedAt ? false : 5000,
+    refetchInterval: query => (query.state.error || query.state.data?.finishedAt ? false : 5000),
     gcTime: 0
   })
   const job = current ?? record.data
   if (!current && record.error) return <ErrorText text={explain(record.error)} />
   if (!job) return <Busy />
-  const timestamp = (value: string) => new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "long" })
+  const timestamp = (value: string) =>
+    new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "long" })
   const { client, settings } = job
   const rows = [
     [m.printer(), job.printer],
     [m.submitted(), timestamp(job.createdAt)],
     [job.state === "failed" ? m.job_ended() : m.job_finished(), job.finishedAt ? timestamp(job.finishedAt) : "—"],
-    [m.settings(), [settings.paper, settings.color ? m.color() : m.mono(), settings.duplex ? m.double() : m.single(),
-      m.summary({ pages: job.pages, copies: settings.copies })].join(" · ")],
-    [m.job_source(), client?.device],
-    [m.job_ip(), client?.ip],
-    [m.job_timezone(), client?.timeZone],
-    [m.job_region(), client?.region],
-    [m.job_locale(), client?.locale],
-    [m.job_mac(), client?.mac ?? m.mac_unavailable()],
-    [m.job_agent(), client?.userAgent]
+    [
+      m.settings(),
+      [
+        settings.paper,
+        settings.color ? m.color() : m.mono(),
+        settings.duplex ? m.double() : m.single(),
+        m.summary({ pages: job.pages, copies: settings.copies })
+      ].join(" · ")
+    ],
+    [m.job_source(), client.device],
+    [m.job_ip(), client.ip],
+    [m.job_timezone(), client.timeZone],
+    [m.job_region(), client.region],
+    [m.job_locale(), client.locale],
+    [m.job_mac(), client.mac ?? m.mac_unavailable()],
+    [m.job_agent(), client.userAgent]
   ]
-  return <dl className="job-details">
-    <div><dt>{m.status()}</dt><dd><JobStatus job={job} /></dd></div>
-    {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value || m.not_recorded()}</dd></div>)}
-  </dl>
+  return (
+    <dl className="job-details">
+      <div>
+        <dt>{m.status()}</dt>
+        <dd>
+          <JobStatus job={job} />
+        </dd>
+      </div>
+      {rows.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value || m.not_recorded()}</dd>
+        </div>
+      ))}
+    </dl>
+  )
 }
 
 type Inspection = { job: JobRecord; view: "details" | "pdf" }
@@ -89,45 +120,95 @@ export function JobList({ jobs, actions }: { jobs: JobRecord[]; actions?: (job: 
     setInspection({ job, view })
     setOpen(true)
   }
-  return <>
-    <div className="directory jobs">
-      {!jobs.length ? <div className="empty">{actions ? <><ListChecks />{m.empty_jobs()}</> : <><History />{m.history_empty()}</>}</div> :
-        <table aria-label={actions ? m.queue() : m.history()}>
-          <thead><tr>
-            <th>{m.job_id()} · {m.submitted()}</th><th>{m.printer()}</th><th>{m.job_source()}</th>
-            <th>{m.status()}{!actions && ` · ${m.job_ended()}`}</th><th aria-label={m.job_details()} />
-          </tr></thead>
-          <tbody>{jobs.map(job => <tr key={job.id} className="job-row" data-job={job.id}>
-            <td><strong className="font-mono">{job.id}</strong><p>{date(job.createdAt)}</p></td>
-            <td>{job.printer || "—"}<p>{m.summary({ pages: job.pages, copies: job.settings.copies })}</p></td>
-            <td>{job.client?.device || "—"}<p>{job.client?.ip || "—"}</p></td>
-            <td><JobStatus job={job} />
-              {job.finishedAt && <p>{date(job.finishedAt)}</p>}
-              {job.detail === "lease_timeout" && <p>{m.timeout()}</p>}
-              {job.detail === "capability" && <p>{m.no_mode()}</p>}
-            </td>
-            <td><RowActions name={job.id} actions={[
-              { label: m.job_details(), icon: ListTree, run: () => inspect(job, "details") },
-              { label: m.doc_preview(), icon: FileSearch, run: () => inspect(job, "pdf") },
-              ...(actions?.(job) ?? [])
-            ]} /></td>
-          </tr>)}</tbody>
-        </table>}
-    </div>
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className={preview ? "sm:max-w-[min(960px,100%-32px)]" : undefined} onCloseAutoFocus={event => {
-        if (trigger.current?.isConnected) {
-          event.preventDefault()
-          trigger.current.focus()
-        }
-        setInspection(undefined)
-      }}>
-        <DialogTitle>{preview ? m.doc_preview() : m.job_details()}</DialogTitle>
-        <DialogDescription className="-mt-3 font-mono">{inspection?.job.id}</DialogDescription>
-        {inspection && (preview ? <Preview job={inspection.job} /> : <Details id={inspection.job.id} current={selected} />)}
-      </DialogContent>
-    </Dialog>
-  </>
+  return (
+    <>
+      <div className="directory jobs">
+        {!jobs.length ? (
+          <div className="empty">
+            {actions ? (
+              <>
+                <ListChecks />
+                {m.empty_jobs()}
+              </>
+            ) : (
+              <>
+                <History />
+                {m.history_empty()}
+              </>
+            )}
+          </div>
+        ) : (
+          <table aria-label={actions ? m.queue() : m.history()}>
+            <thead>
+              <tr>
+                <th>
+                  {m.job_id()} · {m.submitted()}
+                </th>
+                <th>{m.printer()}</th>
+                <th>{m.job_source()}</th>
+                <th>
+                  {m.status()}
+                  {!actions && ` · ${m.job_ended()}`}
+                </th>
+                <th aria-label={m.job_details()} />
+              </tr>
+            </thead>
+            <tbody>
+              {jobs.map(job => (
+                <tr key={job.id} className="job-row" data-job={job.id}>
+                  <td>
+                    <strong className="font-mono">{job.id}</strong>
+                    <p>{date(job.createdAt)}</p>
+                  </td>
+                  <td>
+                    {job.printer}
+                    <p>{m.summary({ pages: job.pages, copies: job.settings.copies })}</p>
+                  </td>
+                  <td>
+                    {job.client.device || "—"}
+                    <p>{job.client.ip || "—"}</p>
+                  </td>
+                  <td>
+                    <JobStatus job={job} />
+                    {job.finishedAt && <p>{date(job.finishedAt)}</p>}
+                    {job.detail === "lease_timeout" && <p>{m.timeout()}</p>}
+                    {job.detail === "capability" && <p>{m.no_mode()}</p>}
+                  </td>
+                  <td>
+                    <RowActions
+                      name={job.id}
+                      actions={[
+                        { label: m.job_details(), icon: ListTree, run: () => inspect(job, "details") },
+                        { label: m.doc_preview(), icon: FileSearch, run: () => inspect(job, "pdf") },
+                        ...(actions?.(job) ?? [])
+                      ]}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent
+          className={preview ? "sm:max-w-[min(960px,100%-32px)]" : undefined}
+          onCloseAutoFocus={event => {
+            if (trigger.current?.isConnected) {
+              event.preventDefault()
+              trigger.current.focus()
+            }
+            setInspection(undefined)
+          }}
+        >
+          <DialogTitle>{preview ? m.doc_preview() : m.job_details()}</DialogTitle>
+          <DialogDescription className="-mt-3 font-mono">{inspection?.job.id}</DialogDescription>
+          {inspection &&
+            (preview ? <Preview job={inspection.job} /> : <Details id={inspection.job.id} current={selected} />)}
+        </DialogContent>
+      </Dialog>
+    </>
+  )
 }
 
 export function PrintHistory() {
@@ -136,21 +217,44 @@ export function PrintHistory() {
   const history = useQuery({
     queryKey: ["admin", "history", before],
     queryFn: ({ signal }) => request<JobHistory>(`admin/jobs${before ? `?before=${before}` : ""}`, { signal }),
-    refetchInterval: query => query.state.error ? false : 5000,
+    refetchInterval: query => (query.state.error ? false : 5000),
     gcTime: 0
   })
-  if (history.error) return <div className="flex items-center gap-2">
-    <ErrorText text={explain(history.error)} />
-    <Button label={m.refresh()} variant="outline" onClick={() => void history.refetch()}><RefreshCw /></Button>
-  </div>
+  if (history.error)
+    return (
+      <div className="flex items-center gap-2">
+        <ErrorText text={explain(history.error)} />
+        <Button label={m.refresh()} variant="outline" onClick={() => void history.refetch()}>
+          <RefreshCw />
+        </Button>
+      </div>
+    )
   if (!history.data) return <Busy />
   const { jobs, next } = history.data
-  return <>
-    <JobList jobs={jobs} />
-    {(before || next) && <nav className="flex items-center justify-end gap-2 text-[13px]" aria-label={m.history()}>
-      <Button variant="outline" label={m.previous_page()} disabled={!before} onClick={() => setCursors(cursors.slice(0, -1))}><ChevronLeft /></Button>
-      {m.history_page({ page: cursors.length + 1 })}
-      <Button variant="outline" label={m.next_page()} disabled={!next} onClick={() => next && setCursors([...cursors, next])}><ChevronRight /></Button>
-    </nav>}
-  </>
+  return (
+    <>
+      <JobList jobs={jobs} />
+      {(before || next) && (
+        <nav className="flex items-center justify-end gap-2 text-[13px]" aria-label={m.history()}>
+          <Button
+            variant="outline"
+            label={m.previous_page()}
+            disabled={!before}
+            onClick={() => setCursors(cursors.slice(0, -1))}
+          >
+            <ChevronLeft />
+          </Button>
+          {m.history_page({ page: cursors.length + 1 })}
+          <Button
+            variant="outline"
+            label={m.next_page()}
+            disabled={!next}
+            onClick={() => next && setCursors([...cursors, next])}
+          >
+            <ChevronRight />
+          </Button>
+        </nav>
+      )}
+    </>
+  )
 }

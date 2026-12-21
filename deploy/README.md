@@ -2,16 +2,27 @@
 
 Run one server on a Linux VPS and one Windows client on each trusted print station. A station can serve multiple Windows queues. Stations can be in separate buildings or networks. Each station makes outbound HTTPS and WebSocket connections to the same public hostname. No inbound connection to a Windows PC is needed.
 
+Start with empty volumes, configure the [production environment](../.env.example) and run `docker compose up -d --wait`.
+
+| Service | Runtime and responsibility | Persistent storage |
+| --- | --- | --- |
+| `caddy` | Caddy Alpine terminates HTTPS, forwards WebSockets and routes signed downloads | `certificates`, `config` |
+| `x-printer` | Bun Alpine runs TanStack Start, authentication, print scheduling and Cap as the unprivileged `bun` user | Optional read-only `./fonts` |
+| `postgres` | PostgreSQL 17 Alpine stores user accounts, device grants, links and jobs | `database` |
+| `rustfs` | RustFS on Alpine serves private PDF objects | `objects` |
+
+Only Caddy publishes host ports. Its network has no route to PostgreSQL. The Web service reaches PostgreSQL over the internal database network. Caddy and Web reach RustFS on the internal storage network. Cap uses an in-memory single-use challenge store inside Web. Run one Web replica to keep challenges, rate limits and device notifications consistent.
+
 ## 1. Prepare the VPS
 
-Use a Linux x86-64 host with persistent storage, Docker Engine and the Docker Compose v2 plugin. Run all server commands from the checkout root, alongside `compose.yaml`. Use an account authorized to operate Docker. Install `curl`, `openssl` and Bash on the host for the verification steps.
+Use a Linux x86-64 host with persistent storage, Docker Engine and Docker Compose 2.23.1 or newer. The RustFS bootstrap uses [inline Compose configs](https://docs.docker.com/reference/compose-file/configs/). Run all server commands from the checkout root, alongside `docker-compose.yaml`. Use an account authorized to operate Docker. Install `curl`, `openssl` and Bash on the host for the verification steps.
 
 For an existing `cloudflared` tunnel, skip steps 1–3, use the [Worker configuration](#optional-cloudflare-worker-and-tunnel) and keep the origin private. For a direct deployment, follow all steps.
 
 1. Choose a dedicated hostname such as `print.example.org`. Create an A record pointing to the public IPv4 address. Publish an AAAA record only if IPv6 also reaches this VPS.
 2. Allow inbound TCP 80 and 443 through the provider firewall and host firewall. Keep SSH restricted to trusted administrators. Free both web ports before starting Compose. Allow outbound DNS, HTTPS and time synchronization.
 3. Point DNS directly at this host. The supplied Caddy configuration expects to see the actual client IP. A CDN or another proxy may combine unrelated clients under one rate limit and may invalidate signed download URLs.
-4. Check the clock and the disk. The volume contains both PDF files and the database. Monitor disk space and plan encrypted off-host backups before accepting real documents.
+4. Check the clock and the disk. Allow space for both PDF files and the database. Monitor disk space and plan encrypted off-host backups before accepting real documents.
 5. Copy a clean release checkout to the VPS. Keep development credentials, local SQLite files, browser screenshots and test PDFs off the host. Do not run `bun run setup` on the VPS.
 
 ```sh
@@ -38,10 +49,13 @@ Generate four independent secrets. Run `openssl rand -hex 32` four times in a pr
 | `S3_ACCESS_KEY_ID` | Internal RustFS access key name. The default is `xprinter`. |
 | `S3_SECRET_ACCESS_KEY` | Secret 4. Internal RustFS signing secret. Keep this on the server. |
 | `S3_BUCKET` | Private bucket. Keep `x-printer` unless there is a reason to change it. Use a unique lowercase name that does not overlap a site route. |
+| `S3_REGION` | Signing region shared by Web and RustFS. Default `us-east-1`. |
+| `GATEWAY_SCHEME` | `https` for direct public access. Use `http` only for the private connector below. |
+| `HTTP_BIND`, `HTTPS_BIND` | Host ports `80` and `443` by default. Use `IP:port` to restrict the listener to a host interface. |
 | `X_PRINTER_IMAGE` | `x-printer:local` for a local build or a published GHCR image reference. |
 | `PULL_POLICY` | `build` for the default source deployment or `always` for a published image. |
 
-All four secrets are required. The gateway and server derive their HTTPS origin and object endpoint from `DOMAIN`. No separate Caddy, database, bucket, Redis or Cap configuration is needed.
+All four secrets are required. Compose derives `APP_URL` and `S3_PUBLIC_ENDPOINT` from `DOMAIN`, sets `BEHIND_CADDY=true`, and supplies the internal RustFS address `http://rustfs:9000`. Web constructs the PostgreSQL URL with a URL-encoded password. The `DATABASE_URL` override is for local development and isolated tests. No additional environment files, Redis service, or Cap account are required.
 
 Better Auth creates the first administrator only when the database has no administrator. Changing the bootstrap username or password on an initialized volume leaves the existing login unchanged. Public registration is disabled. Preserve access to the initial credentials. PostgreSQL likewise creates its role only on first initialization. Editing `POSTGRES_PASSWORD` alone on an existing deployment will prevent startup. Coordinate a role password change with the environment update during maintenance.
 
@@ -49,7 +63,7 @@ Issue station tokens in the administrator dashboard after startup. Keep them out
 
 ### Optional Cloudflare Worker and Tunnel
 
-The server uses the same `compose.yaml`, public `DOMAIN` and application credentials with any ingress. Configure the tunnel and HTTP VPC Service in Cloudflare. If `cloudflared` runs directly on the VPS and HTTPS terminates upstream, the following optional gateway settings in the server's existing `.env` give it a private HTTP listener.
+The server uses the same `docker-compose.yaml`, public `DOMAIN` and application credentials with either ingress. Configure the tunnel and HTTP VPC Service in Cloudflare. If `cloudflared` runs directly on the VPS and HTTPS terminates upstream, change the three existing Caddy settings in `.env` to give it a private HTTP listener.
 
 ```dotenv
 GATEWAY_SCHEME=http
@@ -67,12 +81,12 @@ In direct mode Caddy overwrites the private client address header using its netw
 
 ### Optional document fonts
 
-The application works with an empty `fonts/` directory. To make additional fonts available to every browser, create the directory beside `compose.yaml` and place standalone TrueType files directly inside it. An example deployment looks like this.
+The application works with an empty `fonts/` directory. To make additional fonts available to every browser, create the directory beside `docker-compose.yaml` and place standalone TrueType files directly inside it.
 
 ```text
 x-printer/
   .env
-  compose.yaml
+  docker-compose.yaml
   fonts/
     Example-Regular.ttf
     Example-Bold.ttf
@@ -84,13 +98,13 @@ Compose mounts this directory read-only at `/app/fonts`. Allow the container's `
 
 **The catalogue and individual font downloads are public.** Only install files licensed for web distribution and PDF embedding. The server checks TrueType embedding flags and skips restricted, bitmap-only and no-subsetting faces. Check the actual license terms as well. The included fallback fonts ship with their notices at `/licenses/liberation-sans.txt` and `/licenses/noto-sans-sc.txt`.
 
-On startup the server reads the family names, weight and italic flag from each `.ttf`. It ignores subdirectories, symbolic links and manifests. Use separate static TrueType files for each style. Collections, CFF outlines and web font containers are unsupported. After adding, replacing or removing fonts, run `docker compose restart server` during a maintenance window. Reopen the document to fetch the current catalogue. Browsers can privately cache a font file for one day. Its URL changes with its filename, size or modification time.
+On startup the server reads the family names, weight and italic flag from each `.ttf`. It ignores subdirectories, symbolic links and manifests. Use separate static TrueType files for each style. Collections, CFF outlines and web font containers are unsupported. After adding, replacing or removing fonts, run `docker compose restart x-printer` during a maintenance window. Reopen the document to fetch the current catalogue. Browsers can privately cache a font file for one day. Its URL changes with its filename, size or modification time.
 
 After startup, check the catalogue and startup logs with the following commands. Replace the hostname with your own.
 
 ```sh
 curl -fsS https://print.example.org/api/fonts
-docker compose logs --tail=80 server
+docker compose logs --tail=80 x-printer
 ```
 
 An empty array means no optional faces were discovered. For a functional check, import a DOCX that uses two installed families. The browser should request the corresponding faces in parallel, then update the preview and page count. Print one page and verify the appearance on the target station. Users can also grant local font access in a supporting browser on HTTPS or select a local `.ttf` from the editor. The browser submits only the PDF with the glyph subsets needed for the selected pages.
@@ -103,23 +117,23 @@ Once `.env` is complete, deployment takes one command.
 docker compose up -d --wait
 ```
 
-The `server` image contains Bun, the Web application, PostgreSQL 17 and RustFS. On first start it initializes the database and bucket, runs migrations and provisions the administrator. A process supervisor exits if any required service dies. Compose restarts the container. Use one server replica per data volume. The application locks `/data` and keeps Cap challenges and request counters in process memory.
+On an empty database, PostgreSQL runs `deploy/init.sql` to create the `xprinter` login, transfer database ownership to it and disable password login for the `postgres` superuser. Local administration uses the PostgreSQL container's Unix socket. RustFS creates the configured bucket. Web waits for a successful database query and a signed bucket check, then runs Drizzle migrations and provisions the administrator. Compose restarts individual containers if they exit. A failing health check alone does not restart a running container.
 
-The `gateway` service starts after the server passes its health check. In direct mode Caddy obtains and renews the public certificate, redirects HTTP to HTTPS and forwards WebSocket upgrades. Only ports 80 and 443 are published. Leave database port 5432, application port 3000 and object store port 9000 private. Do not expose the RustFS console.
+The `caddy` service starts after `x-printer` passes its health check. In direct mode Caddy obtains and renews the public certificate, redirects HTTP to HTTPS and forwards WebSocket upgrades. Leave database port 5432, application port 3000 and object store port 9000 private. Keep the RustFS console disabled.
 
 ```sh
 docker compose ps
-docker compose logs --tail=80 server gateway
+docker compose logs --tail=80 x-printer caddy postgres rustfs
 bash deploy/verify.sh
 ```
 
-Allow time for initial certificate issuance. The verification script reads the running origin, checks the public pages and database health, and expects anonymous admin and device access to be denied. It creates a temporary PDF in RustFS, checks that its unsigned URL returns 404, downloads it over HTTPS using a signature and removes it. It sends no print job. If certificate issuance is still pending, check the gateway logs, resolve DNS or firewall issues and run verification again.
+Allow time for initial certificate issuance. The verification script reads the running origin, checks the public pages, Cap assets, challenge generation and database health, and expects anonymous admin and device access to be denied. It writes a temporary marker under the PDF path in RustFS, checks that its unsigned URL returns 404, verifies its contents over signed HTTPS and removes it. It sends no print job. If certificate issuance is still pending, check the Caddy logs, resolve DNS or firewall issues and run verification again.
 
 Open `https://print.example.org/admin` using your own domain. Sign in with the bootstrap username and password. Test from a separate network as well. The site defaults to Simplified Chinese and offers English in the header.
 
 ### Optional prebuilt image
 
-The image workflow tests the server image before publishing on pushes to the default branch or version tags. Keep the matching `compose.yaml`, `deploy/Caddyfile` and verification scripts on the host. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Change these two lines in `.env`, substituting the published owner, repository and immutable commit tag.
+The image workflow tests the complete stack before publishing the Web image on pushes to the default branch or version tags. Keep the matching release checkout on the host, including `docker-compose.yaml`, `deploy/init.sql`, `deploy/Caddyfile` and the verification scripts. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Change these two lines in `.env`, substituting the published owner, repository and immutable commit tag.
 
 ```dotenv
 X_PRINTER_IMAGE=ghcr.io/owner/x-printer:commit-sha
@@ -197,8 +211,9 @@ For upgrades, drain current work, quit from the tray, back up the station data w
 4. Under **Print links**, select **Create QR code**. Set its name, start time and optional expiry. Choose a **Printer** and **Color mode**. Save and check the scope displayed beside the QR image.
 5. Open the **…** menu on the row to edit permissions, enable or disable access, copy or open the link, or download the image. Test the image on a phone. Keep the entire link including `#access=...`. Anyone with a copy can use it during its validity window.
 
-Choose **Disable** to suspend access temporarily. To retire a code, choose **Delete QR code**, verify its name and confirm. This immediately invalidates the link and downloaded copies of the QR image. The code disappears from the dashboard and cannot be re-enabled. The database retains the record for existing print jobs, which keep their queue positions and tracking numbers. If a link leaks, delete it and issue a new one.
 6. Scan, check the destination, upload a document, check the preview, complete Cap and submit. Record the 16-character reference. Check progress at `/jobs`. The job view refreshes every 2.5 seconds.
+
+Choose **Disable** to suspend access temporarily. To retire a code, choose **Delete QR code**, verify its name and confirm. This immediately invalidates the link and downloaded copies of the QR image. The code disappears from the dashboard and cannot be re-enabled. The database retains the record for existing print jobs, which keep their queue positions and tracking numbers. If a link leaks, delete it and issue a new one.
 
 **All printers** includes newly published printers as they come online. To keep a poster tied to one location, select a named printer. The link follows its registry ID across display name changes. Users see the destination automatically. Disabling it, pausing the station or exceeding the health timeout makes the link unavailable for printing until that same printer returns or an administrator edits the link.
 
@@ -208,7 +223,7 @@ Choose **Disable** to suspend access temporarily. To retire a code, choose **Del
 | Monochrome only | All permitted printers | Monochrome | Monochrome |
 | Color only | Color-capable printers | Color | Color |
 
-Existing QR codes retain **All printers** and **Monochrome and color** after the automatic database migration. Review them before publishing additional locations. Editing the permissions keeps the same URL and QR image. Open workspaces refresh every five seconds. The server checks permissions before storing the PDF and again when enqueuing. A restriction or revocation leaves previously accepted jobs in the queue.
+Editing the permissions keeps the same URL and QR image. Open workspaces refresh every five seconds. The server checks permissions before storing the PDF and again when enqueuing. A restriction or revocation leaves previously accepted jobs in the queue.
 
 Word input is `.docx`. Convert legacy `.doc` first. PDF, PNG, JPEG and WebP inputs offer paper, orientation and page selection. They use one single-sided copy. DOCX adds margins, copies, duplex and color controls. Monochrome-only devices use their driver default. Color-capable devices receive an explicit color or monochrome request. The client does not convert the PDF to grayscale. Check the printer's driver and default settings if physical output differs.
 
@@ -218,7 +233,7 @@ Test at least two stations before rollout. Send distinguishable documents to dif
 
 Open **Print queue** for pending, downloading, printing and review jobs in submission order. Match the job number to **Job history** on the station. For jobs awaiting review, open the **…** menu on the row to choose **Mark printed**, **Requeue** or **Cancel job**. Check the physical printer before confirming any manual action.
 
-**Print history** lists all submissions in reverse order, 25 per page. Each record keeps the public printer name at submission. Use **Job details** for the status, timestamps and source information, or **Document preview** to inspect the submitted PDF. Rows with three or more actions group them under **…**. The finish time records the server's first terminal transition, including failure or cancellation. Timestamps use the administrator's local time. A submission's time zone is shown separately. Earlier records may lack the finish time and visitor information.
+**Print history** lists all submissions in reverse order, 25 per page. Each record keeps the public printer name at submission. Use **Job details** for the status, timestamps and source information, or **Document preview** to inspect the submitted PDF. Rows with three or more actions group them under **…**. The finish time records the server's first terminal transition, including failure or cancellation. Timestamps use the administrator's local time. A submission's time zone is shown separately.
 
 PostgreSQL assigns work in FIFO order per device. A blocked job holds subsequent work on that station, including its other local printers. Other stations continue independently. A job keeps its chosen destination. Renaming the public label does not reroute it. Renaming a Windows queue creates a new directory entry. Changing the local device name requires a new key. Drain or cancel old work before changing either identifier.
 
@@ -237,43 +252,51 @@ After an interrupted submission, SQLite replays saved outcomes to the original s
 
 ## 7. Backup, restore and rollback
 
-Compose uses three named volumes. `data` holds `/data/postgres` and `/data/rustfs`, `certificates` holds Caddy keys and certificates, and `config` holds gateway state. The default project name is `x-printer-vps`. Keep the project name stable across upgrades. `docker compose down -v` removes persistent volumes and can destroy the entire deployment.
+The production project name is `x-printer`. Keep it stable across upgrades. The four named volumes are `database`, `objects`, `certificates` and `config`. `docker compose down -v` can destroy the entire deployment. Store backups away from the checkout. Protect `.env`, TLS keys and documents as sensitive data.
 
-### Cold backup
+### Backup during maintenance
 
-Disable QR codes temporarily and drain all work. Pause stations. Take the database and object store together so that job records match their PDFs. The commands below use a stopped server and stream a tar archive to a private folder outside the checkout.
+Disable print links, drain the queues and pause all stations. Stop ingress and Web before taking the logical database dump so that the object store and the job records stay in sync. Copy any optional `fonts/` files separately.
 
 ```sh
 set -eu
 umask 077
 backup="$HOME/x-printer-backups/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$backup"
-cp .env compose.yaml deploy/Caddyfile "$backup/"
+cp .env docker-compose.yaml deploy/Caddyfile deploy/init.sql "$backup/"
 docker compose images > "$backup/images.txt"
+docker compose stop caddy x-printer
+docker compose exec -T postgres pg_dump -U xprinter -d xprinter -Fc > "$backup/database.dump"
 docker compose stop
-PULL_POLICY=never docker compose run --rm -T --no-deps --entrypoint tar server -C /data -cf - . > "$backup/data.tar"
-docker compose run --rm -T --no-deps --entrypoint tar gateway -C /data -cf - . > "$backup/certificates.tar"
-docker compose run --rm -T --no-deps --entrypoint tar gateway -C /config -cf - . > "$backup/config.tar"
-(cd "$backup" && sha256sum *.tar > SHA256SUMS && tar -tf data.tar > contents.txt)
+docker compose run --rm -T --no-deps --entrypoint tar rustfs -C /data -cf - . > "$backup/objects.tar"
+docker compose run --rm -T --no-deps --entrypoint tar caddy -C /data -cf - . > "$backup/certificates.tar"
+docker compose run --rm -T --no-deps --entrypoint tar caddy -C /config -cf - . > "$backup/config.tar"
+(cd "$backup" && sha256sum database.dump *.tar > SHA256SUMS)
 docker compose up -d --wait
 bash deploy/verify.sh
 ```
 
-Check the archive list for `postgres` and `rustfs`. Record the release commit and image digest alongside the backup. Encrypt the entire backup before copying it off-host. It contains private documents, credentials and TLS keys. If a backup command fails after the stop, restart the existing deployment with `docker compose up -d --wait` and investigate. Resume the stations and re-enable QR codes only after a successful check.
+Record the release commit and image digests alongside the backup. Encrypt the entire backup before copying it off-host. If a backup command fails, keep the original volumes and restart the existing deployment with `docker compose up -d --wait`. Resume the stations and re-enable links only after a successful check.
 
 ### Restore into empty volumes
 
-Use a clean recovery host or a separate project with empty volumes. Keep the old installation stopped and the stations disconnected. Use the same release, PostgreSQL major version, bucket name and credentials that produced the backup. Restore `.env` with mode `600`, `compose.yaml` and `deploy/Caddyfile`. Prepare the matching image with `docker compose build server` for a source release or `docker compose pull server` for GHCR. Run `docker compose pull gateway`. Adjust `backup` to the actual archive directory. The following commands refuse to extract over existing data.
+Use a clean recovery host or an unused project with empty volumes. Keep all stations disconnected. Restore the matching release checkout and `.env` with mode `600`. PostgreSQL initializes the application role first. Restore the database and objects before starting Web, which would otherwise initialize a fresh application. Adjust `backup` to the archive directory. The checks below reject existing application tables and nonempty storage.
 
 ```sh
 set -eu
 backup="$HOME/x-printer-backups/REPLACE_WITH_TIMESTAMP"
 (cd "$backup" && sha256sum -c SHA256SUMS)
-PULL_POLICY=never docker compose run --rm -T --no-deps --entrypoint sh server \
-  -ec 'test -z "$(ls -A /data)" && tar -C /data -xf -' < "$backup/data.tar"
-docker compose run --rm -T --no-deps --entrypoint sh gateway \
+docker compose up -d --wait postgres
+tables=$(docker compose exec -T postgres psql -XAtw -U xprinter -d xprinter \
+  -c "SELECT count(*) FROM pg_tables WHERE schemaname IN ('public','drizzle')")
+test "$tables" = 0
+docker compose exec -T postgres pg_restore -U xprinter -d xprinter --single-transaction \
+  --no-owner --no-acl < "$backup/database.dump"
+docker compose run --rm -T --no-deps --entrypoint sh rustfs \
+  -ec 'test -z "$(find /data ! -type d -print)" && tar -C /data -xf -' < "$backup/objects.tar"
+docker compose run --rm -T --no-deps --entrypoint sh caddy \
   -ec 'test -z "$(find /data ! -type d -print)" && tar -C /data -xf -' < "$backup/certificates.tar"
-docker compose run --rm -T --no-deps --entrypoint sh gateway \
+docker compose run --rm -T --no-deps --entrypoint sh caddy \
   -ec 'test -z "$(find /config ! -type d -print)" && tar -C /config -xf -' < "$backup/config.tar"
 docker compose up -d --wait
 bash deploy/verify.sh
@@ -283,13 +306,9 @@ Verify the administrator login, printer names, QR validity and historical jobs. 
 
 ### Upgrade or roll back
 
-Before upgrading, drain the queues, take a cold backup and keep the previous release and environment file. Older jobs without a destination ID cannot be safely assigned to a location. Cancel such jobs and have users resubmit them to an explicit destination. Deploy the new checkout or pinned image, run the startup and verification commands, then upgrade one Windows station at a time. Compare a test print before expanding the rollout.
+Before upgrading, drain the queues, take a maintenance backup and keep the matching release and environment file. Deploy the new checkout or pinned image, run the startup and verification commands, then upgrade one Windows station at a time. Compare a test print before expanding the rollout.
 
-**PostgreSQL migrations** ship in the server image. At startup the Web service takes a database lock and applies pending Drizzle migrations before accepting requests. Compose requires no extra migration command. The first upgrade adopts the existing printing and Better Auth tables. It keeps administrators, passwords and sessions. PostgreSQL records applied migrations in `drizzle.__drizzle_migrations`. If startup fails, inspect `docker compose logs server`, correct the cause and restart the service. Leave the migration journal intact.
-
-**Upgrading printer settings** keeps pairing keys, QR assignments and historical job names. Review device labels before upgrading because each single-printer station now uses its label as the public printer name. Queues on a previously disabled station stay disabled. Multi-printer stations keep their existing queue labels. If a name change would conflict with another enabled printer, the affected printer stays disabled until you give it a unique label and choose **Enable**.
-
-**Upgrading from the shared token** requires a one-time change on every station. Remove `DEVICE_TOKEN` from the server environment. The server ignores it even if present. In **Printer setup**, select **Generate key** for each existing device marked **Awaiting authorization**. Keep the local device and Windows queue names unchanged. Update its Windows settings or headless environment, reconnect and verify the next report. Creating a new device would leave the original assignments behind.
+**PostgreSQL migrations** ship in the Web image. The initial migration requires an empty database. At startup Web takes a database lock and applies pending Drizzle migrations before accepting requests. PostgreSQL records them in `drizzle.__drizzle_migrations`. If startup fails, inspect `docker compose logs x-printer`, correct the cause and restart the service. Leave the migration journal intact.
 
 If the new release fails and the schema is compatible, restore the previous checkout and image reference and start Compose again. If migrations changed compatibility, restore the matching backup into fresh volumes. Never run two active servers with the same public identity. Never reuse a PostgreSQL data directory across incompatible major versions.
 
@@ -297,8 +316,8 @@ If the new release fails and the schema is compatible, restore the previous chec
 
 | Symptom | Check |
 | --- | --- |
-| Server restarts repeatedly | Run `docker compose logs --tail=100 server`. Check required values, disk space, existing database password and access to the volume. A second instance cannot own `/data`. |
-| HTTPS unavailable | Inspect `docker compose logs --tail=100 gateway`, DNS, both firewalls, port conflicts and system time. Check that IPv6 reaches the same host. |
+| Web restarts or fails to start | Run `docker compose ps` and `docker compose logs --tail=100 x-printer postgres rustfs`. Check disk space, database credentials and S3 access. Verify that `deploy/init.sql` was readable when the database was initialized. |
+| HTTPS unavailable | Inspect `docker compose logs --tail=100 caddy`, DNS, both firewalls, port conflicts and system time. Check that IPv6 reaches the same host. |
 | Admin login fails after editing `.env` | Use the original account created on the first boot. Check the configured HTTPS origin. Preserve the existing volume. |
 | No printer in the dashboard | Check the station's origin, authorization, local selection and Windows spooler. Check that a compatible driver is installed for that account. |
 | Check device name and token | Check the original local name and key. If needed, regenerate the key in **Printer setup**, update the Windows client and click **Save and enable**. |

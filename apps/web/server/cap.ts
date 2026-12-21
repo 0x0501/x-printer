@@ -1,4 +1,6 @@
 import Cap from "@cap.js/server"
+import wasmFile from "@cap.js/wasm/browser/cap_wasm_bg.wasm" with { type: "file" }
+import widgetSource from "@cap.js/widget" with { type: "text" }
 import { z } from "zod"
 
 const challengeCount = 50
@@ -45,9 +47,8 @@ const cap = new Cap({
 })
 
 const wasmPath = "/api/cap/cap_wasm_bg.wasm"
-const wasm = Bun.file(require.resolve("@cap.js/wasm/browser/cap_wasm_bg.wasm"))
-const widget = `window.CAP_CUSTOM_WASM_URL = "${wasmPath}";\n` +
-  await Bun.file(require.resolve("@cap.js/widget")).text()
+const wasm = Bun.file(wasmFile)
+const widget = `window.CAP_CUSTOM_WASM_URL = "${wasmPath}";\n${widgetSource}`
 
 export async function verifyCap(token: string): Promise<boolean> {
   if (typeof token !== "string" || !/^[0-9a-f]{16}:[0-9a-f]{30}$/.test(token)) return false

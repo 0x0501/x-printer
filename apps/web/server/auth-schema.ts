@@ -18,45 +18,57 @@ export const user = pgTable("user", {
   banExpires: instant("banExpires")
 })
 
-export const session = pgTable("session", {
-  id: text().primaryKey(),
-  expiresAt: instant("expiresAt").notNull(),
-  token: text().notNull().unique("session_token_key"),
-  createdAt: instant("createdAt").notNull().defaultNow(),
-  updatedAt: instant("updatedAt").notNull(),
-  ipAddress: text(),
-  userAgent: text(),
-  userId: text().notNull(),
-  impersonatedBy: text()
-}, table => [
-  foreignKey({ name: "session_userId_fkey", columns: [table.userId], foreignColumns: [user.id] }).onDelete("cascade"),
-  index("session_userId_idx").on(table.userId)
-])
+export const session = pgTable(
+  "session",
+  {
+    id: text().primaryKey(),
+    expiresAt: instant("expiresAt").notNull(),
+    token: text().notNull().unique("session_token_key"),
+    createdAt: instant("createdAt").notNull().defaultNow(),
+    updatedAt: instant("updatedAt").notNull(),
+    ipAddress: text(),
+    userAgent: text(),
+    userId: text().notNull(),
+    impersonatedBy: text()
+  },
+  table => [
+    foreignKey({ name: "session_userId_fkey", columns: [table.userId], foreignColumns: [user.id] }).onDelete("cascade"),
+    index("session_userId_idx").on(table.userId)
+  ]
+)
 
-export const account = pgTable("account", {
-  id: text().primaryKey(),
-  accountId: text().notNull(),
-  providerId: text().notNull(),
-  userId: text().notNull(),
-  accessToken: text(),
-  refreshToken: text(),
-  idToken: text(),
-  accessTokenExpiresAt: instant("accessTokenExpiresAt"),
-  refreshTokenExpiresAt: instant("refreshTokenExpiresAt"),
-  scope: text(),
-  password: text(),
-  createdAt: instant("createdAt").notNull().defaultNow(),
-  updatedAt: instant("updatedAt").notNull()
-}, table => [
-  foreignKey({ name: "account_userId_fkey", columns: [table.userId], foreignColumns: [user.id] }).onDelete("cascade"),
-  index("account_userId_idx").on(table.userId)
-])
+export const account = pgTable(
+  "account",
+  {
+    id: text().primaryKey(),
+    accountId: text().notNull(),
+    providerId: text().notNull(),
+    userId: text().notNull(),
+    accessToken: text(),
+    refreshToken: text(),
+    idToken: text(),
+    accessTokenExpiresAt: instant("accessTokenExpiresAt"),
+    refreshTokenExpiresAt: instant("refreshTokenExpiresAt"),
+    scope: text(),
+    password: text(),
+    createdAt: instant("createdAt").notNull().defaultNow(),
+    updatedAt: instant("updatedAt").notNull()
+  },
+  table => [
+    foreignKey({ name: "account_userId_fkey", columns: [table.userId], foreignColumns: [user.id] }).onDelete("cascade"),
+    index("account_userId_idx").on(table.userId)
+  ]
+)
 
-export const verification = pgTable("verification", {
-  id: text().primaryKey(),
-  identifier: text().notNull(),
-  value: text().notNull(),
-  expiresAt: instant("expiresAt").notNull(),
-  createdAt: instant("createdAt").notNull().defaultNow(),
-  updatedAt: instant("updatedAt").notNull().defaultNow()
-}, table => [index("verification_identifier_idx").on(table.identifier)])
+export const verification = pgTable(
+  "verification",
+  {
+    id: text().primaryKey(),
+    identifier: text().notNull(),
+    value: text().notNull(),
+    expiresAt: instant("expiresAt").notNull(),
+    createdAt: instant("createdAt").notNull().defaultNow(),
+    updatedAt: instant("updatedAt").notNull().defaultNow()
+  },
+  table => [index("verification_identifier_idx").on(table.identifier)]
+)

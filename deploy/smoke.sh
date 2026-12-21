@@ -1,68 +1,86 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
-image=${1:?Pass the local image name}
-secret=$(openssl rand -hex 24)
-volume=$(docker volume create)
+export X_PRINTER_IMAGE=${1:?Pass the local Web image name}
+export COMPOSE_PROJECT_NAME="xp-smoke-$(openssl rand -hex 6)"
+export COMPOSE_FILE="docker-compose.yaml${2:+,$2}" COMPOSE_PATH_SEPARATOR=, COMPOSE_DISABLE_ENV_FILE=1
+export PULL_POLICY=never DOMAIN=localhost GATEWAY_SCHEME=https
+export HTTP_BIND=127.0.0.1: HTTPS_BIND=127.0.0.1:
+export ADMIN_USERNAME=smoke S3_ACCESS_KEY_ID=xprinter S3_BUCKET=smoke S3_REGION=us-east-1
+ADMIN_PASSWORD=$(openssl rand -hex 24)
+BETTER_AUTH_SECRET=$(openssl rand -hex 32)
+POSTGRES_PASSWORD="test@:/$(openssl rand -hex 24)"
+S3_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
+export ADMIN_PASSWORD BETTER_AUTH_SECRET POSTGRES_PASSWORD S3_SECRET_ACCESS_KEY
+
 cleanup() {
-    if [[ -n ${container:-} ]]; then
-        if [[ $1 != 0 ]]; then docker logs --tail 60 "$container"; fi
-        docker rm -f "$container" >/dev/null
-    fi
-    docker volume rm "$volume" >/dev/null
+    if [[ $1 != 0 ]]; then docker compose logs --tail=30; fi
+    docker compose down -v
 }
 trap 'cleanup "$?"' EXIT
 
-start() {
-    container=$(docker run -d --volume "$volume:/data" --health-interval 2s \
-        -e APP_URL=http://localhost:3000 -e ADMIN_USERNAME=admin -e ADMIN_PASSWORD="$secret" \
-        -e BETTER_AUTH_SECRET="$secret" -e POSTGRES_PASSWORD="$secret" \
-        -e S3_BUCKET=smoke -e S3_ACCESS_KEY_ID=xprinter -e S3_SECRET_ACCESS_KEY="$secret" "$image")
-    local deadline=$((SECONDS + 120))
-    while (( SECONDS < deadline )); do
-        case $(docker inspect -f '{{.State.Status}}:{{.State.Health.Status}}' "$container") in
-            running:healthy) return 0 ;;
-            running:starting) sleep 1 ;;
-            *) return 1 ;;
-        esac
-    done
-    return 1
-}
-
 sql() {
-    docker exec -e PGPASSWORD="$secret" "$container" psql -XAtw -h 127.0.0.1 -U xprinter -d xprinter -c "$1"
+    docker compose exec -T postgres psql -XAtw -U xprinter -d xprinter -v ON_ERROR_STOP=1 -c "$1" | tr -d '\r'
 }
 
 object() {
-    docker exec "$container" curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 \
-        --variable %S3_ACCESS_KEY_ID --variable %S3_SECRET_ACCESS_KEY \
-        --expand-user '{{S3_ACCESS_KEY_ID}}:{{S3_SECRET_ACCESS_KEY}}' \
+    docker compose exec -T rustfs curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 \
+        --variable %RUSTFS_ACCESS_KEY --variable %RUSTFS_SECRET_KEY \
+        --expand-user '{{RUSTFS_ACCESS_KEY}}:{{RUSTFS_SECRET_KEY}}' \
         "$@" http://127.0.0.1:9000/smoke/probe
 }
 
+start() {
+    docker compose up --no-build -d --wait --wait-timeout 150
+    [[ $(docker compose ps --services --status running | wc -l) -eq 4 ]]
+}
+
 start
-for route in / /admin /jobs; do
-    docker exec "$container" curl -fsS "http://127.0.0.1:3000$route" | grep -F '<title>X Printer</title>' >/dev/null
+bash deploy/verify.sh
+for service in x-printer postgres rustfs; do
+    [[ -z $(docker port "$(docker compose ps -q "$service" | tr -d '\r')") ]]
 done
-for icon in app-icon.png favicon.png; do
-    [[ $(docker exec "$container" curl -fsS -o /dev/null -w '%{content_type}' "http://127.0.0.1:3000/$icon") == image/png ]]
-done
-docker exec "$container" curl -fsS -o /dev/null http://127.0.0.1:3000/api/cap/widget.js
-docker exec "$container" curl -fsS -o /dev/null http://127.0.0.1:3000/api/cap/cap_wasm_bg.wasm
+[[ $(sql "SELECT rolsuper FROM pg_roles WHERE rolname=current_user") == f ]]
+[[ $(docker compose exec -T postgres psql -XAtw -U postgres -c "SELECT rolpassword IS NULL FROM pg_authid WHERE rolname='postgres'" | tr -d '\r') == t ]]
+docker compose exec -T x-printer bun - <<'JS'
+import assert from "node:assert/strict"
+const base = "http://127.0.0.1:3000"
+const login = await fetch(base + "/api/auth/sign-in/username", {
+  method: "POST", headers: { "Content-Type": "application/json", Origin: process.env.APP_URL },
+  body: JSON.stringify({ username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD })
+})
+assert.equal(login.status, 200)
+const cookie = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ")
+const device = await fetch(base + "/api/admin/devices", {
+  method: "POST", headers: { "Content-Type": "application/json", cookie },
+  body: JSON.stringify({ remark: "Smoke station" })
+})
+assert.equal(device.status, 200)
+const { token } = await device.json()
+const socket = new WebSocket("ws://127.0.0.1:3000/api/device/ws", { headers: { Authorization: `Bearer ${token}` } })
+await new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error("Missing station wake")), 5000)
+  socket.onmessage = message => {
+    clearTimeout(timer)
+    assert.equal(message.data, "wake")
+    socket.close()
+    resolve()
+  }
+  socket.onerror = reject
+})
+JS
+echo 'PASS private services, database privileges, login, pairing and WebSocket wake'
+
 history_query='SELECT string_agg(hash, chr(44) ORDER BY id) FROM drizzle.__drizzle_migrations'
 admin_query="SELECT id FROM \"user\" WHERE role='admin'"
 migrations=$(sql "$history_query")
 admin_id=$(sql "$admin_query")
 [[ -n $migrations && -n $admin_id ]]
-sql "CREATE TABLE smoke AS SELECT 42 AS value"
 object -X PUT --data 'persistent'
-docker stop -t 30 "$container"
-[[ $(docker inspect -f '{{.State.ExitCode}}' "$container") == 0 ]]
-docker rm "$container"
+docker compose down
 start
 [[ $(sql "$history_query") == "$migrations" ]]
 [[ $(sql "$admin_query") == "$admin_id" ]]
-[[ $(sql 'SELECT value FROM smoke') == 42 ]]
+[[ $(sql 'SELECT count(*) FROM devices') == 1 ]]
 [[ $(object) == persistent ]]
-docker exec "$container" pkill -TERM -x rustfs
-[[ $(timeout 30 docker wait "$container") == 1 ]]
+echo 'PASS migration journal, account, device and object persistence after recreation'

@@ -11,33 +11,33 @@ const buttonVariants = cva(
         default: "bg-primary text-primary-foreground hover:bg-primary-hover",
         destructive:
           "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40",
-        outline:
-          "border bg-background shadow-xs hover:bg-muted hover:text-foreground",
-        secondary:
-          "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        ghost:
-          "hover:bg-muted hover:text-foreground",
+        outline: "border bg-background shadow-xs hover:bg-muted hover:text-foreground",
+        ghost: "hover:bg-muted hover:text-foreground"
       },
       size: {
         icon: "size-9",
         "icon-sm": "size-8",
-        sm: "h-8 gap-1.5 px-3 has-[>svg]:px-2.5 text-[13px] font-medium whitespace-nowrap",
-      },
+        sm: "h-8 gap-1.5 px-3 has-[>svg]:px-2.5 text-[13px] font-medium whitespace-nowrap"
+      }
     },
     defaultVariants: {
       variant: "default",
-      size: "icon-sm",
-    },
+      size: "icon-sm"
+    }
   }
 )
 
 function Hint({ label, children }: { label: string; children: React.ReactElement }) {
-  return <Tooltip.Root>
-    <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
-    <Tooltip.Portal>
-      <Tooltip.Content className="action-tip" sideOffset={8} collisionPadding={8}>{label}</Tooltip.Content>
-    </Tooltip.Portal>
-  </Tooltip.Root>
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="action-tip" sideOffset={8} collisionPadding={8}>
+          {label}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  )
 }
 
 function Button({
@@ -56,7 +56,7 @@ function Button({
     caption?: boolean
   }) {
   const Comp = asChild ? Slot.Root : "button"
-  const buttonSize = caption ? "sm" : size ?? "icon-sm"
+  const buttonSize = caption ? "sm" : (size ?? "icon-sm")
   const control = (
     <Comp
       aria-label={label}
@@ -67,7 +67,14 @@ function Button({
       className={cn(buttonVariants({ variant, size: buttonSize, className }))}
       {...props}
     >
-      {caption ? <>{children}<span>{label}</span></> : children}
+      {caption ? (
+        <>
+          {children}
+          <span>{label}</span>
+        </>
+      ) : (
+        children
+      )}
     </Comp>
   )
   if (caption || props.title || props["aria-haspopup"] === "menu") return control

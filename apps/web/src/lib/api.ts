@@ -1,7 +1,12 @@
 import { m } from "@/paraglide/messages.js"
 
 export class ApiError extends Error {
-  constructor(public code: string, public status: number) { super(code) }
+  constructor(
+    public code: string,
+    public status: number
+  ) {
+    super(code)
+  }
 }
 
 export async function request<Result>(path: string, init?: RequestInit): Promise<Result> {
@@ -20,22 +25,38 @@ export function post<Result>(path: string, body: object, method = "POST") {
 export function explain(error: unknown) {
   if (error instanceof ApiError) {
     switch (error.code) {
-      case "pdf": return m.bad_file()
-      case "captcha": return m.verify_again()
-      case "expired": return m.expired()
-      case "rate": return m.rate()
-      case "large": return m.large()
-      case "pages": return m.pages_limit()
-      case "capability": return m.no_mode()
-      case "restricted": return m.restricted()
-      case "duplicate_name": return m.duplicate_name()
-      case "duplicate_device": return m.duplicate_device()
-      case "device_busy": return m.device_busy()
-      case "stale_device": return m.stale_device()
-      case "missing": return m.no_job()
-      case "code_missing": return m.code_missing()
-      case "stale": return m.stale()
-      case "invalid": return m.invalid()
+      case "pdf":
+        return m.bad_file()
+      case "captcha":
+        return m.verify_again()
+      case "expired":
+        return m.expired()
+      case "rate":
+        return m.rate()
+      case "large":
+        return m.large()
+      case "pages":
+        return m.pages_limit()
+      case "capability":
+        return m.no_mode()
+      case "restricted":
+        return m.restricted()
+      case "duplicate_name":
+        return m.duplicate_name()
+      case "duplicate_device":
+        return m.duplicate_device()
+      case "device_busy":
+        return m.device_busy()
+      case "stale_device":
+        return m.stale_device()
+      case "missing":
+        return m.no_job()
+      case "code_missing":
+        return m.code_missing()
+      case "stale":
+        return m.stale()
+      case "invalid":
+        return m.invalid()
     }
   }
   return m.network()

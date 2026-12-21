@@ -4,15 +4,17 @@ Scan a QR code, choose a destination, preview a document, and send it to a Windo
 
 ## Deploy on a VPS
 
-Point a DNS hostname at the server and allow inbound TCP 80 and 443. From a clean copy of the repository, copy `.env.example` to `.env` and set the domain and four independent secrets. Then run
+Use a clean checkout with Docker Engine and Docker Compose 2.23.1 or newer. Point a DNS hostname at the VPS and allow inbound TCP 80 and 443. Copy [`.env.example`](.env.example) to `.env`, set `DOMAIN`, and generate four independent secrets with `openssl rand -hex 32`. From the repository root, run
 
 ```sh
 docker compose up -d --wait
 ```
 
+[`docker-compose.yaml`](docker-compose.yaml) starts the `x-printer` project. Caddy handles HTTPS and WebSockets. The Bun Web container serves TanStack Start, the print API and self-hosted Cap. PostgreSQL and RustFS run in separate containers with separate persistent volumes. Only Caddy publishes ports. Docker builds the Web image by default. No Bun installation is required on the VPS.
+
 Open `https://YOUR_DOMAIN/admin`. In **Printer setup**, choose **Add device**, enter a label and click **Add**. Copy the server URL and pairing key into the Windows app. Keep the default device name, select the local printer and click **Save and enable**. Once it appears online, choose **… → Enable** in Printer setup. Users see the same printer label as administrators. Change the label and health timeout in **Printer settings**. If the station has several printers, configure and enable each on its own row. Under **Print links**, create a QR code for one printer or all enabled printers, choose a color mode and run a test job.
 
-Each station has an independent key. Use its **…** menu to disable printing, regenerate the key, revoke access or delete the printer. Disabling preserves the key. Deletion retires the station and all its queues after outstanding jobs are resolved. Historical jobs remain accessible. When upgrading from a shared `DEVICE_TOKEN`, generate a key on each existing device row before resuming printing. The server ignores the old secret.
+Each station has an independent key. Use its **…** menu to disable printing, regenerate the key, revoke access or delete the printer. Disabling preserves the key. Deletion retires the station and all its queues after outstanding jobs are resolved. Historical jobs remain accessible.
 
 **Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview the submitted PDF in either view. Public job lookup never returns visitor metadata or file access.
 
@@ -34,7 +36,7 @@ The [deployment guide](deploy/README.md) covers configuration, updates, backups,
 | `apps/native` | Windows controller, view, worker, printer adapter, storage and startup |
 | `apps/native/internal/controls` | MyGo layout tokens, buttons and Lucide rendering |
 | `apps/native/assets` | Embedded translations, Lucide paths, PNGs and Windows icon |
-| `deploy` | VPS guide, gateway, startup scripts and deployment checks |
+| `deploy` | VPS guide, Caddy routes, PostgreSQL role initialization and deployment checks |
 
 ## Design and icons
 
@@ -46,7 +48,7 @@ Web and Windows use a 4-unit spacing scale. Use 4 for closely associated text, 8
 
 Captioned actions use shadcn New York small button spacing on both platforms. The button is 32 units tall with 10 units of horizontal padding and a 6-unit gap between icon and label. Mobile Web extends the button hit area to 44 pixels and uses 40-pixel form controls. Keep the icon and label inside one clickable button. Show one or two row actions directly and group three or more in a single menu.
 
-Navigation, document previews, job state updates and keyboard focus change in place. Pointer-opened menus expand from their trigger, while dialogs fade in without moving. Reduced motion keeps color and opacity feedback. The [interaction audit](plans/README.md) records the decisions and verification steps.
+Navigation, document previews, job state updates and keyboard focus change in place. Pointer-opened menus expand from their trigger, while dialogs fade in without moving. Reduced motion keeps color and opacity feedback.
 
 After changing `assets/brand/app-icon.svg` or the Lucide selection in `apps/web/scripts/icons.tsx`, run `bun run icons` at the root and include the generated resources with the change. The script renders the same SVG at nine sizes for the Windows ICO, produces separate PNGs for the tray, window and browser, and serializes the Lucide components for MyGo. The Go release build consumes the generated files directly.
 
@@ -56,7 +58,7 @@ Windows uses the ICO for the executable. For the running app, Go resamples the 2
 
 - The Windows x64 download is `x-printer.exe`. One Go application runs the frameless MyGo window, tray, goprint worker and SQLite outbox. Windows DPAPI protects the saved settings. The app connects outbound and listens on no local HTTP port.
 - The Web application uses TanStack Start, React, TanStack Query, Zustand, Tailwind CSS, shadcn components and Paraglide. The default locale is Simplified Chinese. English is available from the header. Both clients use Lucide icons.
-- Bun hosts the API, Better Auth, self-hosted Cap, WebSockets and in-memory rate limits. PostgreSQL and Drizzle hold the authoritative queue. RustFS holds private PDF objects. The VPS image contains all three services. Caddy handles public HTTPS.
+- `apps/web/server.ts` uses the [TanStack Start Bun runtime](https://tanstack.com/start/latest/docs/framework/react/guide/hosting) with `Bun.serve`, the built server entry and static client files. The same listener handles Better Auth, Cap, WebSockets and in-memory rate limits. PostgreSQL and Drizzle hold the authoritative queue. RustFS holds private PDFs.
 
 | Input | Browser processing | Available settings |
 | --- | --- | --- |
@@ -76,7 +78,7 @@ PDF and image jobs use one single-sided copy, monochrome by default and color on
 
 ### Word fonts and PDF output
 
-To provide more fonts, put standalone `.ttf` files directly in `fonts/` at the repository root, beside `compose.yaml`. Include separate regular, bold, italic and bold italic faces where available. Restart Bun after changing the files. The server reads family names and styles from the files. No manifest or frontend rebuild is needed. Git ignores this directory. Only provide fonts you may distribute to browsers and embed in PDFs. See [deploying optional fonts](deploy/README.md#optional-document-fonts).
+To provide more fonts, put standalone `.ttf` files directly in `fonts/` at the repository root, beside `docker-compose.yaml`. Include separate regular, bold, italic and bold italic faces where available. Restart Bun after changing the files. The server reads family names and styles from the files. No manifest or frontend rebuild is needed. Git ignores this directory. Only provide fonts you may distribute to browsers and embed in PDFs. See [deploying optional fonts](deploy/README.md#optional-document-fonts).
 
 Opening a DOCX starts a preview. X Printer resolves the imported font names, including localized aliases, and downloads the required faces in parallel. The editor measures and paginates the document again before enabling editing and submission. Searching the font menu does not download the catalogue's font files.
 
@@ -93,12 +95,16 @@ Use a separate checkout for development. The development and production environm
 ```powershell
 bun install --frozen-lockfile
 bun run setup
-docker compose -f compose.dev.yaml up -d --wait
+docker compose -f docker-compose.dev.yaml up -d --wait
 bun run build
 bun run start
 ```
 
-`bun run setup` creates `.env` from `.env.dev.example` with random secrets. It will not overwrite an existing file. The development stack only starts PostgreSQL and RustFS, bound to loopback. Open `http://localhost:3000/admin` and use the generated credentials. Rebuild and restart the server after changing the frontend. For a separate phone or Windows machine, use a reachable origin and signed download endpoint. The production Compose stack handles both from one domain.
+`bun run setup` creates `.env` from [`.env.dev.example`](.env.dev.example) with random secrets. It will not overwrite an existing file. The `x-printer-dev` project starts PostgreSQL and RustFS on loopback. Open `http://localhost:3000/admin` and use the generated credentials. Rebuild and restart the server after changing the frontend. For a separate phone or Windows machine, use a reachable origin and signed download endpoint. The production Compose stack handles both from one domain.
+
+### Code quality
+
+Run `bun run fmt` to format authored TypeScript, React, CSS and configuration files with Oxfmt. Run `bun run lint:fix` to apply safe Oxlint fixes and review the diff. `bun run fmt:check` and `bun run lint` are read-only CI checks. Generated routes, translations, Drizzle history, native assets and local test data are excluded. Use `gofmt` for Go sources.
 
 ### PostgreSQL migrations
 
@@ -114,7 +120,7 @@ bun run db:migrate
 
 Review the generated SQL before applying it. Commit the schema, SQL, snapshots and journal in `apps/web/drizzle` together. For a data-only change, run `bun run db:generate --custom --name=describe_the_backfill` and fill in the new SQL file. Add a new migration for each subsequent change. Keep applied files immutable.
 
-Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. Web startup runs the same Drizzle migrator before creating the first administrator or serving requests. The first migration also adopts existing PostgreSQL installations. The second transfers the former device access flag to individual printers and unifies printer labels.
+Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. Start with an empty database for `0000_initial.sql`. Web startup runs the same Drizzle migrator before creating the first administrator or serving requests.
 
 ### Windows development
 
@@ -155,6 +161,8 @@ Start the development services and build Web first. The full E2E suite uses Wind
 
 ```powershell
 bun run check
+bun run fmt:check
+bun run lint
 bun run e2e
 bun run e2e --edge
 bun run e2e:native
@@ -177,4 +185,4 @@ Two MyGo tray clients use independent credentials and SQLite files. The default 
 
 After a release build, run `$env:X_PRINTER_TEST_SUPERVISOR = "1"` and `go test -run TestSupervisor -count=1 .` in `apps/native` to exercise crash recovery. The test copies the release into an isolated profile, stops its child and waits for the replacement's heartbeat. It does not register a startup entry.
 
-GitHub Actions builds the Windows executable and tests the server image before publishing it to GHCR on default-branch or version-tag pushes. See `.github/workflows/` for the release jobs.
+GitHub Actions builds the Windows executable and tests the Compose deployment before publishing the Web image to GHCR on default-branch or version-tag pushes. To reproduce the deployment check, run `docker build -t x-printer:ci .` and `bash deploy/smoke.sh x-printer:ci`. The script creates a disposable project with random loopback ports and removes its test volumes on exit.

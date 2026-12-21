@@ -60,13 +60,6 @@ func openStore(path string) (*store, error) {
 		PRIMARY KEY(origin, device, job, lease)
 	);
 	CREATE INDEX IF NOT EXISTS unreported ON outbox(origin, device) WHERE receipt IS NULL;`)
-	var hasPrinter bool
-	if err == nil {
-		err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name = 'printer')").Scan(&hasPrinter)
-	}
-	if err == nil && !hasPrinter {
-		_, err = db.Exec("ALTER TABLE outbox ADD COLUMN printer TEXT NOT NULL DEFAULT ''")
-	}
 	if err != nil {
 		local.close()
 		return nil, err

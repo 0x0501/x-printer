@@ -2,7 +2,27 @@ import assert from "node:assert/strict"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import { Resvg } from "@resvg/resvg-js"
-import { Check, Copy, Download, Eye, EyeOff, History, Languages, ListChecks, Minus, Moon, PanelBottomClose, Pause, Play, Printer, Settings2, Square, Sun, SunMoon, X } from "lucide-react"
+import {
+  Check,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  History,
+  Languages,
+  ListChecks,
+  Minus,
+  Moon,
+  PanelBottomClose,
+  Pause,
+  Play,
+  Printer,
+  Settings2,
+  Square,
+  Sun,
+  SunMoon,
+  X
+} from "lucide-react"
 import { renderToStaticMarkup } from "react-dom/server"
 
 const root = resolve(import.meta.dirname, "../../..")
@@ -10,7 +30,8 @@ const native = resolve(root, "apps/native/assets")
 const web = resolve(root, "apps/web/public")
 await mkdir(native, { recursive: true })
 const source = await readFile(resolve(root, "assets/brand/app-icon.svg"))
-const mark = source.toString()
+const mark = source
+  .toString()
   .replace(/width="[^"]+" height="[^"]+" viewBox="[^"]+"/, 'width="24" height="24" viewBox="139 149 976 976"')
   .replace(/\s*<rect[^>]+\/>/, "")
 const preview = new Resvg(mark).render()
@@ -44,6 +65,26 @@ await writeFile(resolve(native, "tray.png"), images[sizes.indexOf(32)])
 await writeFile(resolve(web, "app-icon.png"), images.at(-1)!)
 await writeFile(resolve(web, "favicon.png"), images[sizes.indexOf(32)])
 
-const icons = { Check, Copy, Download, Eye, EyeOff, History, Languages, ListChecks, Minus, Moon, PanelBottomClose, Pause, Play, Printer, Settings2, Square, Sun, SunMoon, X }
+const icons = {
+  Check,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  History,
+  Languages,
+  ListChecks,
+  Minus,
+  Moon,
+  PanelBottomClose,
+  Pause,
+  Play,
+  Printer,
+  Settings2,
+  Square,
+  Sun,
+  SunMoon,
+  X
+}
 const svg = Object.entries(icons).map(([name, Icon]) => [name, renderToStaticMarkup(<Icon strokeWidth={1.75} />)])
 await writeFile(resolve(native, "lucide.json"), JSON.stringify(Object.fromEntries(svg), null, 2) + "\n")

@@ -6,11 +6,23 @@ import { Dialog, DialogContent, DialogTitle } from "./ui/dialog"
 import { Input } from "./ui/input"
 
 export function Busy() {
-  return <div className="flex items-center justify-center gap-2 py-12 text-muted-foreground" role="status"><LoaderCircle className="animate-spin" size={20} />{m.loading()}</div>
+  return (
+    <div className="flex items-center justify-center gap-2 py-12 text-muted-foreground" role="status">
+      <LoaderCircle className="animate-spin" size={20} />
+      {m.loading()}
+    </div>
+  )
 }
 
 export function ErrorText({ text }: { text?: string }) {
-  return text && <p className="error" role="alert"><CircleAlert size={16} />{text}</p>
+  return (
+    text && (
+      <p className="error" role="alert">
+        <CircleAlert size={16} />
+        {text}
+      </p>
+    )
+  )
 }
 
 export function useCopy(text: string, label: string) {
@@ -36,21 +48,25 @@ export function useCopy(text: string, label: string) {
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
-  const fallback = manual && <Dialog open onOpenChange={setManual}>
-    <DialogContent aria-describedby={undefined}>
-      <DialogTitle>{label}</DialogTitle>
-      <Input aria-label={label} value={text} readOnly onFocus={event => event.currentTarget.select()} />
-    </DialogContent>
-  </Dialog>
+  const fallback = manual && (
+    <Dialog open onOpenChange={setManual}>
+      <DialogContent aria-describedby={undefined}>
+        <DialogTitle>{label}</DialogTitle>
+        <Input aria-label={label} value={text} readOnly onFocus={event => event.currentTarget.select()} />
+      </DialogContent>
+    </Dialog>
+  )
   return { copy, copied, fallback }
 }
 
 export function CopyButton({ text, label = m.copy() }: { text: string; label?: string }) {
   const { copy, copied, fallback } = useCopy(text, label)
-  return <>
-    <Button variant="ghost" label={copied ? m.copied() : label} onClick={copy}>
-      {copied ? <Check className="text-positive" /> : <Copy />}
-    </Button>
-    {fallback}
-  </>
+  return (
+    <>
+      <Button variant="ghost" label={copied ? m.copied() : label} onClick={copy}>
+        {copied ? <Check className="text-positive" /> : <Copy />}
+      </Button>
+      {fallback}
+    </>
+  )
 }

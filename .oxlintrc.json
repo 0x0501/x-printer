@@ -1,0 +1,43 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "eqeqeq": ["error", "always", { "null": "ignore" }],
+    "no-var": "error",
+    "prefer-const": "error",
+    "react/rules-of-hooks": "error",
+    "typescript/consistent-type-imports": ["error", { "fixStyle": "inline-type-imports" }]
+  },
+  "overrides": [
+    {
+      "files": ["apps/web/server/devices.ts", "apps/web/server/visitor.ts", "apps/web/server/trueType.ts"],
+      "rules": { "no-control-regex": "off" }
+    },
+    {
+      "files": [
+        "apps/web/src/components/shell.tsx",
+        "apps/web/src/document/index.tsx",
+        "apps/web/src/features/print/workspace.tsx"
+      ],
+      "rules": { "react/set-state-in-effect": "off" }
+    }
+  ],
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/.mygo/**",
+    "**/.wrangler/**",
+    "**/.tanstack/**",
+    "apps/web/drizzle/**",
+    "apps/web/project.inlang/**",
+    "apps/web/src/paraglide/**",
+    "apps/web/src/routeTree.gen.ts",
+    ".local/**",
+    "verification/**",
+    "fonts/**",
+    "plans/**"
+  ]
+}

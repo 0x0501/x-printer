@@ -1,0 +1,6 @@
+\getenv password POSTGRES_PASSWORD
+BEGIN;
+CREATE ROLE xprinter LOGIN PASSWORD :'password';
+ALTER DATABASE xprinter OWNER TO xprinter;
+ALTER ROLE postgres PASSWORD NULL;
+COMMIT;

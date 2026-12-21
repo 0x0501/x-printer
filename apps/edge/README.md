@@ -1,6 +1,6 @@
 # X Printer Edge
 
-This Cloudflare Worker forwards the public hostname to one private HTTP [VPC Service](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/) through Cloudflare Tunnel. Wrangler deploys the Worker independently of the server image. The Worker requires no environment file or shared origin credential.
+This Cloudflare Worker forwards the public hostname to one private HTTP [VPC Service](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/) through Cloudflare Tunnel. Wrangler deploys the Worker independently of the four services in [`docker-compose.yaml`](../../docker-compose.yaml). The Worker requires no environment file or shared origin credential.
 
 ## Configure Wrangler
 
@@ -32,7 +32,7 @@ Skip login if already authenticated. From `apps/edge`, `bun run deploy` runs `wr
 
 ## Verify
 
-On the VPS, run `docker compose up -d --wait` and `docker compose ps`. For a local tunnel connector, check that the gateway ports are bound to loopback. Run `bash deploy/verify.sh` after the public hostname is ready. It checks HTTPS, health, access controls and signed downloads.
+On the VPS, run `docker compose up -d --wait` and `docker compose ps`. For a local tunnel connector, check that only `caddy` publishes ports and both bindings use loopback. Run `bash deploy/verify.sh` after the public hostname is ready. It checks HTTPS, health, Cap, access controls and signed downloads.
 
 Keep Cloudflare visitor IP headers enabled. Exclude API and signed download paths from caching, URL rewriting and interactive challenges. Submit a document through a dedicated [simulator](../../README.md#simulate-a-printer) link. Check the visitor IP in **Print history**, the PDF in the simulator output directory and the WebSocket status in the client log.
 

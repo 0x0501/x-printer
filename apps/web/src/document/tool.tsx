@@ -1,5 +1,5 @@
-import type { LucideIcon } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import type { LucideIcon } from "lucide-react"
+import { Button } from "@/components/ui/button"
 
 type ToolProps = {
   icon: LucideIcon
@@ -10,8 +10,16 @@ type ToolProps = {
 }
 
 export function Tool({ icon: Icon, label, onClick, pressed, disabled }: ToolProps) {
-  return <Button variant="ghost" label={label} aria-pressed={pressed}
-    disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={onClick}>
-    <Icon />
-  </Button>
+  return (
+    <Button
+      variant="ghost"
+      label={label}
+      aria-pressed={pressed}
+      disabled={disabled}
+      onMouseDown={event => event.preventDefault()}
+      onClick={onClick}
+    >
+      <Icon />
+    </Button>
+  )
 }

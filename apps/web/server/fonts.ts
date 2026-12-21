@@ -41,11 +41,13 @@ export async function fontCatalogue(directory: string) {
     if (path === "/api/fonts") return Response.json(fonts, { headers: { "Cache-Control": "no-store" } })
     const file = files.get(path)
     if (!file || !(await lstat(file).catch(() => null))?.isFile()) return new Response(null, { status: 404 })
-    return new Response(Bun.file(file), { headers: {
-      "Content-Type": "font/ttf",
-      "Cache-Control": "private, max-age=86400",
-      "Cross-Origin-Resource-Policy": "same-origin",
-      "X-Content-Type-Options": "nosniff"
-    } })
+    return new Response(Bun.file(file), {
+      headers: {
+        "Content-Type": "font/ttf",
+        "Cache-Control": "private, max-age=86400",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "X-Content-Type-Options": "nosniff"
+      }
+    })
   }
 }

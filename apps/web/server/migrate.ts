@@ -2,13 +2,13 @@ import { resolve } from "node:path"
 import { drizzle } from "drizzle-orm/postgres-js"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
 import postgres from "postgres"
-import { required } from "./db"
+import { databaseUrl } from "./db"
 
-export async function migrateDatabase() {
-  const client = postgres(required("DATABASE_URL"), { max: 1, onnotice: () => {} })
+export async function migrateDatabase(migrationsFolder = resolve(import.meta.dir, "../drizzle")) {
+  const client = postgres(databaseUrl, { max: 1, onnotice: () => {} })
   try {
     await client`select pg_advisory_lock(hashtext('x-printer.migrations'))`
-    await migrate(drizzle(client), { migrationsFolder: resolve(import.meta.dir, "../drizzle") })
+    await migrate(drizzle(client), { migrationsFolder })
   } finally {
     await client.end()
   }

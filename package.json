@@ -1,7 +1,11 @@
 {
   "name": "x-printer",
   "private": true,
-  "workspaces": ["apps/web", "apps/native", "apps/edge"],
+  "workspaces": [
+    "apps/web",
+    "apps/native",
+    "apps/edge"
+  ],
   "scripts": {
     "setup": "bun scripts/setup.ts",
     "icons": "bun apps/web/scripts/icons.tsx",
@@ -10,6 +14,10 @@
     "db:generate": "bun run --cwd apps/web db:generate",
     "db:check": "bun run --cwd apps/web db:check",
     "db:migrate": "bun run --cwd apps/web db:migrate",
+    "lint": "oxlint --deny-warnings",
+    "lint:fix": "oxlint --fix",
+    "fmt": "oxfmt --write",
+    "fmt:check": "oxfmt --check",
     "check": "bun run --cwd apps/web check && bun run --cwd apps/edge check",
     "edge:deploy": "bun run --cwd apps/edge deploy",
     "edge:dry-run": "bun run --cwd apps/edge dry-run",
@@ -21,6 +29,8 @@
     "e2e:native": "bun run --cwd apps/web e2e --native"
   },
   "devDependencies": {
-    "agent-browser": "latest"
+    "agent-browser": "latest",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0"
   }
 }

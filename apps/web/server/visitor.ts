@@ -3,7 +3,12 @@ import type { JobClient } from "../domain"
 import { HttpError } from "./http"
 
 function text(value: string | null, limit: number) {
-  return value?.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, limit) || null
+  return (
+    value
+      ?.replace(/[\x00-\x1f\x7f]/g, "")
+      .trim()
+      .slice(0, limit) || null
+  )
 }
 
 function region(value: string | null) {
@@ -44,7 +49,9 @@ export function visitor(headers: Headers, remote: string | undefined) {
   if (!ip || ip === "2a06:98c0:3600::103") throw new HttpError(400, "invalid")
   const mac = headers.get("x-printer-edge-mac")
   return {
-    ip, region: region(headers.get("x-printer-edge-region")), timeZone: timeZone(headers.get("x-printer-edge-timezone")),
+    ip,
+    region: region(headers.get("x-printer-edge-region")),
+    timeZone: timeZone(headers.get("x-printer-edge-timezone")),
     mac: mac && /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(mac) ? mac.toUpperCase() : null
   }
 }
@@ -53,15 +60,24 @@ export type Visitor = ReturnType<typeof visitor>
 
 function deviceName(agent: string) {
   const platform = /iPhone|iPad|iPod|Android/i.exec(agent)?.[0] ?? /Windows|CrOS|Macintosh|Linux/i.exec(agent)?.[0]
-  const browser = /Edg(?:A|iOS)?\//.test(agent) ? "Edge" : /Firefox|FxiOS/.test(agent) ? "Firefox"
-    : /Chrome|CriOS/.test(agent) ? "Chrome" : /Safari/.test(agent) ? "Safari" : null
+  const browser = /Edg(?:A|iOS)?\//.test(agent)
+    ? "Edge"
+    : /Firefox|FxiOS/.test(agent)
+      ? "Firefox"
+      : /Chrome|CriOS/.test(agent)
+        ? "Chrome"
+        : /Safari/.test(agent)
+          ? "Safari"
+          : null
   return [platform === "Macintosh" ? "macOS" : platform, browser].filter(Boolean).join(" · ") || null
 }
 
 export function jobClient(headers: Headers, source: Visitor): JobClient {
   const userAgent = text(headers.get("user-agent"), 1024)
   return {
-    ...source, userAgent, device: deviceName(userAgent ?? ""),
+    ...source,
+    userAgent,
+    device: deviceName(userAgent ?? ""),
     timeZone: timeZone(headers.get("x-print-timezone")) ?? source.timeZone,
     locale: text(headers.get("accept-language")?.split(/[,;]/)[0] ?? null, 64)
   }

@@ -36,7 +36,11 @@ const auth = betterAuth({
 export async function initAuth() {
   await db.transaction(async tx => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('x-printer.auth'))`)
-    const [existing] = await tx.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.role, "admin")).limit(1)
+    const [existing] = await tx
+      .select({ id: schema.user.id })
+      .from(schema.user)
+      .where(eq(schema.user.role, "admin"))
+      .limit(1)
     if (existing) return
 
     const name = required("ADMIN_USERNAME")

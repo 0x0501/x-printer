@@ -1,14 +1,14 @@
-import { init, subset } from 'hb-subset-wasm'
-import wasm from 'hb-subset-wasm/hb-subset.wasm?url'
-import type { jsPDF } from 'jspdf'
-import { parseFont, type DocumentFonts, type Face } from './fonts'
-import { MissingGlyphError } from './paper'
+import { init, subset } from "hb-subset-wasm"
+import wasm from "hb-subset-wasm/hb-subset.wasm?url"
+import type { jsPDF } from "jspdf"
+import { parseFont, type DocumentFonts, type Face } from "./fonts"
+import { MissingGlyphError } from "./paper"
 
 let ready: Promise<void> | undefined
 
 async function loadSubsetter() {
   const response = await fetch(wasm)
-  if (!response.ok) throw new Error('Cannot load the font subsetter')
+  if (!response.ok) throw new Error("Cannot load the font subsetter")
   await init(await response.arrayBuffer())
 }
 
@@ -64,7 +64,7 @@ function coverage(cmap: DataView) {
       return !!glyph && ((glyph + cmap.getInt16(deltas + position)) & 0xffff) !== 0
     })
   }
-  if (!formats.length) throw new Error('Missing Unicode character map')
+  if (!formats.length) throw new Error("Missing Unicode character map")
   return (code: number) => formats.some(format => format(code))
 }
 
@@ -84,7 +84,7 @@ const complexTextRanges = [
   [0x1dc0, 0x1dff],
   [0x20d0, 0x20ff],
   [0xfe00, 0xfe2f],
-  [0x1f000, 0x1ffff],
+  [0x1f000, 0x1ffff]
 ] as const
 
 export function requiresRasterText(text: string) {
@@ -97,16 +97,18 @@ export function requiresRasterText(text: string) {
 }
 
 function subsetName(face: Face, index: number) {
-  const prefix = Array.from({ length: 6 }, (_, place) => String.fromCharCode(65 + Math.floor(index / 26 ** place) % 26)).join('')
-  const name = face.family.replace(/[^a-zA-Z0-9-]/g, '') || 'Font'
-  return `${prefix}+${name}${face.weight >= 600 ? 'Bold' : ''}${face.italic ? 'Italic' : ''}`
+  const prefix = Array.from({ length: 6 }, (_, place) =>
+    String.fromCharCode(65 + (Math.floor(index / 26 ** place) % 26))
+  ).join("")
+  const name = face.family.replace(/[^a-zA-Z0-9-]/g, "") || "Font"
+  return `${prefix}+${name}${face.weight >= 600 ? "Bold" : ""}${face.italic ? "Italic" : ""}`
 }
 
 export function pdfFonts(fonts: DocumentFonts) {
   const used = new Map<Face, Embedded>()
   const maps = new Map<Face, (code: number) => boolean>()
   async function spans(font: string, text: string) {
-    const [style, family] = font.split('px ')
+    const [style, family] = font.split("px ")
     const bold = /\bbold\b/.test(style)
     const italic = /\bitalic\b/.test(style)
     const preferred = fonts.match(family, bold, italic)
@@ -122,7 +124,7 @@ export function pdfFonts(fonts: DocumentFonts) {
         if (!face) continue
         if (!maps.has(face)) {
           const buffer = await fonts.bytes(face)
-          maps.set(face, coverage(parseFont(buffer).table('cmap')))
+          maps.set(face, coverage(parseFont(buffer).table("cmap")))
         }
         if (!maps.get(face)!(code)) continue
         let entry = used.get(face)
@@ -144,23 +146,26 @@ export function pdfFonts(fonts: DocumentFonts) {
 
   async function embed(pdf: jsPDF) {
     if (!used.size) return
-    ready ??= loadSubsetter().catch(error => { ready = undefined; throw error })
+    ready ??= loadSubsetter().catch(error => {
+      ready = undefined
+      throw error
+    })
     await ready
     for (const [face, entry] of used) {
       const buffer = await fonts.bytes(face)
       const bytes = await subset(new Uint8Array(buffer), {
         unicodes: [...entry.text].map(character => character.codePointAt(0)!),
         noHinting: true,
-        layoutFeatures: '*',
+        layoutFeatures: "*"
       })
       fonts.signal.throwIfAborted()
       const file = `${entry.id}.ttf`
-      let binary = ''
+      let binary = ""
       for (let offset = 0; offset < bytes.length; offset += 8192) {
         binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192))
       }
       pdf.addFileToVFS(file, btoa(binary))
-      pdf.addFont(file, entry.id, 'normal', undefined, 'Identity-H')
+      pdf.addFont(file, entry.id, "normal", undefined, "Identity-H")
     }
   }
   return { spans, embed }

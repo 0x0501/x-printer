@@ -2,16 +2,25 @@ import assert from "node:assert/strict"
 import { resolve } from "node:path"
 import zh from "../../native/assets/zh.json"
 
-export const folder = resolve("../../.local/e2e", process.argv.includes("--edge") ? "edge" : process.argv.includes("--native") ? "windows" : ".")
+export const folder = resolve(
+  "../../.local/e2e",
+  process.argv.includes("--edge") ? "edge" : process.argv.includes("--native") ? "windows" : "."
+)
 const automation = resolve(folder, "mygo-automation.exe")
 export const nativeExecutable = resolve(folder, "x-printer-test.exe")
 const ghostIconInset = 12
 
 export async function buildDesktop() {
   assert.equal(process.platform, "win32")
-  for (const [binary, source] of [[automation, "github.com/egoist/mygo/plugins/automation/cmd/mygo-automation"], [nativeExecutable, "."]]) {
+  for (const [binary, source] of [
+    [automation, "github.com/egoist/mygo/plugins/automation/cmd/mygo-automation"],
+    [nativeExecutable, "."]
+  ]) {
     const build = Bun.spawn(["go", "build", "-mod=readonly", "-tags", "virtual,simulator", "-o", binary, source], {
-      env: { ...process.env, CGO_ENABLED: "0" }, cwd: resolve("../native"), stdout: "inherit", stderr: "inherit"
+      env: { ...process.env, CGO_ENABLED: "0" },
+      cwd: resolve("../native"),
+      stdout: "inherit",
+      stderr: "inherit"
     })
     assert.equal(await build.exited, 0)
   }
@@ -29,7 +38,11 @@ type Node = {
 export function desktop(session: string) {
   const socket = resolve(folder, `${session}.sock`)
   function run(...args: string[]) {
-    const child = Bun.spawnSync([automation, ...args], { env: { ...process.env, MYGO_AUTOMATION_SESSION: session }, stderr: "pipe", timeout: 10000 })
+    const child = Bun.spawnSync([automation, ...args], {
+      env: { ...process.env, MYGO_AUTOMATION_SESSION: session },
+      stderr: "pipe",
+      timeout: 10000
+    })
     if (child.exitCode !== 0) throw new Error(`MyGo ${args[0]} failed: ${child.stderr.toString()}`)
     return child.stdout.toString()
   }
@@ -73,7 +86,10 @@ export function desktop(session: string) {
     const cancel = control("cancel", nodes)
     assert.equal(save.label, language === "en" ? "Save and enable" : zh["Save and enable"])
     assert.equal(cancel.label, language === "en" ? "Cancel edits" : zh["Cancel edits"])
-    assert(Math.abs(save.bounds.x - cancel.bounds.x - cancel.bounds.width - 8) < 0.01, "Expected Cancel edits 8px to the left of Save and enable")
+    assert(
+      Math.abs(save.bounds.x - cancel.bounds.x - cancel.bounds.width - 8) < 0.01,
+      "Expected Cancel edits 8px to the left of Save and enable"
+    )
     assert.equal(cancel.bounds.y, save.bounds.y)
     assert.equal(save.bounds.y, control("theme", nodes).bounds.y)
     const toggle = nodes.find(node => node.key === "toggle")?.bounds
@@ -101,7 +117,8 @@ export function desktop(session: string) {
         assert.equal(bounds.height, bounds.width, `Expected a square control on ${key}`)
       } else {
         assert.equal(bounds.height, 32, `Unexpected height on ${key}`)
-        if (key === "language" || key === "theme" || key === "token-visibility") assert.equal(bounds.width, bounds.height)
+        if (key === "language" || key === "theme" || key === "token-visibility")
+          assert.equal(bounds.width, bounds.height)
         else assert(bounds.width > bounds.height, `Missing room for the text on ${key}`)
       }
     }
@@ -142,14 +159,23 @@ export function desktop(session: string) {
   async function showWindow(input: Bun.FileSink) {
     input.write("show\n")
     await input.flush()
-    await waitFor(() => !run("windows").includes("hidden") && control("theme").bounds.height > 0, "Tray window did not reopen")
+    await waitFor(
+      () => !run("windows").includes("hidden") && control("theme").bounds.height > 0,
+      "Tray window did not reopen"
+    )
   }
   function openLanguage(expected: "zh" | "en") {
     run("click", "key=language", "--settle")
     const nodes = tree()
     const choices = nodes.filter(node => node.role === "menuItemRadio")
-    assert.deepEqual(choices.map(node => node.label), [zh["Simplified Chinese"], "English"])
-    assert.deepEqual(choices.filter(node => node.states?.includes("checked")).map(node => node.key), [`language-${expected}`])
+    assert.deepEqual(
+      choices.map(node => node.label),
+      [zh["Simplified Chinese"], "English"]
+    )
+    assert.deepEqual(
+      choices.filter(node => node.states?.includes("checked")).map(node => node.key),
+      [`language-${expected}`]
+    )
     const trigger = control("language", nodes).bounds
     const sidebar = control("sidebar", nodes).bounds
     for (const { bounds } of choices) {
@@ -234,7 +260,9 @@ export function desktop(session: string) {
         try {
           run("open", "--socket", socket)
           return true
-        } catch { return false }
+        } catch {
+          return false
+        }
       }, "MyGo Automation did not start")
       assert(run("windows").includes("X Printer"))
       await waitFor(() => tree().some(node => node.key === "printer-0"), "Missing printer list")
@@ -279,7 +307,10 @@ export function desktop(session: string) {
       }
     },
     async waitForRevocation() {
-      await waitFor(() => control("connection").label === zh["Check device name and token"], "Missing authorization warning")
+      await waitFor(
+        () => control("connection").label === zh["Check device name and token"],
+        "Missing authorization warning"
+      )
       assert(!tree().some(node => node.key === "toggle"), "Revoked station still offers printing controls")
       assert.equal(control("notice").label, zh["Printing unavailable"])
     },
@@ -287,7 +318,10 @@ export function desktop(session: string) {
       run("fill", "key=token", token, "--settle")
       checkEdits(true)
       press("save")
-      await waitFor(() => control("connection").label === `${zh["Connected printers"]} · 1`, "Station did not reconnect")
+      await waitFor(
+        () => control("connection").label === `${zh["Connected printers"]} · 1`,
+        "Station did not reconnect"
+      )
       assert(control("token").states?.includes("password"))
       checkEdits(false)
       console.log("PASS MyGo live device revocation and reconnection with a new token")
@@ -352,10 +386,15 @@ export function desktop(session: string) {
       press("printer-0")
       checkEdits(false)
       checkPrintingAction(zh["Pause printing"])
-      console.log("PASS MyGo conditional edit actions, manual revert, cancel, validation and restored printer and masked token")
+      console.log(
+        "PASS MyGo conditional edit actions, manual revert, cancel, validation and restored printer and masked token"
+      )
       run("fill", "key=device", "Not saved", "--settle")
       run("click", "key=toggle", "--settle")
-      await waitFor(() => control("connection").label === zh["Connected to server"], "Paused station lost its server connection")
+      await waitFor(
+        () => control("connection").label === zh["Connected to server"],
+        "Paused station lost its server connection"
+      )
       checkPrintingAction(zh["Resume printing"])
       checkEdits(true)
       assert.equal(control("device").value, "Not saved")
@@ -368,7 +407,10 @@ export function desktop(session: string) {
       run("screenshot", resolve(folder, "native-resume-hover.png"))
       openLanguage("zh")
       run("click", "key=language-en", "--settle")
-      await waitFor(() => tree().some(node => node.key === "toggle" && node.label === "Resume printing" && node.bounds.height > 0), "English footer did not appear")
+      await waitFor(
+        () => tree().some(node => node.key === "toggle" && node.label === "Resume printing" && node.bounds.height > 0),
+        "English footer did not appear"
+      )
       checkPrintingAction("Resume printing")
       await shot("paused-en")
       openLanguage("en")
@@ -379,7 +421,9 @@ export function desktop(session: string) {
       checkEdits(false)
       press("hide")
       assert(run("windows").includes("hidden"))
-      console.log("PASS MyGo Automation aligned controls, maximize, restore, tray, hover, history, form validation, printer selection, save, pause and resume")
+      console.log(
+        "PASS MyGo Automation aligned controls, maximize, restore, tray, hover, history, form validation, printer selection, save, pause and resume"
+      )
     },
     async receipt(site: string, id: string, input: Bun.FileSink) {
       await showWindow(input)
@@ -390,6 +434,8 @@ export function desktop(session: string) {
       press("tray")
       assert(run("windows").includes("hidden"))
     },
-    close() { run("close") }
+    close() {
+      run("close")
+    }
   }
 }

@@ -1,8 +1,8 @@
-name: x-printer
+name: x-printer-dev
 
 services:
   postgres:
-    image: postgres:17-bookworm
+    image: postgres:17-alpine
     environment:
       POSTGRES_USER: xprinter
       POSTGRES_DB: xprinter
@@ -12,7 +12,8 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U xprinter -d xprinter -w -c 'SELECT 1'"]
+      test:
+        ["CMD-SHELL", 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U xprinter -d xprinter -w -c ''SELECT 1''']
       interval: 5s
       timeout: 3s
       retries: 12

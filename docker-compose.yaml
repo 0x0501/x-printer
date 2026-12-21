@@ -1,0 +1,137 @@
+name: x-printer
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "5"
+
+services:
+  x-printer:
+    <<: *service
+    build: .
+    image: ${X_PRINTER_IMAGE:-x-printer:local}
+    pull_policy: ${PULL_POLICY:-build}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rustfs:
+        condition: service_healthy
+    networks: [database, storage, web]
+    environment:
+      APP_URL: https://${DOMAIN:?Set DOMAIN in .env}
+      BEHIND_CADDY: "true"
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      S3_ENDPOINT: http://rustfs:9000
+      S3_PUBLIC_ENDPOINT: https://${DOMAIN}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET: ${S3_BUCKET:-x-printer}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-xprinter}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY in .env}
+    volumes:
+      - ./fonts:/app/fonts:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+
+  postgres:
+    <<: *service
+    image: postgres:17-alpine
+    networks: [database]
+    stop_grace_period: 45s
+    environment:
+      POSTGRES_DB: xprinter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/01-role.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$POSTGRES_PASSWORD" psql -Xqw -h 127.0.0.1 -U xprinter -d xprinter -c 'SELECT 1'
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  rustfs:
+    <<: *service
+    image: rustfs/rustfs:1.0.7
+    networks: [storage]
+    stop_grace_period: 45s
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY_ID:-xprinter}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_ACCESS_KEY:?Set S3_SECRET_ACCESS_KEY in .env}
+      RUSTFS_REGION: ${S3_REGION:-us-east-1}
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOG_DIRECTORY: ""
+      RUSTFS_BOOTSTRAP_ENDPOINT: http://127.0.0.1:9000
+      S3_BUCKET: ${S3_BUCKET:-x-printer}
+    configs:
+      - source: buckets
+        target: /etc/rustfs/bootstrap/buckets.json
+    volumes:
+      - objects:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsSI --aws-sigv4 "aws:amz:$$RUSTFS_REGION:s3"
+          --variable %RUSTFS_ACCESS_KEY --variable %RUSTFS_SECRET_KEY
+          --expand-user '{{RUSTFS_ACCESS_KEY}}:{{RUSTFS_SECRET_KEY}}'
+          "http://127.0.0.1:9000/$$S3_BUCKET"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  caddy:
+    <<: *service
+    image: caddy:2.11.9-alpine
+    networks: [public, web, storage]
+    depends_on:
+      x-printer:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN}
+      GATEWAY_SCHEME: ${GATEWAY_SCHEME:-https}
+      S3_BUCKET: ${S3_BUCKET:-x-printer}
+    ports:
+      - "${HTTP_BIND:-80}:80"
+      - "${HTTPS_BIND:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+configs:
+  buckets:
+    content: '["${S3_BUCKET:-x-printer}"]'
+
+networks:
+  public:
+  web:
+    internal: true
+  database:
+    internal: true
+  storage:
+    internal: true
+
+volumes:
+  database:
+  objects:
+  certificates:
+  config:

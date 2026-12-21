@@ -3,23 +3,30 @@ import proxy from "../../edge/src"
 import { jobClient, visitor } from "../server/visitor"
 
 const fake = {
-  "X-Forwarded-For": "192.0.2.2", "X-Real-IP": "192.0.2.2", "X-Printer-Client-IP": "192.0.2.2",
-  "X-Printer-Edge-IP": "192.0.2.2", "X-Printer-Edge-Region": "spoofed",
+  "X-Forwarded-For": "192.0.2.2",
+  "X-Real-IP": "192.0.2.2",
+  "X-Printer-Client-IP": "192.0.2.2",
+  "X-Printer-Edge-IP": "192.0.2.2",
+  "X-Printer-Edge-Region": "spoofed",
   "X-Printer-Edge-MAC": "01:02:03:04:05:06",
-  "X-Printer-Edge-Timezone": "UTC", "CF-Connecting-IP": "203.0.113.19"
+  "X-Printer-Edge-Timezone": "UTC",
+  "CF-Connecting-IP": "203.0.113.19"
 }
 
 async function relay(headers: Record<string, string>, path = "/api/jobs") {
   const request = new Request(`https://print.example.org${path}`, {
-    headers, ...path === "/api/jobs" ? { method: "POST", body: "pdf" } : {}
+    headers,
+    ...(path === "/api/jobs" ? { method: "POST", body: "pdf" } : {})
   })
   Object.assign(request, { cf: { country: "TW", region: "臺北市", city: "臺北市", timezone: "Asia/Taipei" } })
   let forwarded: Request | undefined
   await proxy.fetch(request, {
-    VPC_SERVICE: { async fetch(url, init) {
-      forwarded = new Request(url, init)
-      return new Response()
-    } }
+    VPC_SERVICE: {
+      async fetch(url, init) {
+        forwarded = new Request(url, init)
+        return new Response()
+      }
+    }
   })
   assert(forwarded)
   assert.equal(forwarded.headers.get("X-Printer-Client-IP"), null)
@@ -33,7 +40,10 @@ assert.equal(direct.ip, "127.0.0.1")
 assert.equal(direct.region, null)
 assert.equal(direct.mac, null)
 process.env.BEHIND_CADDY = "true"
-const caddy = visitor(new Headers({ "X-Printer-Client-IP": "192.0.2.2", "CF-Connecting-IP": "203.0.113.19" }), "127.0.0.1")
+const caddy = visitor(
+  new Headers({ "X-Printer-Client-IP": "192.0.2.2", "CF-Connecting-IP": "203.0.113.19" }),
+  "127.0.0.1"
+)
 assert.equal(caddy.ip, "192.0.2.2")
 assert.equal(caddy.region, null)
 assert.equal(caddy.mac, null)
@@ -52,16 +62,26 @@ for (const ip of ["", "240.0.0.1"]) {
   const request = await relay({ ...fake, "CF-Connecting-IP": ip })
   assert.equal(visitor(request.headers, "127.0.0.1").ip, "127.0.0.1")
 }
-const upload = await relay({ ...fake, "User-Agent": "Windows Chrome/140", "Accept-Language": "en-US,en;q=0.9",
-  "X-Print-Timezone": "Europe/London", "X-Printer-ID": "selected" })
+const upload = await relay({
+  ...fake,
+  "User-Agent": "Windows Chrome/140",
+  "Accept-Language": "en-US,en;q=0.9",
+  "X-Print-Timezone": "Europe/London",
+  "X-Printer-ID": "selected"
+})
 assert.equal(upload.method, "POST")
 assert.equal(upload.redirect, "manual")
 assert.equal(await upload.text(), "pdf")
 assert.equal(upload.headers.get("X-Printer-ID"), "selected")
 const source = visitor(upload.headers, "127.0.0.1")
 assert.deepEqual(jobClient(upload.headers, source), {
-  ip: "203.0.113.19", region: "TW / 臺北市", timeZone: "Europe/London", mac: null,
-  userAgent: "Windows Chrome/140", device: "Windows · Chrome", locale: "en-US"
+  ip: "203.0.113.19",
+  region: "TW / 臺北市",
+  timeZone: "Europe/London",
+  mac: null,
+  userAgent: "Windows Chrome/140",
+  device: "Windows · Chrome",
+  locale: "en-US"
 })
 assert.equal(jobClient(new Headers({ "X-Print-Timezone": "Invalid" }), source).timeZone, "Asia/Taipei")
 for (const ip of ["2001:db8::7", "240.0.0.1"]) {

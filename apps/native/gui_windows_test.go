@@ -87,7 +87,7 @@ func TestFooterPrioritizesWarningsAndJobProgress(test *testing.T) {
 	if app.footerMessage() != "0123456789ABCDEF · Printing · Office" {
 		test.Fatal("missing job progress")
 	}
-	info.Warning = "Worker stopped. Restart the app."
+	info.Warning = "Could not save preferences"
 	app.state.Set(&info)
 	app.formError.Set("Check connection settings")
 	if app.footerMessage() != "Check connection settings" {

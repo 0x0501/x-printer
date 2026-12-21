@@ -14,7 +14,7 @@
 	}
 	handle @download {
 		header Cache-Control "private, no-store"
-		reverse_proxy server:9000 {
+		reverse_proxy rustfs:9000 {
 			header_up -Cookie
 			header_up -Authorization
 			header_up -X-Printer-Edge-*
@@ -33,7 +33,7 @@
 		}
 		request_header @external -X-Printer-Edge-*
 		encode zstd gzip
-		reverse_proxy server:3000 {
+		reverse_proxy x-printer:3000 {
 			header_up X-Printer-Client-IP {remote_host}
 			header_up X-Forwarded-Proto https
 		}

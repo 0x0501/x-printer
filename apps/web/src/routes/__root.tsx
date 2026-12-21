@@ -19,14 +19,28 @@ export const Route = createRootRoute({
     ],
     scripts: [{ src: "/api/cap/widget.js", defer: true }]
   }),
-  shellComponent: ({ children }) => <html lang="zh-CN" suppressHydrationWarning>
-    <head><HeadContent /></head>
-    <body><ScriptOnce>{themeScript}</ScriptOnce>{children}<Scripts /></body>
-  </html>,
+  shellComponent: ({ children }) => (
+    <html lang="zh-CN" suppressHydrationWarning>
+      <head>
+        <HeadContent />
+      </head>
+      <body>
+        <ScriptOnce>{themeScript}</ScriptOnce>
+        {children}
+        <Scripts />
+      </body>
+    </html>
+  ),
   component: Root
 })
 
 function Root() {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
-  return <QueryClientProvider client={client}><Shell><Outlet /></Shell></QueryClientProvider>
+  return (
+    <QueryClientProvider client={client}>
+      <Shell>
+        <Outlet />
+      </Shell>
+    </QueryClientProvider>
+  )
 }

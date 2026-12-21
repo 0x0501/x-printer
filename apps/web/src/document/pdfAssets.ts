@@ -1,10 +1,13 @@
-const assets = import.meta.glob<string>([
-  '../../node_modules/pdfjs-dist/cmaps/*.bcmap',
-  '../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}',
-  '../../node_modules/pdfjs-dist/wasm/*.wasm',
-], { query: '?url', import: 'default', eager: true })
+const assets = import.meta.glob<string>(
+  [
+    "../../node_modules/pdfjs-dist/cmaps/*.bcmap",
+    "../../node_modules/pdfjs-dist/standard_fonts/*.{pfb,ttf}",
+    "../../node_modules/pdfjs-dist/wasm/*.wasm"
+  ],
+  { query: "?url", import: "default", eager: true }
+)
 
-const directories = { cMapUrl: 'cmaps', standardFontDataUrl: 'standard_fonts', wasmUrl: 'wasm' }
+const directories = { cMapUrl: "cmaps", standardFontDataUrl: "standard_fonts", wasmUrl: "wasm" }
 
 export class BinaryDataFactory {
   async fetch({ kind, filename }: { kind: keyof typeof directories; filename: string }) {

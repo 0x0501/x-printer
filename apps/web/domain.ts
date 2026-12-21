@@ -2,20 +2,22 @@ import { z } from "zod"
 
 export const papers = ["A4", "A3", "A5", "Letter"] as const
 export const colorModes = ["both", "mono", "color"] as const
-export type ColorMode = typeof colorModes[number]
+export type ColorMode = (typeof colorModes)[number]
 export type PrintPolicy = { printerId: string | null; colorMode: ColorMode }
 export const maxMargin = 50
 const distance = z.int().min(0).max(maxMargin)
 const margins = z.strictObject({ top: distance, right: distance, bottom: distance, left: distance })
-export const settingsSchema = z.strictObject({
-  kind: z.enum(["docx", "image", "pdf"]),
-  paper: z.enum(papers),
-  orientation: z.enum(["portrait", "landscape"]),
-  color: z.boolean(),
-  copies: z.int().min(1).max(99),
-  duplex: z.boolean(),
-  margin: z.union([distance, margins])
-}).refine(value => value.kind === "docx" || (!value.duplex && value.copies === 1 && value.margin === 0))
+export const settingsSchema = z
+  .strictObject({
+    kind: z.enum(["docx", "image", "pdf"]),
+    paper: z.enum(papers),
+    orientation: z.enum(["portrait", "landscape"]),
+    color: z.boolean(),
+    copies: z.int().min(1).max(99),
+    duplex: z.boolean(),
+    margin: z.union([distance, margins])
+  })
+  .refine(value => value.kind === "docx" || (!value.duplex && value.copies === 1 && value.margin === 0))
 
 export type Settings = z.infer<typeof settingsSchema>
 export type Margins = z.infer<typeof margins>
@@ -26,11 +28,39 @@ export function pageMargins(margin: Settings["margin"]): Margins {
 
 export type Printer = { name: string; color: boolean; duplex: boolean }
 export type Destination = Printer & { id: string }
-export type Access = { name: string; printers: Destination[]; fixedPrinter: boolean; colorMode: ColorMode; expiresAt: string | null }
-export type Code = PrintPolicy & { id: string; name: string; enabled: boolean; startsAt: string; expiresAt: string | null; url: string }
+export type Access = {
+  name: string
+  printers: Destination[]
+  fixedPrinter: boolean
+  colorMode: ColorMode
+  expiresAt: string | null
+}
+export type Code = PrintPolicy & {
+  id: string
+  name: string
+  enabled: boolean
+  startsAt: string
+  expiresAt: string | null
+  url: string
+}
 export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed"
-export type Status = { id: string; state: JobState; pages: number; copies: number; createdAt: string; ahead: number; destination: string | null }
-export type Station = { id: string; remark: string; version: number; authorized: boolean; paired: boolean; seen: string | null }
+export type Status = {
+  id: string
+  state: JobState
+  pages: number
+  copies: number
+  createdAt: string
+  ahead: number
+  destination: string
+}
+export type Station = {
+  id: string
+  remark: string
+  version: number
+  authorized: boolean
+  paired: boolean
+  seen: string | null
+}
 export type JobClient = {
   device: string | null
   ip: string | null
@@ -42,11 +72,11 @@ export type JobClient = {
 }
 export type JobRecord = {
   id: string
-  printer: string | null
+  printer: string
   state: JobState
   createdAt: string
   finishedAt: string | null
-  client: JobClient | null
+  client: JobClient
   detail: string | null
   attempt: number
   pages: number
@@ -56,7 +86,13 @@ export type JobHistory = { jobs: JobRecord[]; next: number | null }
 export type Dashboard = {
   codes: Code[]
   stations: Station[]
-  printers: (Destination & { deviceId: string; enabled: boolean; online: boolean; seen: string; timeoutSeconds: number })[]
+  printers: (Destination & {
+    deviceId: string
+    enabled: boolean
+    online: boolean
+    seen: string
+    timeoutSeconds: number
+  })[]
   jobs: JobRecord[]
 }
 
@@ -69,7 +105,10 @@ export function jobColor(mode: ColorMode, settings: Pick<Settings, "kind" | "col
 }
 
 export function permitsJob(policy: PrintPolicy, target: string, settings: Settings) {
-  return (policy.printerId === null || policy.printerId === target) && jobColor(policy.colorMode, settings) === settings.color
+  return (
+    (policy.printerId === null || policy.printerId === target) &&
+    jobColor(policy.colorMode, settings) === settings.color
+  )
 }
 
 export function pageNumbers(range: string, total: number) {

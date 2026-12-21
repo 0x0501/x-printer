@@ -1,5 +1,5 @@
 {
-  "id": "5c3c1afb-1cca-4910-ac11-2b5d3e971a82",
+  "id": "85090537-5345-4cfd-aeaa-297fe23d174e",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -95,7 +95,7 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
+          "type": "uuid",
           "primaryKey": true,
           "notNull": true
         },
@@ -128,19 +128,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": 0
-        },
-        "enabled": {
-          "name": "enabled",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "printers": {
-          "name": "printers",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
+          "default": 1
         },
         "seen": {
           "name": "seen",
@@ -274,27 +262,27 @@
         },
         "device_id": {
           "name": "device_id",
-          "type": "text",
+          "type": "uuid",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "printer": {
           "name": "printer",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "target": {
           "name": "target",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "destination": {
           "name": "destination",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "detail": {
           "name": "detail",
@@ -306,7 +294,7 @@
           "name": "client",
           "type": "jsonb",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "finished_at": {
           "name": "finished_at",
@@ -392,6 +380,19 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
+        "print_jobs_device_fkey": {
+          "name": "print_jobs_device_fkey",
+          "tableFrom": "print_jobs",
+          "tableTo": "devices",
+          "columnsFrom": [
+            "device_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
         "print_jobs_target_fkey": {
           "name": "print_jobs_target_fkey",
           "tableFrom": "print_jobs",
@@ -448,7 +449,7 @@
         },
         "device_id": {
           "name": "device_id",
-          "type": "text",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -462,8 +463,7 @@
           "name": "name",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "''"
+          "notNull": true
         },
         "enabled": {
           "name": "enabled",
@@ -554,9 +554,9 @@
           "name": "printers_timeout_seconds_check",
           "value": "\"printers\".\"timeout_seconds\" between 20 and 3600"
         },
-        "printers_check": {
-          "name": "printers_check",
-          "value": "not \"printers\".\"enabled\" or length(trim(\"printers\".\"name\")) > 0"
+        "printer_name_required": {
+          "name": "printer_name_required",
+          "value": "length(trim(\"printers\".\"name\")) > 0"
         }
       },
       "isRLSEnabled": false

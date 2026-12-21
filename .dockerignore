@@ -4,14 +4,13 @@
 !apps/
 !apps/web/
 !apps/web/**
-!deploy/
-!deploy/*.sh
 **/node_modules
 **/dist
 **/.env*
 **/.npmrc
 **/.local
 **/.tanstack
+**/.output
 **/*.log
 **/*.tsbuildinfo
 apps/web/src/paraglide

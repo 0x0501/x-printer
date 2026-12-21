@@ -1,86 +1,132 @@
 import { sql } from "drizzle-orm"
-import { bigserial, boolean, check, foreignKey, index, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core"
-import type { ColorMode, JobClient, JobState, Printer, Settings } from "../domain"
+import {
+  bigserial,
+  boolean,
+  check,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid
+} from "drizzle-orm/pg-core"
+import type { ColorMode, JobClient, JobState, Settings } from "../domain"
 
 const instant = (name: string) => timestamp(name, { withTimezone: true })
 
-export const devices = pgTable("devices", {
-  id: text().primaryKey(),
-  remark: text().notNull(),
-  clientId: text("client_id"),
-  deletedAt: instant("deleted_at"),
-  tokenHash: text("token_hash"),
-  tokenVersion: integer("token_version").notNull().default(0),
-  enabled: boolean().notNull(),
-  printers: jsonb().$type<Printer[]>().notNull(),
-  seen: instant("seen")
-}, table => [
-  uniqueIndex("active_device_remarks").on(table.remark).where(sql`${table.deletedAt} is null`),
-  uniqueIndex("device_token_hash").on(table.tokenHash)
-])
+export const devices = pgTable(
+  "devices",
+  {
+    id: uuid().primaryKey(),
+    remark: text().notNull(),
+    clientId: text("client_id"),
+    deletedAt: instant("deleted_at"),
+    tokenHash: text("token_hash"),
+    tokenVersion: integer("token_version").notNull().default(1),
+    seen: instant("seen")
+  },
+  table => [
+    uniqueIndex("active_device_remarks")
+      .on(table.remark)
+      .where(sql`${table.deletedAt} is null`),
+    uniqueIndex("device_token_hash").on(table.tokenHash)
+  ]
+)
 
-export const printers = pgTable("printers", {
-  id: uuid().primaryKey(),
-  deviceId: text("device_id").notNull(),
-  localName: text("local_name").notNull(),
-  name: text().notNull().default(""),
-  enabled: boolean().notNull().default(false),
-  ready: boolean().notNull(),
-  color: boolean().notNull(),
-  duplex: boolean().notNull(),
-  seen: instant("seen").notNull(),
-  timeoutSeconds: integer("timeout_seconds").notNull().default(45)
-}, table => [
-  foreignKey({ name: "printers_device_id_fkey", columns: [table.deviceId], foreignColumns: [devices.id] }),
-  unique("printers_device_id_local_name_key").on(table.deviceId, table.localName),
-  uniqueIndex("public_printer_names").on(sql`lower(${table.name})`).where(sql`${table.enabled}`),
-  check("printers_timeout_seconds_check", sql`${table.timeoutSeconds} between 20 and 3600`),
-  check("printers_check", sql`not ${table.enabled} or length(trim(${table.name})) > 0`)
-])
+export const printers = pgTable(
+  "printers",
+  {
+    id: uuid().primaryKey(),
+    deviceId: uuid("device_id").notNull(),
+    localName: text("local_name").notNull(),
+    name: text().notNull(),
+    enabled: boolean().notNull().default(false),
+    ready: boolean().notNull(),
+    color: boolean().notNull(),
+    duplex: boolean().notNull(),
+    seen: instant("seen").notNull(),
+    timeoutSeconds: integer("timeout_seconds").notNull().default(45)
+  },
+  table => [
+    foreignKey({ name: "printers_device_id_fkey", columns: [table.deviceId], foreignColumns: [devices.id] }),
+    unique("printers_device_id_local_name_key").on(table.deviceId, table.localName),
+    uniqueIndex("public_printer_names")
+      .on(sql`lower(${table.name})`)
+      .where(sql`${table.enabled}`),
+    check("printers_timeout_seconds_check", sql`${table.timeoutSeconds} between 20 and 3600`),
+    check("printer_name_required", sql`length(trim(${table.name})) > 0`)
+  ]
+)
 
-export const codes = pgTable("access_codes", {
-  id: uuid().primaryKey(),
-  name: text().notNull(),
-  enabled: boolean().notNull(),
-  startsAt: instant("starts_at").notNull(),
-  expiresAt: instant("expires_at"),
-  deletedAt: instant("deleted_at"),
-  printerId: uuid("printer_id"),
-  colorMode: text("color_mode").$type<ColorMode>().notNull().default("both")
-}, table => [
-  foreignKey({ name: "access_codes_printer_id_fkey", columns: [table.printerId], foreignColumns: [printers.id] }).onDelete("restrict"),
-  check("access_codes_check", sql`${table.expiresAt} > ${table.startsAt}`),
-  check("access_codes_color_mode_check", sql`${table.colorMode} in ('both', 'mono', 'color')`)
-])
+export const codes = pgTable(
+  "access_codes",
+  {
+    id: uuid().primaryKey(),
+    name: text().notNull(),
+    enabled: boolean().notNull(),
+    startsAt: instant("starts_at").notNull(),
+    expiresAt: instant("expires_at"),
+    deletedAt: instant("deleted_at"),
+    printerId: uuid("printer_id"),
+    colorMode: text("color_mode").$type<ColorMode>().notNull().default("both")
+  },
+  table => [
+    foreignKey({
+      name: "access_codes_printer_id_fkey",
+      columns: [table.printerId],
+      foreignColumns: [printers.id]
+    }).onDelete("restrict"),
+    check("access_codes_check", sql`${table.expiresAt} > ${table.startsAt}`),
+    check("access_codes_color_mode_check", sql`${table.colorMode} in ('both', 'mono', 'color')`)
+  ]
+)
 
-export const jobs = pgTable("print_jobs", {
-  seq: bigserial({ mode: "number" }).primaryKey(),
-  id: text().notNull().unique("print_jobs_id_key"),
-  access: uuid().notNull(),
-  submission: uuid().notNull().unique("print_jobs_submission_key"),
-  objectKey: text("object_key").notNull(),
-  sha256: text().notNull(),
-  settings: jsonb().$type<Settings>().notNull(),
-  pages: integer().notNull(),
-  state: text().$type<JobState>().notNull(),
-  attempt: integer().notNull().default(0),
-  lease: uuid(),
-  deadline: instant("deadline"),
-  leaseLimit: instant("lease_limit"),
-  deviceId: text("device_id"),
-  printer: text(),
-  target: uuid(),
-  destination: text(),
-  detail: text(),
-  client: jsonb().$type<JobClient>(),
-  finishedAt: instant("finished_at"),
-  createdAt: instant("created_at").notNull().defaultNow()
-}, table => [
-  foreignKey({ name: "print_jobs_access_fkey", columns: [table.access], foreignColumns: [codes.id] }),
-  foreignKey({ name: "print_jobs_target_fkey", columns: [table.target], foreignColumns: [printers.id] }),
-  check("print_jobs_pages_check", sql`${table.pages} between 1 and 200`),
-  check("print_jobs_state_check", sql`${table.state} in ('queued','leased','printing','review','completed','failed')`),
-  index("print_fifo").on(table.seq).where(sql`${table.state} in ('queued','leased','printing','review')`),
-  index("device_fifo").on(table.deviceId, table.seq).where(sql`${table.state} in ('queued','leased','printing','review')`),
-  uniqueIndex("one_active_per_client").on(table.deviceId).where(sql`${table.state} in ('leased','printing','review')`)
-])
+export const jobs = pgTable(
+  "print_jobs",
+  {
+    seq: bigserial({ mode: "number" }).primaryKey(),
+    id: text().notNull().unique("print_jobs_id_key"),
+    access: uuid().notNull(),
+    submission: uuid().notNull().unique("print_jobs_submission_key"),
+    objectKey: text("object_key").notNull(),
+    sha256: text().notNull(),
+    settings: jsonb().$type<Settings>().notNull(),
+    pages: integer().notNull(),
+    state: text().$type<JobState>().notNull(),
+    attempt: integer().notNull().default(0),
+    lease: uuid(),
+    deadline: instant("deadline"),
+    leaseLimit: instant("lease_limit"),
+    deviceId: uuid("device_id").notNull(),
+    printer: text().notNull(),
+    target: uuid().notNull(),
+    destination: text().notNull(),
+    detail: text(),
+    client: jsonb().$type<JobClient>().notNull(),
+    finishedAt: instant("finished_at"),
+    createdAt: instant("created_at").notNull().defaultNow()
+  },
+  table => [
+    foreignKey({ name: "print_jobs_access_fkey", columns: [table.access], foreignColumns: [codes.id] }),
+    foreignKey({ name: "print_jobs_device_fkey", columns: [table.deviceId], foreignColumns: [devices.id] }),
+    foreignKey({ name: "print_jobs_target_fkey", columns: [table.target], foreignColumns: [printers.id] }),
+    check("print_jobs_pages_check", sql`${table.pages} between 1 and 200`),
+    check(
+      "print_jobs_state_check",
+      sql`${table.state} in ('queued','leased','printing','review','completed','failed')`
+    ),
+    index("print_fifo")
+      .on(table.seq)
+      .where(sql`${table.state} in ('queued','leased','printing','review')`),
+    index("device_fifo")
+      .on(table.deviceId, table.seq)
+      .where(sql`${table.state} in ('queued','leased','printing','review')`),
+    uniqueIndex("one_active_per_client")
+      .on(table.deviceId)
+      .where(sql`${table.state} in ('leased','printing','review')`)
+  ]
+)

@@ -10,10 +10,16 @@ export default {
   async fetch(request: Incoming, env: Env): Promise<Response> {
     const url = new URL(request.url)
     const headers = new Headers(request.headers)
-    for (const name of [...headers.keys()]) {
-      if (name.startsWith("x-printer-edge-") || name === "x-printer-client-ip" ||
-        name === "x-printer-peer" || name === "x-real-ip" ||
-        name === "forwarded" || name.startsWith("x-forwarded-")) headers.delete(name)
+    for (const name of request.headers.keys()) {
+      if (
+        name.startsWith("x-printer-edge-") ||
+        name === "x-printer-client-ip" ||
+        name === "x-printer-peer" ||
+        name === "x-real-ip" ||
+        name === "forwarded" ||
+        name.startsWith("x-forwarded-")
+      )
+        headers.delete(name)
     }
     headers.set("host", url.hostname)
     if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health") {
@@ -29,7 +35,12 @@ export default {
     }
     url.protocol = "http:"
     try {
-      return await env.VPC_SERVICE.fetch(url, { method: request.method, headers, body: request.body, redirect: "manual" })
+      return await env.VPC_SERVICE.fetch(url, {
+        method: request.method,
+        headers,
+        body: request.body,
+        redirect: "manual"
+      })
     } catch {
       return new Response(null, { status: 502, headers: { "Cache-Control": "no-store" } })
     }

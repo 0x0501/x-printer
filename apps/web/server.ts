@@ -10,9 +10,11 @@ import { visitor } from "./server/visitor"
 
 const root = resolve(import.meta.dir, "dist/client")
 const entry = "./dist/server/server.js"
-const start = (await import(entry)).default
-const fonts = await fontCatalogue(resolve(import.meta.dir, "../../fonts"))
-await migrateDatabase()
+const [start, fonts] = await Promise.all([
+  import(entry).then(module => module.default),
+  fontCatalogue(resolve(import.meta.dir, "../../fonts"))
+])
+await migrateDatabase(resolve(import.meta.dir, "drizzle"))
 await initAuth()
 
 const counters = new Map<string, number>()
@@ -61,9 +63,16 @@ const server = Bun.serve({
         return await api(request, path, wake, disconnect, source)
       }
       const filePath = resolve(root, `.${path}`)
-      if (filePath.startsWith(root + sep) && path !== "/" && !path.endsWith("/")) {
+      if (
+        (request.method === "GET" || request.method === "HEAD") &&
+        filePath.startsWith(root + sep) &&
+        !path.endsWith("/")
+      ) {
         const file = Bun.file(filePath)
-        if (await file.exists()) return new Response(file)
+        if (await file.exists()) {
+          const cache = path.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache"
+          return new Response(file, { headers: { "Cache-Control": cache } })
+        }
       }
       const response = await start.fetch(request)
       response.headers.set("Referrer-Policy", "no-referrer")
@@ -92,12 +101,21 @@ const server = Bun.serve({
     async message(socket, data) {
       try {
         const event = eventSchema.parse(JSON.parse(data.toString()))
-        if (await report(event, socket.data.hash) && ["completed", "retry"].includes(event.state)) wake(socket.data.id)
+        if ((await report(event, socket.data.hash)) && ["completed", "retry"].includes(event.state))
+          wake(socket.data.id)
       } catch {
         socket.close(1008, "invalid event")
       }
     }
   }
 })
-setInterval(() => reap().then(changed => { if (changed) wake() }).catch(failure), 5000)
+setInterval(
+  () =>
+    reap()
+      .then(changed => {
+        if (changed) wake()
+      })
+      .catch(failure),
+  5000
+)
 console.log(`X Printer listening on port ${server.port}`)

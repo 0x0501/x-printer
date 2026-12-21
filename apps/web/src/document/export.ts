@@ -1,6 +1,6 @@
-import { degrees, PDFDocument } from 'pdf-lib'
-import { fit, type Sheet } from './paper'
-import { renderPage, type FixedSource, type Source } from './source'
+import { degrees, PDFDocument } from "pdf-lib"
+import { fit, type Sheet } from "./paper"
+import { renderPage, type FixedSource, type Source } from "./source"
 
 export type Selection = {
   sheet: Sheet
@@ -13,33 +13,38 @@ async function addBitmap(output: PDFDocument, source: FixedSource, number: numbe
   const { sheet, rotations, signal } = selection
   const { canvas, box } = await renderPage(source, number, rotations[number] ?? 0, sheet, 3, signal)
   const data = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('Image encoding failed')))
+    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error("Image encoding failed"))))
   })
   canvas.width = 0
   const image = await output.embedPng(await data.arrayBuffer())
   output.addPage([sheet.width, sheet.height]).drawImage(image, box)
 }
 
-async function vectorPdf(source: Extract<Source, { kind: 'pdf' }>, selection: Selection) {
+async function vectorPdf(source: Extract<Source, { kind: "pdf" }>, selection: Selection) {
   const { sheet, pages, rotations, signal } = selection
   const input = await PDFDocument.load(await source.file.arrayBuffer())
   const output = await PDFDocument.create()
-  const selected = await Promise.all(pages.map(async number => {
-    const page = input.getPage(number - 1)
-    const view = await source.pdf.getPage(number)
-    const [left, bottom, right, top] = view.view
-    const annotated = page.node.Annots()?.size() && (await view.getAnnotations({ intent: 'print' })).length
-    return {
-      number,
-      page,
-      annotated,
-      crop: { left, bottom, right, top },
-      angle: (view.rotate + (rotations[number] ?? 0)) % 360,
-    }
-  }))
+  const selected = await Promise.all(
+    pages.map(async number => {
+      const page = input.getPage(number - 1)
+      const view = await source.pdf.getPage(number)
+      const [left, bottom, right, top] = view.view
+      const annotated = page.node.Annots()?.size() && (await view.getAnnotations({ intent: "print" })).length
+      return {
+        number,
+        page,
+        annotated,
+        crop: { left, bottom, right, top },
+        angle: (view.rotate + (rotations[number] ?? 0)) % 360
+      }
+    })
+  )
   signal.throwIfAborted()
   const filled = selected.filter(({ page, annotated }) => !annotated && page.node.Contents())
-  const embedded = await output.embedPages(filled.map(item => item.page), filled.map(item => item.crop))
+  const embedded = await output.embedPages(
+    filled.map(item => item.page),
+    filled.map(item => item.crop)
+  )
   let index = 0
   for (const { page, angle, annotated, number } of selected) {
     signal.throwIfAborted()
@@ -57,7 +62,7 @@ async function vectorPdf(source: Extract<Source, { kind: 'pdf' }>, selection: Se
       y: box.y + (angle === 90 || angle === 180 ? box.height : 0),
       width: sideways ? box.height : box.width,
       height: sideways ? box.width : box.height,
-      rotate: degrees(-angle),
+      rotate: degrees(-angle)
     })
   }
   return output.save()
@@ -75,11 +80,12 @@ async function rasterPdf(source: FixedSource, selection: Selection) {
 
 export async function exportPdf(source: Source, selection: Selection) {
   selection.signal.throwIfAborted()
-  const vectors = source.kind === 'pdf' ? await vectorPdf(source, selection).catch(() => null) : null
+  const vectors = source.kind === "pdf" ? await vectorPdf(source, selection).catch(() => null) : null
   selection.signal.throwIfAborted()
-  const bytes = source.kind === 'docx'
-    ? await (await import('./wordPdf')).wordPdf(source, selection)
-    : vectors ?? await rasterPdf(source, selection)
+  const bytes =
+    source.kind === "docx"
+      ? await (await import("./wordPdf")).wordPdf(source, selection)
+      : (vectors ?? (await rasterPdf(source, selection)))
   selection.signal.throwIfAborted()
-  return new Blob([new Uint8Array(bytes)], { type: 'application/pdf' })
+  return new Blob([new Uint8Array(bytes)], { type: "application/pdf" })
 }

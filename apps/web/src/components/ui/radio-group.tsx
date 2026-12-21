@@ -8,10 +8,18 @@ export function RadioGroup({ className, ...props }: ComponentProps<typeof RadioG
 }
 
 export function RadioGroupItem({ className, ...props }: ComponentProps<typeof RadioGroupPrimitive.Item>) {
-  return <RadioGroupPrimitive.Item data-slot="radio-group-item" className={cn(
-    "size-4 shrink-0 rounded-full border border-input-hover shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground",
-    className
-  )} {...props}>
-    <RadioGroupPrimitive.Indicator className="grid place-items-center"><Circle className="size-2 fill-current" /></RadioGroupPrimitive.Indicator>
-  </RadioGroupPrimitive.Item>
+  return (
+    <RadioGroupPrimitive.Item
+      data-slot="radio-group-item"
+      className={cn(
+        "size-4 shrink-0 rounded-full border border-input-hover shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground",
+        className
+      )}
+      {...props}
+    >
+      <RadioGroupPrimitive.Indicator className="grid place-items-center">
+        <Circle className="size-2 fill-current" />
+      </RadioGroupPrimitive.Indicator>
+    </RadioGroupPrimitive.Item>
+  )
 }
