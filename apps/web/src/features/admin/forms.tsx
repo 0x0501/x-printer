@@ -9,7 +9,6 @@ import { Input } from "@/components/ui/input"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
-import { Switch } from "@/components/ui/switch"
 import { ApiError, explain, post } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 import { getLocale } from "@/paraglide/runtime.js"
@@ -51,7 +50,7 @@ export function Login({ done }: { done: () => void }) {
 
 function printerLabel(printer: Dashboard["printers"][number]) {
   const name = printer.name || m.printer()
-  if (!printer.allowed || !printer.enabled) return `${name} · ${m.paused()}`
+  if (!printer.enabled) return `${name} · ${m.paused()}`
   return printer.online ? name : `${name} · ${m.unavailable()}`
 }
 
@@ -68,7 +67,7 @@ export function CodeForm({ code, printers, close, change }: {
   const [expiresAt, setExpiresAt] = useState(() => code?.expiresAt ? new Date(code.expiresAt) : undefined)
   const invalidExpiry = expiresAt && expiresAt <= startsAt
   const selected = printers.find(printer => printer.id === printerId)
-  const choices = printers.filter(printer => printer.allowed && printer.enabled || printer.id === code?.printerId || printer.id === printerId)
+  const choices = printers.filter(printer => printer.enabled || printer.id === code?.printerId || printer.id === printerId)
     .sort((left, right) => left.name.localeCompare(right.name, getLocale()))
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -180,36 +179,4 @@ export function CodeRow({ code, printer, edit, toggle, remove, saving }: {
       { label: m.delete_code(), icon: Trash2, destructive: true, separate: true, disabled: saving, run: remove }
     ]} />
   </div>
-}
-
-export function PrinterForm({ printer, change, close }: { printer: Dashboard["printers"][number]; change: Change; close: () => void }) {
-  const [working, setWorking] = useState(false)
-  const [error, setError] = useState("")
-  const [enabled, setEnabled] = useState(printer.enabled)
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const data = new FormData(event.currentTarget)
-    setWorking(true)
-    setError("")
-    try {
-      await change(`printers/${printer.id}`, {
-        name: data.get("name"), timeoutSeconds: Number(data.get("timeoutSeconds")), enabled
-      }, "PUT")
-      close()
-    } catch (error) {
-      setError(explain(error))
-    } finally {
-      setWorking(false)
-    }
-  }
-  return <form className="device" data-printer={printer.id} onSubmit={save}>
-    <DialogHeader><DialogTitle>{m.manage_device()}</DialogTitle>
-      <DialogDescription className={printer.allowed ? "sr-only" : undefined}>{printer.allowed ? printer.name : m.device_paused()}</DialogDescription>
-    </DialogHeader>
-    <label>{m.display_name()}<Input name="name" defaultValue={printer.name} required={enabled} maxLength={80} /></label>
-    <label>{m.health_timeout()}<Input required name="timeoutSeconds" type="number" min={20} max={3600} defaultValue={printer.timeoutSeconds} /></label>
-    <label className="flex items-center justify-between">{m.allow_printing()}<Switch name="enabled" checked={enabled} onCheckedChange={setEnabled} /></label>
-    <ErrorText text={error} />
-    <DialogFooter><Button label={m.save()} caption type="submit" disabled={working}><Check /></Button></DialogFooter>
-  </form>
 }

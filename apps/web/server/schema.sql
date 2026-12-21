@@ -16,7 +16,6 @@ ALTER TABLE devices ADD COLUMN IF NOT EXISTS token_hash text;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS token_version integer NOT NULL DEFAULT 0;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS remark text;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS client_id text;
-ALTER TABLE devices ADD COLUMN IF NOT EXISTS allowed boolean NOT NULL DEFAULT true;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
 UPDATE devices SET remark=id, client_id=id WHERE remark IS NULL;
 ALTER TABLE devices ALTER COLUMN remark SET NOT NULL;
@@ -57,6 +56,30 @@ CREATE TABLE IF NOT EXISTS printers (
   CHECK (NOT enabled OR length(trim(name)) > 0)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS public_printer_names ON printers(lower(name)) WHERE enabled;
+DO $$
+BEGIN
+  IF EXISTS (SELECT FROM information_schema.columns
+    WHERE table_schema=current_schema() AND table_name='devices' AND column_name='allowed') THEN
+    UPDATE printers SET enabled=false FROM devices
+      WHERE printers.device_id=devices.id AND printers.enabled AND NOT devices.allowed;
+    ALTER TABLE devices DROP COLUMN allowed;
+  END IF;
+END $$;
+WITH labels AS (
+  SELECT printer.id, device.remark, printer.enabled,
+    count(*) OVER station AS total, row_number() OVER (station ORDER BY printer.local_name) AS position
+  FROM printers printer JOIN devices device ON device.id=printer.device_id
+  WHERE device.deleted_at IS NULL
+  WINDOW station AS (PARTITION BY printer.device_id)
+), singles AS (
+  SELECT * FROM labels WHERE total=1
+)
+UPDATE printers SET name=CASE WHEN labels.total=1 THEN labels.remark ELSE left(labels.remark, 72) || ' · ' || labels.position END,
+  enabled=printers.enabled
+    AND NOT EXISTS (SELECT FROM printers other WHERE other.enabled AND other.id<>labels.id AND lower(other.name)=lower(labels.remark))
+    AND NOT EXISTS (SELECT FROM singles other WHERE other.enabled AND other.id<>labels.id AND lower(other.remark)=lower(labels.remark))
+FROM labels WHERE printers.id=labels.id
+  AND (printers.name='' OR (labels.total=1 AND printers.name<>labels.remark));
 UPDATE devices SET enabled=false WHERE token_hash IS NULL AND enabled;
 UPDATE printers SET ready=false WHERE ready AND device_id IN (SELECT id FROM devices WHERE token_hash IS NULL);
 ALTER TABLE access_codes ADD COLUMN IF NOT EXISTS printer_id uuid REFERENCES printers(id) ON DELETE RESTRICT;

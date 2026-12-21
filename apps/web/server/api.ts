@@ -151,24 +151,6 @@ async function admin(request: Request, path: string, disconnect: Disconnect) {
     const input = deviceChange.parse(await request.json())
     return json(await changeKey(input, path.endsWith("/revoke") ? "revoke" : "rotate", disconnect))
   }
-  if (request.method === "PUT" && path.startsWith("/api/admin/printers/")) {
-    const id = z.uuid().parse(path.slice("/api/admin/printers/".length))
-    const values = z.strictObject({
-      name: z.string().trim().max(80), enabled: z.boolean(), timeoutSeconds: z.int().min(20).max(3600)
-    }).refine(input => !input.enabled || input.name.length > 0).parse(await request.json())
-    try {
-      await db.transaction(async tx => {
-        const [owner] = await tx.select({ id: devices.id }).from(devices).innerJoin(registry, eq(devices.id, registry.deviceId))
-          .where(and(eq(registry.id, id), isNull(devices.deletedAt))).for("update")
-        if (!owner) throw new HttpError(409, "stale_device")
-        await tx.update(registry).set(values).where(eq(registry.id, id))
-      })
-    } catch (error) {
-      if (error instanceof Error && (error.cause as { code?: string })?.code === "23505") throw new HttpError(409, "duplicate_name")
-      throw error
-    }
-    return ok()
-  }
   if (request.method === "POST" && path === "/api/admin/resolve") {
     const input = z.object({ id: idSchema, attempt: z.int(), state: z.enum(["queued", "completed", "failed"]) }).parse(await request.json())
     await resolve(input.id, input.attempt, input.state)
@@ -220,7 +202,7 @@ export async function api(request: Request, path: string, wake: (id?: string) =>
   if (path.startsWith("/api/cap/")) return handleCap(request)
   if (path.startsWith("/api/admin")) {
     const response = await admin(request, path, disconnect)
-    if (path.endsWith("/resolve") || path.includes("/printers/") || path === "/api/admin/devices" && method === "PATCH") wake()
+    if (path.endsWith("/resolve") || path === "/api/admin/devices" && method === "PATCH") wake()
     return response
   }
   if (path === "/api/access" && method === "GET") {

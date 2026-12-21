@@ -8,9 +8,12 @@ const deviceId = z.string().trim().min(1).max(128).refine(value => !/[\x00-\x1f\
 export const claimSchema = z.object({ deviceId })
 export const registration = z.strictObject({ remark: z.string().trim().min(1).max(80).refine(value => !/[\x00-\x1f\x7f]/.test(value)) })
 export const deviceChange = z.strictObject({ deviceId, version: z.int().nonnegative() })
-export const deviceSettings = z.union([deviceChange.extend(registration.shape), deviceChange.extend({
-  allowed: z.boolean(), printerId: z.uuid().optional()
-})])
+const printerChange = deviceChange.extend({ printerId: z.uuid() })
+export const deviceSettings = z.union([
+  deviceChange.extend(registration.shape),
+  printerChange.extend({ ...registration.shape, timeoutSeconds: z.int().min(20).max(3600) }),
+  printerChange.extend({ enabled: z.boolean() })
+])
 export type Disconnect = (id: string, version: number) => void
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex")
@@ -32,7 +35,7 @@ export async function authorizeDevice(hash: string, clientId?: string, executor:
 
 export function stations() {
   return db.select({
-    id: devices.id, remark: devices.remark, allowed: devices.allowed, version: devices.tokenVersion, seen: devices.seen,
+    id: devices.id, remark: devices.remark, version: devices.tokenVersion, seen: devices.seen,
     authorized: sql<boolean>`${devices.tokenHash} is not null`, paired: sql<boolean>`${devices.clientId} is not null`
   }).from(devices).where(isNull(devices.deletedAt)).orderBy(devices.remark)
 }
@@ -52,23 +55,31 @@ function currentDevice(deviceId: string, version: number) {
 
 export async function updateDevice(input: z.infer<typeof deviceSettings>) {
   const { deviceId, version } = input
-  const rename = "remark" in input
   try {
     await db.transaction(async tx => {
-      const values = rename ? { remark: input.remark } : { allowed: input.allowed }
-      const [updated] = await tx.update(devices).set({ ...values, tokenVersion: version + 1 })
-        .where(currentDevice(deviceId, version)).returning({ remark: devices.remark })
-      if (!updated) throw new HttpError(409, "stale_device")
-      if (!rename && input.allowed && input.printerId) {
-        const [published] = await tx.update(printers).set({
-          name: sql`coalesce(nullif(${printers.name}, ''), ${updated.remark})`, enabled: true
-        }).where(and(eq(printers.deviceId, deviceId), eq(printers.id, input.printerId))).returning({ id: printers.id })
-        if (!published) throw new HttpError(409, "stale_device")
-      }
+      const [device] = await tx.select({ authorized: sql<boolean>`${devices.tokenHash} is not null` })
+        .from(devices).where(currentDevice(deviceId, version)).for("update")
+      if (!device) throw new HttpError(409, "stale_device")
+      const queues = await tx.select({ id: printers.id }).from(printers).where(eq(printers.deviceId, deviceId))
+      const single = queues.length === 1
+      if ("printerId" in input) {
+        if (!queues.some(queue => queue.id === input.printerId) || ("enabled" in input && !device.authorized)) {
+          throw new HttpError(409, "stale_device")
+        }
+      } else if (single) throw new HttpError(409, "stale_device")
+      const rename = "remark" in input && (single || !("printerId" in input))
+      await tx.update(devices).set({ tokenVersion: version + 1, remark: rename ? input.remark : undefined })
+        .where(eq(devices.id, deviceId))
+      if (!("printerId" in input)) return
+      const values = "enabled" in input
+        ? { enabled: input.enabled }
+        : { name: input.remark, timeoutSeconds: input.timeoutSeconds }
+      await tx.update(printers).set(values).where(eq(printers.id, input.printerId))
     })
   } catch (error) {
-    if (error instanceof Error && (error.cause as { code?: string })?.code === "23505") {
-      throw new HttpError(409, rename ? "duplicate_device" : "duplicate_name")
+    const cause = error instanceof Error ? error.cause as { code?: string; constraint_name?: string } : undefined
+    if (cause?.code === "23505") {
+      throw new HttpError(409, cause.constraint_name === "active_device_remarks" ? "duplicate_device" : "duplicate_name")
     }
     throw error
   }

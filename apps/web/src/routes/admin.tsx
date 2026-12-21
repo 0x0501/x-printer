@@ -7,7 +7,7 @@ import { Busy, ErrorText } from "@/components/shared"
 import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
-import { CodeForm, CodeRow, Login, PrinterForm, type Change } from "@/features/admin/forms"
+import { CodeForm, CodeRow, Login, type Change } from "@/features/admin/forms"
 import { JobList, PrintHistory } from "@/features/admin/jobs"
 import type { RowAction } from "@/features/admin/row-actions"
 import { StationForm, Stations, type StationEdit } from "@/features/admin/stations"
@@ -26,7 +26,6 @@ type Edit =
   | StationEdit
   | { kind: "code"; code: Code | null }
   | { kind: "delete-code"; code: Code }
-  | { kind: "printer"; printer: Dashboard["printers"][number] }
   | { kind: "job"; job: Dashboard["jobs"][number]; state: "queued" | "completed" | "failed"; label: string }
 
 function Admin() {
@@ -158,7 +157,6 @@ function Admin() {
           </DialogFooter>
         </>}
         {editing?.kind === "station" && <StationForm edit={editing} close={close} refresh={refresh} />}
-        {editing?.kind === "printer" && <PrinterForm printer={editing.printer} close={close} change={change} />}
         {editing?.kind === "job" && <>
           <DialogTitle>{editing.label} · {editing.job.id}</DialogTitle>
           <DialogDescription>{m.warning()}</DialogDescription>

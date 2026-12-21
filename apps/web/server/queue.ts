@@ -25,7 +25,7 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
 const live = sql<boolean>`${printers.ready} AND ${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
 const owner = and(eq(printers.deviceId, devices.id), isNull(devices.deletedAt))
-const available = and(live, eq(devices.allowed, true), eq(printers.enabled, true))
+const available = and(live, eq(printers.enabled, true))
 const deadline = sql`clock_timestamp() + interval '60 seconds'`
 const jobFields = {
   id: jobs.id, printer: jobs.destination, state: jobs.state, createdAt: jobs.createdAt,
@@ -62,15 +62,23 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
   await db.transaction(async tx => {
     const [device] = await tx.update(devices).set({ ...status, clientId, seen: sql`clock_timestamp()` })
       .where(and(eq(devices.tokenHash, hash), isNull(devices.deletedAt), or(isNull(devices.clientId), eq(devices.clientId, clientId))))
-      .returning({ id: devices.id })
+      .returning({ id: devices.id, remark: devices.remark })
     if (!device) throw new HttpError(401, "unauthorized")
     const deviceId = device.id
-    await tx.update(printers).set({ ready: false }).where(eq(printers.deviceId, deviceId))
+    const existing = await tx.update(printers).set({ ready: false }).where(eq(printers.deviceId, deviceId))
+      .returning({ localName: printers.localName })
     if (status.printers.length) {
-      await tx.insert(printers).values(status.printers.map(item => ({
-        id: crypto.randomUUID(), deviceId, localName: item.name, color: item.color, duplex: item.duplex,
-        ready: status.enabled, seen: sql`clock_timestamp()`
-      }))).onConflictDoUpdate({
+      const known = new Set(existing.map(queue => queue.localName))
+      const single = !known.size && status.printers.length === 1
+      const reported = status.printers.map(item => {
+        known.add(item.name)
+        const name = single ? device.remark : `${device.remark.slice(0, 72)} · ${known.size}`
+        return {
+          id: crypto.randomUUID(), deviceId, name, localName: item.name, color: item.color, duplex: item.duplex,
+          ready: status.enabled, seen: sql`clock_timestamp()`
+        }
+      })
+      await tx.insert(printers).values(reported).onConflictDoUpdate({
         target: [printers.deviceId, printers.localName],
         set: { color: sql`excluded.color`, duplex: sql`excluded.duplex`, ready: status.enabled, seen: sql`excluded.seen` }
       })
@@ -79,7 +87,7 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
 }
 
 export function catalog() {
-  return db.select({ id: printers.id, deviceId: printers.deviceId, allowed: devices.allowed,
+  return db.select({ id: printers.id, deviceId: printers.deviceId,
     name: printers.name, enabled: printers.enabled, online: live, color: printers.color,
     duplex: printers.duplex, seen: printers.seen, timeoutSeconds: printers.timeoutSeconds })
     .from(printers).innerJoin(devices, owner).orderBy(printers.deviceId, printers.localName)

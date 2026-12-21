@@ -134,7 +134,7 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 
 1. Sign in at `/admin` and select **Printer setup → Add device**. Enter a unique label such as `North reception`. Use a separate device for each Windows installation. All queues it serves share one pairing key.
 2. Click **Add**. Copy the server URL and pairing key to the intended operator through a secure channel. The key is visible only in this dialog. Close the dialog after copying and clear any shared clipboard.
-3. Each new key binds to the local device name on its first successful heartbeat. Keep that name stable in Windows. You can change the dashboard label with **Edit label** without pairing again. The server stores a SHA-256 digest of each random 256-bit key. It checks credentials for HTTP requests and WebSocket connections and verifies the binding on queue operations.
+3. Each new key binds to the local device name on its first successful heartbeat. Keep that name stable in Windows. You can change the label in **Printer settings** without pairing again. The server stores a SHA-256 digest of each random 256-bit key. It checks credentials for HTTP requests and WebSocket connections and verifies the binding on queue operations.
 
 ### Using the Windows app
 
@@ -160,7 +160,8 @@ The installer registers `x-printer-<Windows SID>` through the Windows Task Sched
 
 Open the **…** menu on the device in **Printer setup**.
 
-- **Disable** stops new submissions, claims and print approvals while preserving the key. The station can still report health and finish approved work. Choose **Enable** to resume. To pause one queue on a multi-printer station, switch off **Available to users** in that queue's settings.
+- **Printer settings** lets you edit the label users see and the health timeout. Saving these settings preserves the printer's enabled state.
+- **Disable** stops new submissions, claims and print approvals for that printer while preserving the key. The station can still report health and finish approved work. Choose **Enable** to resume. Stations with multiple queues have separate settings and enable controls on each indented row.
 - **Regenerate key** immediately invalidates the old key. Paste the new one into the Windows profile and click **Save and enable**. For planned changes, drain active work first.
 - **Revoke access** disconnects the station's WebSockets, rejects its key and takes all its printers offline. Other stations keep their credentials. Use **Generate key** on the same row when the station is trusted again.
 - **Delete printer** permanently retires the device, its key and all its queues. Resolve all queued, leased, printing and review jobs first. The database retains the retired records for job history and QR assignments. Fixed QR codes stay bound to the retired printer and cannot print until you select a new destination. Reusing the label creates a separate device.
@@ -190,8 +191,8 @@ For upgrades, drain current work, quit from the tray, back up the station data w
 
 ## 5. Publish printers and QR codes
 
-1. Open **Printer setup** in `/admin`. Search by the device label or public printer name. Check connectivity, the last report and capabilities. The Web interface hides Windows device and queue names. Newly discovered queues start unpublished.
-2. For one connected printer, choose **… → Enable** to publish it using the device label as its default public name. Use **Printer settings** to set a different name or health timeout. For multiple queues, open the settings on each indented row, set a distinct public name and turn on **Available to users**. To identify similar printers, connect and name one queue at a time. Enabled public names are case-insensitively unique. Windows queue names may repeat on different devices.
+1. Open **Printer setup** in `/admin`. Search by label and check connectivity, the last report and capabilities. The Web interface hides Windows device and queue names. Newly discovered printers start disabled.
+2. Check the label in **Printer settings**, then choose **… → Enable** on the printer row. Users can select the printer when it is online and the print link permits it. A single printer shares its device label. For multiple queues, the device label identifies the group and each indented row has its own label and **Enable** action. To identify similar printers, connect and name one queue at a time. Enabled printer labels must be unique regardless of case.
 3. Start with the default 45-second timeout. The allowed range is 20 to 3600 seconds. Local discovery refreshes about every 15 seconds. Stations report health every 10 seconds. A station explicitly reporting a pause or missing queue makes it unavailable immediately. After a lost connection the timeout determines when users stop seeing it. A stale Windows status can still require physical inspection.
 4. Under **Print links**, select **Create QR code**. Set its name, start time and optional expiry. Choose a **Printer** and **Color mode**. Save and check the scope displayed beside the QR image.
 5. Open the **…** menu on the row to edit permissions, enable or disable access, copy or open the link, or download the image. Test the image on a phone. Keep the entire link including `#access=...`. Anyone with a copy can use it during its validity window.
@@ -284,7 +285,7 @@ Verify the administrator login, printer names, QR validity and historical jobs. 
 
 Before upgrading, drain the queues, take a cold backup and keep the previous release and environment file. Older jobs without a destination ID cannot be safely assigned to a location. Cancel such jobs and have users resubmit them to an explicit destination. Deploy the new checkout or pinned image, run the startup and verification commands, then upgrade one Windows station at a time. Compare a test print before expanding the rollout.
 
-**Upgrading to Printer setup** keeps existing per-device credentials, public names, queue permissions, QR assignments and history. The previous registration name becomes the initial label. Existing Windows profiles can reconnect without a new key.
+**Upgrading printer settings** keeps pairing keys, QR assignments and historical job names. Review device labels before upgrading because each single-printer station now uses its label as the public printer name. Queues on a previously disabled station stay disabled. Multi-printer stations keep their existing queue labels. If a name change would conflict with another enabled printer, the affected printer stays disabled until you give it a unique label and choose **Enable**.
 
 **Upgrading from the shared token** requires a one-time change on every station. Remove `DEVICE_TOKEN` from the server environment. The server ignores it even if present. In **Printer setup**, select **Generate key** for each existing device marked **Awaiting authorization**. Keep the local device and Windows queue names unchanged. Update its Windows settings or headless environment, reconnect and verify the next report. Creating a new device would leave the original assignments behind.
 
@@ -299,7 +300,7 @@ If the new release fails and the schema is compatible, restore the previous chec
 | Admin login fails after editing `.env` | Use the original account created on the first boot. Check the configured HTTPS origin. Preserve the existing volume. |
 | No printer in the dashboard | Check the station's origin, authorization, local selection and Windows spooler. Check that a compatible driver is installed for that account. |
 | Check device name and token | Check the original local name and key. If needed, regenerate the key in **Printer setup**, update the Windows client and click **Save and enable**. |
-| Printer appears only in admin | Set the public name, enable selection and verify the last heartbeat. Inspect offline, paused, out-of-paper or user-intervention flags. |
+| Printer appears only in admin | Choose **Enable** on its row, check the print link permissions and verify the last heartbeat. Inspect offline, paused, out-of-paper or user-intervention flags. |
 | Jobs reach the wrong site | Pause the stations, verify that each uses its own key and check local queue selection against the public labels. |
 | Download fails with 403 or hash mismatch | Run `bash deploy/verify.sh`. Check time synchronization, bucket, public hostname and whether a proxy rewrites signed query strings or the Host header. |
 | Client does not start at logon | Inspect `%LOCALAPPDATA%\x-printer\setup.log`, the per-user task and the Startup folder. Verify the correct Windows account is signed in and startup is allowed by policy. |

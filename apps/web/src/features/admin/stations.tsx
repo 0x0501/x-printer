@@ -1,4 +1,4 @@
-import { Check, KeyRound, LoaderCircle, Pause, PenLine, Play, Plus, Printer, RefreshCw, Search, Settings2, ShieldOff, Trash2, X } from "lucide-react"
+import { Check, KeyRound, LoaderCircle, Pause, Play, Plus, Printer, RefreshCw, Search, Settings2, ShieldOff, Trash2, X } from "lucide-react"
 import { Fragment, useState, type FormEvent } from "react"
 import type { Dashboard, Station } from "../../../domain"
 import { CopyButton, ErrorText } from "@/components/shared"
@@ -12,7 +12,8 @@ import { RowActions, type RowAction } from "./row-actions"
 
 export type StationEdit = { kind: "station" } & (
   | { action: "create" }
-  | { action: "rename" | "rotate" | "revoke" | "delete"; station: Station }
+  | { action: "settings"; station: Station; printer?: Queue }
+  | { action: "rotate" | "revoke" | "delete"; station: Station }
 )
 
 type Queue = Dashboard["printers"][number]
@@ -20,29 +21,26 @@ type Queue = Dashboard["printers"][number]
 function StationRow({ station, printer, nested, group = [], actions }: {
   station: Station; printer?: Queue; nested?: boolean; group?: Queue[]; actions: RowAction[]
 }) {
-  const title = nested && printer ? printer.name : station.remark
+  const title = printer?.name ?? station.remark
   const seen = printer?.seen ?? station.seen
   const online = printer?.online ?? group.some(item => item.online)
   const status = !station.authorized ? station.version ? m.revoked() : m.needs_key()
     : !station.paired ? m.pair_pending() : online ? m.healthy() : m.unavailable()
-  const enabled = station.authorized && station.allowed && (printer?.enabled ?? group.some(item => item.enabled))
   const capability = printer ? [m.mono(), printer.color && m.color(), printer.duplex ? m.double() : m.single()].filter(Boolean).join(" · ")
     : group.length ? m.paired_count({ count: group.length }) : "—"
   return <tr className={`printer-row${nested ? " nested" : ""}`} data-station={nested ? undefined : station.id} data-device={printer?.id}>
-    <td><strong>{title}</strong>
-      {printer && printer.name !== title && <p>{printer.name}</p>}
-    </td>
+    <td><strong>{title}</strong></td>
     <td><span className={`status ${online ? "good" : ""}`}>{status}</span>{seen && <p><span className="sr-only">{m.last_seen()} </span>{date(seen)}</p>}</td>
     <td>{capability}</td>
-    <td className={enabled ? "" : "text-muted-foreground"}>
-      {!station.authorized ? "—" : !station.allowed ? m.paused() : enabled ? m.allow_printing() : printer ? m.paused() : "—"}
+    <td className={station.authorized && printer?.enabled ? "" : "text-muted-foreground"}>
+      {!station.authorized || !printer ? "—" : printer.enabled ? m.printer_enabled() : m.paused()}
     </td>
     <td><RowActions name={title} actions={actions} /></td>
   </tr>
 }
 
 export function Stations({ stations, printers, edit, change, saving }: Pick<Dashboard, "stations" | "printers"> & {
-  edit: (edit: StationEdit | { kind: "printer"; printer: Queue }) => void
+  edit: (edit: StationEdit) => void
   change: Change
   saving: boolean
 }) {
@@ -58,9 +56,18 @@ export function Stations({ stations, printers, edit, change, saving }: Pick<Dash
   const matches = stations.filter(station => station.remark.toLowerCase().includes(search)
     || queues.get(station.id)?.some(printer => printer.name.toLowerCase().includes(search)))
   const online = printers.filter(printer => printer.online).length
-  const settings = (printer: Queue): RowAction => ({
-    label: m.manage_device(), icon: Settings2, run: () => edit({ kind: "printer", printer })
-  })
+  function printerActions(station: Station, printer?: Queue): RowAction[] {
+    const actions: RowAction[] = [{
+      label: m.manage_device(), icon: Settings2, run: () => edit({ kind: "station", action: "settings", station, printer })
+    }]
+    if (station.authorized && printer) actions.push({
+      label: printer.enabled ? m.disable() : m.enable(), icon: printer.enabled ? Pause : Play, disabled: saving,
+      run: () => void change("devices", {
+        deviceId: station.id, version: station.version, printerId: printer.id, enabled: !printer.enabled
+      }, "PATCH")
+    })
+    return actions
+  }
   return <>
     <div className="admin-bar">
       <div className="icon-input"><Search /><Input type="search" value={filter} aria-label={m.filter_printers()}
@@ -74,15 +81,7 @@ export function Stations({ stations, printers, edit, change, saving }: Pick<Dash
         <tbody>{matches.map(station => {
           const group = queues.get(station.id) ?? []
           const single = group.length === 1 ? group[0] : undefined
-          const enabled = station.allowed && (!single || single.enabled)
-          const actions: RowAction[] = [
-            { label: m.rename_device(), icon: PenLine, run: () => edit({ kind: "station", action: "rename", station }) }
-          ]
-          if (single) actions.push(settings({ ...single, name: single.name || station.remark }))
-          if (station.authorized) actions.push({
-            label: enabled ? m.disable() : m.enable(), icon: enabled ? Pause : Play, disabled: saving,
-            run: () => void change("devices", { deviceId: station.id, version: station.version, allowed: !enabled, printerId: single?.id }, "PATCH")
-          })
+          const actions = printerActions(station, single)
           actions.push({
             label: station.authorized ? m.rotate_key() : m.issue_key(), icon: station.authorized ? RefreshCw : KeyRound, separate: true,
             run: () => edit({ kind: "station", action: "rotate", station })
@@ -96,10 +95,8 @@ export function Stations({ stations, printers, edit, change, saving }: Pick<Dash
           })
           return <Fragment key={station.id}>
             <StationRow station={station} printer={single} group={group} actions={actions} />
-            {group.length > 1 && group.map((printer, index) => {
-              const named = { ...printer, name: printer.name || `${station.remark.slice(0, 72)} · ${index + 1}` }
-              return <StationRow key={printer.id} station={station} nested printer={named} actions={[settings(named)]} />
-            })}
+            {group.length > 1 && group.map(printer =>
+              <StationRow key={printer.id} station={station} nested printer={printer} actions={printerActions(station, printer)} />)}
           </Fragment>
         })}</tbody>
       </table>}
@@ -128,16 +125,17 @@ function IssuedKey({ credential, close }: { credential: Credential; close: () =>
   </>
 }
 
-export function StationForm({ edit, close, refresh }: { edit: StationEdit; close: () => void; refresh: () => void }) {
+export function StationForm({ edit, close, refresh }: { edit: StationEdit; close: () => void; refresh: () => Promise<unknown> }) {
   const [error, setError] = useState("")
   const [waiting, setWaiting] = useState(false)
   const [credential, setCredential] = useState<Credential>()
   const create = edit.action === "create"
-  const rename = edit.action === "rename"
+  const settings = edit.action === "settings"
+  const printer = settings ? edit.printer : undefined
   const revoke = edit.action === "revoke"
   const remove = edit.action === "delete"
   const rotate = edit.action === "rotate" && edit.station.authorized
-  const label = create ? m.add() : rename ? m.save() : remove ? m.delete_printer() : revoke ? m.revoke_access() : rotate ? m.rotate_key() : m.issue_key()
+  const label = create ? m.add() : settings ? m.save() : remove ? m.delete_printer() : revoke ? m.revoke_access() : rotate ? m.rotate_key() : m.issue_key()
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -145,19 +143,22 @@ export function StationForm({ edit, close, refresh }: { edit: StationEdit; close
     setWaiting(true)
     setError("")
     try {
-      const remark = new FormData(event.currentTarget).get("remark")
+      const data = new FormData(event.currentTarget)
+      const remark = data.get("remark")
       if (create) setCredential(await post<Credential>("admin/devices", { remark }))
       else {
         const target = { deviceId: edit.station.id, version: edit.station.version }
         if (edit.action === "rotate") setCredential(await post<Credential>("admin/devices/rotate", target))
         else {
-          if (rename) await post("admin/devices", { ...target, remark }, "PATCH")
+          if (settings) await post("admin/devices", {
+            ...target, remark, printerId: printer?.id, timeoutSeconds: printer ? Number(data.get("timeoutSeconds")) : undefined
+          }, "PATCH")
           else if (remove) await post("admin/devices", target, "DELETE")
           else await post("admin/devices/revoke", target)
-          close()
         }
       }
-      refresh()
+      await refresh()
+      if (!create && edit.action !== "rotate") close()
     } catch (error) {
       setError(explain(error))
     } finally {
@@ -165,19 +166,22 @@ export function StationForm({ edit, close, refresh }: { edit: StationEdit; close
     }
   }
   if (credential) return <IssuedKey credential={credential} close={close} />
-  return <form className="device" onSubmit={submit}>
+  return <form className="device" data-printer={printer?.id} onSubmit={submit}>
     <DialogHeader>
-      <DialogTitle className="wrap-anywhere">{create ? m.add_device() : rename ? m.rename_device()
+      <DialogTitle className="wrap-anywhere">{create ? m.add_device() : settings ? m.manage_device()
         : remove ? m.delete_printer_title({ name: edit.station.remark }) : `${label} · ${edit.station.remark}`}</DialogTitle>
-      <DialogDescription className={rename || edit.action === "rotate" && !rotate ? "sr-only" : undefined}>{remove ? m.delete_printer_warning()
+      <DialogDescription className={settings || edit.action === "rotate" && !rotate ? "sr-only" : undefined}>{settings ? printer?.name ?? edit.station.remark : remove ? m.delete_printer_warning()
         : revoke ? m.revoke_warning() : rotate ? m.rotate_warning() : m.device_hint()}</DialogDescription>
     </DialogHeader>
-    {(create || rename) && <label>{m.device_name()}<Input name="remark" required maxLength={80} defaultValue={rename ? edit.station.remark : ""} autoComplete="off" /></label>}
+    {(create || settings) && <label>{m.device_name()}<Input name="remark" required maxLength={80}
+      defaultValue={settings ? printer?.name ?? edit.station.remark : ""} autoComplete="off" /></label>}
+    {printer && <label>{m.health_timeout()}<Input name="timeoutSeconds" type="number" required min={20} max={3600}
+      defaultValue={printer.timeoutSeconds} /></label>}
     <ErrorText text={error} />
     <DialogFooter>
       {!create && <Button label={m.cancel()} caption variant="outline" onClick={close} disabled={waiting}><X /></Button>}
       <Button label={label} caption type="submit" variant={revoke || remove ? "destructive" : "default"} disabled={waiting}>
-        {waiting ? <LoaderCircle className="animate-spin" /> : remove ? <Trash2 /> : revoke ? <ShieldOff /> : create ? <Plus /> : rename ? <Check /> : <KeyRound />}
+        {waiting ? <LoaderCircle className="animate-spin" /> : remove ? <Trash2 /> : revoke ? <ShieldOff /> : create ? <Plus /> : settings ? <Check /> : <KeyRound />}
       </Button>
     </DialogFooter>
   </form>

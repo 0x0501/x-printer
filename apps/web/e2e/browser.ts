@@ -955,28 +955,38 @@ async function reconnectStation(client: ReturnType<typeof launch>) {
 
 async function checkStationControls(access: string) {
   const row = stationRow(east)
-  const published = async () => {
+  const publishedName = async () => {
     const response = await fetch(origin + "/api/access", { headers: { "x-print-access": access } })
     const { printers }: Access = await response.json()
-    return printers.some(item => item.id === targets.get(east))
+    return printers.find(item => item.id === targets.get(east))?.name
   }
   assert((await publish(east, false)).ok)
-  assert(await published())
-  stationAction(east, zh.rename_device)
+  assert.equal(await publishedName(), stationLabel(east))
+  stationAction(east, zh.manage_device)
+  browser("wait", ".device input[name=remark]")
+  checkLayout("printer-settings-mobile")
+  browser("fill", ".device input[name=remark]", stationLabel(west))
+  browser("fill", ".device input[name=timeoutSeconds]", "90")
+  browser("click", ".device button[type=submit]")
+  await text(zh.duplicate_device)
+  assert.equal(await publishedName(), stationLabel(east))
+  const [unchanged] = await database`SELECT timeout_seconds FROM printers WHERE id=${targets.get(east)!}`
+  assert.equal(unchanged.timeout_seconds, 45)
   browser("fill", ".device input[name=remark]", "East reception")
+  browser("fill", ".device input[name=timeoutSeconds]", "45")
   browser("click", ".device button[type=submit]")
   await text("East reception")
-  assert(await published())
-  openMenu(`${row} [aria-haspopup=menu]`, [zh.rename_device, zh.manage_device, zh.disable, zh.rotate_key, zh.revoke_access, zh.delete_printer])
+  assert.equal(await publishedName(), "East reception")
+  openMenu(`${row} [aria-haspopup=menu]`, [zh.manage_device, zh.disable, zh.rotate_key, zh.revoke_access, zh.delete_printer])
   checkLayout("printer-center-menu")
   click(zh.disable)
   await until(() => evaluate(`document.querySelector('${row}').innerText.includes('${zh.paused}')`), "Station was not disabled")
   assert((await publish(east, false)).ok)
-  assert(!await published())
+  assert.equal(await publishedName(), undefined)
   stationAction(east, zh.enable)
-  await until(() => evaluate(`document.querySelector('${row}').innerText.includes('${zh.allow_printing}')`), "Station was not enabled")
-  assert(await published())
-  console.log("PASS station label changes, menu actions and persistent admin availability across heartbeats")
+  await until(() => evaluate(`document.querySelector('${row}').innerText.includes('${zh.printer_enabled}')`), "Printer was not enabled")
+  assert.equal(await publishedName(), "East reception")
+  console.log("PASS shared printer label, atomic settings, duplicate rejection and availability across heartbeats")
 }
 
 async function checkStationDeletion() {
@@ -996,6 +1006,26 @@ async function checkStationDeletion() {
   await until(() => evaluate(`!!document.querySelector('${row} + .printer-row.nested + .printer-row.nested')`), "Missing secondary printer")
   assert(!evaluate("document.body.innerText.includes('Private Windows queue')"))
   checkLayout("printer-center-multi-mobile")
+  const [secondary] = await database`SELECT id FROM printers WHERE device_id=${deviceId} AND id<>${target}`
+  const nested = `[data-device="${secondary.id}"]`
+  browser("tap", `${nested} [aria-label="${en.manage_device}"]`)
+  browser("wait", ".device input[name=remark]")
+  browser("fill", ".device input[name=remark]", "West backup")
+  browser("fill", ".device input[name=timeoutSeconds]", "95")
+  browser("tap", ".device button[type=submit]")
+  await text("West backup")
+  browser("tap", `${nested} [aria-label="${en.enable}"]`)
+  browser("wait", `${nested} [aria-label="${en.disable}"]`)
+  assert((await report()).ok)
+  const queues = await database`SELECT name, enabled, timeout_seconds FROM printers WHERE device_id=${deviceId} ORDER BY name`
+  assert.deepEqual([...queues], [
+    { name: "West backup", enabled: true, timeout_seconds: 95 },
+    { name: "West desk", enabled: true, timeout_seconds: 60 }
+  ])
+  browser("tap", `${nested} [aria-label="${en.disable}"]`)
+  browser("wait", `${nested} [aria-label="${en.enable}"]`)
+  const fixed: Access = await (await fetch(origin + "/api/access", { headers: { "x-print-access": link } })).json()
+  assert.deepEqual(fixed.printers.map(printer => printer.name), ["West desk"])
   const begin = async () => {
     browser("tap", `${row} [aria-haspopup=menu]`)
     browser("wait", "[role=menu]")
@@ -1022,8 +1052,8 @@ async function checkStationDeletion() {
   assert.equal(deleted.token_hash, null)
   assert.equal(evaluate(`fetch('/api/admin/devices/rotate', { method: 'POST',
     body: JSON.stringify({deviceId:'${deviceId}', version:${deleted.token_version}}) }).then(response => response.status)`), 409)
-  assert.equal(evaluate(`fetch('/api/admin/printers/${target}', { method: 'PUT',
-    body: JSON.stringify({name:'West desk',enabled:true,timeoutSeconds:45}) }).then(response => response.status)`), 409)
+  assert.equal(evaluate(`fetch('/api/admin/devices', { method: 'PATCH',
+    body: JSON.stringify({deviceId:'${deviceId}',version:${deleted.token_version},printerId:'${target}',remark:'West desk',timeoutSeconds:45}) }).then(response => response.status)`), 409)
   assert(!evaluate(`fetch('/api/admin').then(response => response.text()).then(body => body.includes('${deviceId}'))`))
   section("codes")
   await text(en.deleted_printer)
@@ -1261,13 +1291,17 @@ async function signIn() {
     const row = `[data-device="${id}"]`
     stationAction(deviceId, zh.manage_device)
     browser("wait", form)
-    const name = deviceId === east ? "East desk" : deviceId === west ? "West desk" : deviceId
-    browser("fill", `${form} input[name=name]`, name)
+    assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('${form} input'), input => input.name)`), ["remark", "timeoutSeconds"])
+    assert.equal(evaluate(`document.querySelector('${form} input[name=remark]').value`), stationLabel(deviceId))
+    assert(evaluate(`!document.querySelector('${form} [role=switch]')`))
+    const name = nativeSites.includes(deviceId) ? deviceId : stationLabel(deviceId)
+    browser("fill", `${form} input[name=remark]`, name)
     browser("fill", `${form} input[name=timeoutSeconds]`, deviceId === west ? "60" : "45")
-    browser("click", `${form} [role=switch]`)
     if (deviceId === east) checkLayout("admin-printer-form")
     browser("click", `${form} button[type=submit]`)
-    await until(() => evaluate(`!document.querySelector('[role=dialog]') && document.querySelector('${row}').innerText.includes(${JSON.stringify(name)}) && document.querySelector('${row}').innerText.includes(${JSON.stringify(zh.allow_printing)})`), "Printer approval failed")
+    await until(() => evaluate(`!document.querySelector('[role=dialog]') && document.querySelector('${row} strong').innerText === ${JSON.stringify(name)} && document.querySelector('${row}').innerText.includes('${zh.paused}')`), "Saving settings changed printer availability")
+    stationAction(deviceId, zh.enable)
+    await until(() => evaluate(`document.querySelector('${row}').innerText.includes('${zh.printer_enabled}')`), "Printer approval failed")
   }
   checkLayout("admin")
   browser("set", "viewport", "360", "780")
