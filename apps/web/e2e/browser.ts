@@ -118,6 +118,7 @@ function checkLayout(name: string) {
     `${name} has an incorrect brand mark or inset`
   )
   assert.equal(evaluate("document.querySelector('.topbar').offsetHeight"), 48, "Top navigation must fit in one row")
+  assert(!evaluate(`!!document.querySelector('.topbar a[href^="/admin"]')`), "Public header links to admin")
   assert(
     evaluate(`(() => {
     const active = document.querySelector('.topbar nav a.active')
@@ -345,14 +346,37 @@ async function checkFeedback() {
   browser("press", "Escape")
 }
 
+async function verifyForm(touch = false) {
+  await until(() => evaluate("!!document.querySelector('cap-widget')?.shadowRoot"), "Missing Cap")
+  const disabled = "document.querySelector('button[type=submit]').disabled"
+  assert(evaluate(disabled), "Submit must wait for Cap")
+  browser(touch ? "tap" : "click", "cap-widget")
+  await until(() => !evaluate(disabled), "Verification did not enable submission")
+  return evaluate("document.querySelector('cap-widget').token") as string
+}
+
+async function submitLogin(touch = false, password: string = env.ADMIN_PASSWORD) {
+  browser("fill", "input[name=username]", env.ADMIN_USERNAME)
+  browser("fill", "input[name=password]", password)
+  await verifyForm(touch)
+  browser(touch ? "tap" : "click", "button[type=submit]")
+}
+
+async function lookupJob(id: string) {
+  browser("wait", ".query input[name=job]")
+  assert.equal(evaluate(`document.querySelector(".query input[name=job]").value`), id)
+  const token = await verifyForm()
+  browser("click", ".query button[type=submit]")
+  await until(() => evaluate("document.querySelector('.result strong')?.innerText") === id, "Job lookup failed")
+  return token
+}
+
 async function checkTouch() {
   browser("set", "device", "iPhone 14")
   browser("open", origin + "/admin")
   await text(en.signin)
   assert(evaluate(`navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches`), "Missing touch emulation")
-  browser("fill", "input[name=username]", env.ADMIN_USERNAME)
-  browser("fill", "input[name=password]", env.ADMIN_PASSWORD)
-  browser("tap", "button[type=submit]")
+  await submitLogin(true)
   browser("wait", ".code-row img")
   checkLayout("admin-touch")
   assert(
@@ -1301,7 +1325,7 @@ async function checkStationDeletion() {
   assert((await publish(east, false)).ok)
   const access: Access = await (await fetch(origin + "/api/access", { headers: { "x-print-access": link } })).json()
   assert(access.fixedPrinter && access.printers.length === 0)
-  assert.equal((await (await fetch(`${origin}/api/jobs/${history.id}`)).json()).state, "completed")
+  assert.equal((await database`SELECT state FROM print_jobs WHERE id=${history.id}`)[0].state, "completed")
   const [deleted] =
     await database`SELECT token_hash, token_version FROM devices WHERE id=${deviceId} AND deleted_at IS NOT NULL`
   assert.equal(deleted.token_hash, null)
@@ -1451,16 +1475,14 @@ async function signIn() {
   browser("fill", "#link", "invalid")
   browser("press", "Enter")
   await text(zh.bad_link)
-  click(zh.admin)
+  browser("open", origin + "/admin")
   await text(zh.signin)
   checkLayout("login-mobile")
   browser("set", "viewport", "1280", "800")
   browser("open", origin + "/admin")
   await text(zh.signin)
   checkLayout("login")
-  browser("fill", "input[name=username]", env.ADMIN_USERNAME)
-  browser("fill", "input[name=password]", env.ADMIN_PASSWORD)
-  browser("click", "button[type=submit]")
+  await submitLogin()
   waitAction(zh.new_code)
   await checkDeviceAccess()
   assert((await publish(east, false)).ok)
@@ -1899,7 +1921,7 @@ async function checkCodeDeletion() {
   )
   assert.equal(await accessStatus(), 403)
   await checkReplay(access, id, true)
-  assert.equal((await (await fetch(`${origin}/api/jobs/${id}`)).json()).state, "completed")
+  assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, "completed")
   for (const method of ["PATCH", "PUT", "DELETE"]) {
     const body =
       method === "PUT"
@@ -1930,9 +1952,7 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
   const previous = evaluate("location.href")
   browser("open", origin + "/admin")
   await text(zh.signin)
-  browser("fill", "input[name=username]", env.ADMIN_USERNAME)
-  browser("fill", "input[name=password]", env.ADMIN_PASSWORD)
-  browser("click", "button[type=submit]")
+  await submitLogin()
   waitAction(zh.new_code)
   if (state === "queued") {
     await checkCodeDeletion()
@@ -2001,7 +2021,7 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
   click(zh.signout)
   await text(zh.signin)
   browser("open", previous)
-  await text(new URL(previous).searchParams.get("id")!)
+  await lookupJob(new URL(previous).searchParams.get("id")!)
 }
 
 async function checkAccessWindow(access: string) {
@@ -2052,16 +2072,19 @@ async function checkReplay(access: string, id: string, revoked: boolean) {
   assert.equal((await fetch(`${origin}/api/admin/jobs`)).status, 401)
   assert.equal((await fetch(`${origin}/api/admin/jobs/${id}`)).status, 401)
   assert.equal((await fetch(`${origin}/api/admin/jobs/${id}/pdf`)).status, 401)
-  const status = await (await fetch(`${origin}/api/jobs/${id}`)).json()
-  assert(!("client" in status || "ip" in status || "objectKey" in status))
+  assert.equal((await fetch(`${origin}/api/jobs/${id}`)).status, 403)
 }
 
 async function checkRateLimit(id: string) {
+  browser("open", `${origin}/jobs?id=${id}`)
+  const token = await verifyForm()
   for (let attempt = 0; attempt < 31; attempt++) {
     const response = await fetch(origin + "/api/jobs", { method: "POST" })
     if (response.status === 429) {
       assert.equal((await response.json()).error, "rate")
-      assert.equal((await fetch(`${origin}/api/jobs/${id}`)).status, 200)
+      const status = await fetch(`${origin}/api/jobs/${id}`, { headers: { "X-Cap-Token": token } })
+      assert.equal(status.status, 200)
+      assert.equal((await status.json()).id, id)
       console.log("PASS submission throttling leaves job lookup available")
       return
     }
@@ -2568,6 +2591,88 @@ async function checkDocumentFamilies(address: string, site: string, link: string
   )
 }
 
+async function checkProtectedAccess(address: string, upstream: string, id: string, labels: typeof zh) {
+  const other = id === "0000000000000000" ? "1111111111111111" : "0000000000000000"
+  const status = (job: string, headers: Record<string, string> = {}) => fetch(`${address}/api/jobs/${job}`, { headers })
+  for (const job of [id, other]) {
+    const response = await status(job)
+    assert.equal(response.status, 403)
+    assert.deepEqual(await response.json(), { error: "captcha" })
+  }
+  browser("reload")
+  browser("wait", ".query cap-widget")
+  assert(!evaluate("!!document.querySelector('.result')"))
+  checkLayout("jobs-direct")
+  const used = await lookupJob(id)
+  assert.equal((await status(id, { "X-Cap-Token": used })).status, 403)
+  browser("fill", ".query input[name=job]", other)
+  await verifyForm()
+  browser("click", ".query button[type=submit]")
+  await text(labels.no_job)
+  assert(evaluate("document.querySelector('.query button[type=submit]').disabled"))
+  browser("set", "viewport", "360", "780")
+  browser("open", `${address}/jobs`)
+  browser("wait", ".entry .continue")
+  checkLayout("jobs-mobile")
+  browser("fill", ".query input[name=job]", id)
+  await lookupJob(id)
+  assert.equal(evaluate("location.search"), `?id=${id}`)
+  assert(!evaluate("!!document.querySelector('.query cap-widget')"))
+  browser("open", `${address}/jobs`)
+  browser("wait", ".entry .continue")
+  browser("click", ".entry .continue")
+  await until(() => evaluate("location.search") === `?id=${id}`, "Missing recent job")
+  const token = await verifyForm()
+  const response = await status(id, { "X-Cap-Token": token })
+  assert.equal(response.status, 200)
+  const job = await response.json()
+  assert.equal(job.state, "completed")
+  assert(!("client" in job || "ip" in job || "objectKey" in job))
+  assert(job.trackingToken)
+  const headers = { "X-Job-Token": job.trackingToken }
+  assert.equal((await status(id, headers)).status, 200)
+  assert.equal((await status(other, headers)).status, 403)
+  console.log("PASS manual, direct and recent lookup, single-use Cap, job-scoped polling and private metadata")
+
+  browser("open", `${address}/admin`)
+  await text(labels.signin)
+  checkLayout("login-mobile")
+  await submitLogin(false, "incorrect")
+  await text(labels.wrong)
+  browser("set", "viewport", "1280", "800")
+  checkLayout("login-retry")
+  await submitLogin()
+  waitAction(labels.new_code)
+  for (let attempt = 3; attempt <= 6; attempt++) {
+    const response = await fetch(`${address}/api/auth/sign-in/username`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Forwarded-For": `192.0.2.${attempt}`,
+        "X-Printer-Peer": `192.0.2.${attempt}`
+      },
+      body: JSON.stringify({ username: env.ADMIN_USERNAME, password: env.ADMIN_PASSWORD })
+    })
+    assert.equal(response.status, attempt === 6 ? 429 : 403)
+    assert.equal((await response.json()).error, attempt === 6 ? "rate" : "captcha")
+    assert(!response.headers.has("set-cookie"))
+    if (attempt === 6) {
+      const delay = Number(response.headers.get("retry-after"))
+      assert(delay > 0 && delay <= 60)
+    }
+  }
+  const independent = await fetch(`${upstream}/api/auth/sign-in/username`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}"
+  })
+  assert.equal(independent.status, 403)
+  assert.equal((await independent.json()).error, "captcha")
+  click(labels.signout)
+  await text(labels.signin)
+  console.log("PASS login verification, credential retry, IP throttling behind Worker and independent sign-out")
+}
+
 async function checkEdge() {
   const site = "Edge"
   const deviceId = crypto.randomUUID()
@@ -2617,8 +2722,12 @@ async function checkEdge() {
     await database`INSERT INTO access_codes (id, name, enabled, starts_at, printer_id)
       VALUES (${link}, ${site}, true, now(), ${printer.id})`
     browser("set", "viewport", "1280", "800")
+    browser("open", address)
+    browser("wait", "#link")
+    assert(!evaluate(`!!document.querySelector('a[href^="/admin"]')`))
     browser("open", `${address}/#access=${link}`)
     browser("wait", ".intake-title")
+    assert(!evaluate(`!!document.querySelector('.intake .panel-footer')`))
     const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
     browser("upload", "#file", resolve(folder, "test.docx"))
     await until(
@@ -2644,6 +2753,8 @@ async function checkEdge() {
     await printed()
     await checkEmbeddedFonts(simulationOutput(site, id))
     console.log("PASS Worker → local VPC stub → private Web API → signed RustFS download → color duplex simulator")
+    await checkProtectedAccess(address, privateUrl, id, labels)
+    if (process.argv.includes("--access")) return
     assert((await heartbeat()).ok)
     await checkFonts(address, site, link)
     assert((await heartbeat()).ok)
@@ -2706,9 +2817,8 @@ async function checkApplication() {
   await checkPrinterFaults(access)
   checkLayout("completed")
   await desktopPrint()
-  browser("fill", ".query input", ids[0])
-  click(zh.check)
-  await text(ids[0])
+  browser("fill", ".query input[name=job]", ids[0])
+  await lookupJob(ids[0])
   await changeLanguage("en")
   await text(en.completed)
   checkLayout("completed-en")
@@ -2745,7 +2855,7 @@ try {
       break
     await Bun.sleep(250)
   }
-  if (process.argv.includes("--edge")) {
+  if (process.argv.includes("--edge") || process.argv.includes("--access")) {
     await checkEdge()
   } else if (process.argv.includes("--editor")) {
     const id = crypto.randomUUID()

@@ -42,22 +42,23 @@ for service in x-printer postgres rustfs; do
 done
 [[ $(sql "SELECT rolsuper FROM pg_roles WHERE rolname=current_user") == f ]]
 [[ $(docker compose exec -T postgres psql -XAtw -U postgres -c "SELECT rolpassword IS NULL FROM pg_authid WHERE rolname='postgres'" | tr -d '\r') == t ]]
-docker compose exec -T x-printer bun - <<'JS'
+SMOKE_TOKEN="xp_$(openssl rand -base64 32 | tr -d '=\r\n' | tr '+/' '-_')"
+export SMOKE_TOKEN
+token_hash=$(printf '%s' "$SMOKE_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
+sql "INSERT INTO devices (id, remark, token_hash) VALUES (gen_random_uuid(), 'Smoke station', '$token_hash')" >/dev/null
+docker compose exec -T -e SMOKE_TOKEN x-printer bun - <<'JS'
 import assert from "node:assert/strict"
 const base = "http://127.0.0.1:3000"
 const login = await fetch(base + "/api/auth/sign-in/username", {
   method: "POST", headers: { "Content-Type": "application/json", Origin: process.env.APP_URL },
   body: JSON.stringify({ username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD })
 })
-assert.equal(login.status, 200)
-const cookie = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ")
-const device = await fetch(base + "/api/admin/devices", {
-  method: "POST", headers: { "Content-Type": "application/json", cookie },
-  body: JSON.stringify({ remark: "Smoke station" })
+assert.equal(login.status, 403)
+assert.deepEqual(await login.json(), { error: "captcha" })
+assert(!login.headers.has("set-cookie"))
+const socket = new WebSocket("ws://127.0.0.1:3000/api/device/ws", {
+  headers: { Authorization: `Bearer ${process.env.SMOKE_TOKEN}` }
 })
-assert.equal(device.status, 200)
-const { token } = await device.json()
-const socket = new WebSocket("ws://127.0.0.1:3000/api/device/ws", { headers: { Authorization: `Bearer ${token}` } })
 await new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error("Missing station wake")), 5000)
   socket.onmessage = message => {
@@ -69,7 +70,7 @@ await new Promise((resolve, reject) => {
   socket.onerror = reject
 })
 JS
-echo 'PASS private services, database privileges, login, pairing and WebSocket wake'
+echo 'PASS private services, database privileges, login verification requirement and WebSocket wake'
 
 history_query='SELECT string_agg(hash, chr(44) ORDER BY id) FROM drizzle.__drizzle_migrations'
 admin_query="SELECT id FROM \"user\" WHERE role='admin'"

@@ -44,6 +44,7 @@ export type Code = PrintPolicy & {
   url: string
 }
 export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed"
+export type JobTracking = { id: string; trackingToken: string }
 export type Status = {
   id: string
   state: JobState

@@ -27,6 +27,7 @@ curl "${curl_options[@]}" -f "$origin/api/cap/widget.js" -o "$discard"
 [[ $(curl "${curl_options[@]}" -f -o "$discard" -w '%{content_type}' "$origin/api/cap/cap_wasm_bg.wasm") == application/wasm ]]
 curl "${curl_options[@]}" -f -X POST "$origin/api/cap/challenge" | grep -F '"challenge"' >/dev/null
 [[ $(curl "${curl_options[@]}" -o "$discard" -w '%{http_code}' "$origin/api/admin") == 401 ]]
+[[ $(curl "${curl_options[@]}" -o "$discard" -w '%{http_code}' "$origin/api/jobs/0000000000000000") == 403 ]]
 [[ $(curl "${curl_options[@]}" -o "$discard" -w '%{http_code}' "$origin/api/device/ws") == 401 ]]
 echo 'PASS HTTPS, pages, Cap, database and access checks'
 

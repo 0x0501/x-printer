@@ -1,6 +1,6 @@
-import type { CapWidget } from "@cap.js/widget"
+import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { FileText, Image, LoaderCircle, Minus, Plus, Printer, Replace, ShieldCheck, Upload, X } from "lucide-react"
+import { FileText, Image, LoaderCircle, Minus, Plus, Printer, Replace, Upload, X } from "lucide-react"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { create } from "zustand"
 import {
@@ -12,9 +12,11 @@ import {
   papers,
   type Access,
   type Destination,
+  type JobTracking,
   type Settings
 } from "../../../domain"
 import { Busy, ErrorText } from "@/components/shared"
+import { Verification } from "@/components/verification"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
@@ -25,7 +27,7 @@ import type { DocumentPreviewProps } from "@/document"
 import { MissingGlyphError } from "@/document/paper"
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-import { getLocale, type Locale } from "@/paraglide/runtime.js"
+import type { Locale } from "@/paraglide/runtime.js"
 
 const Preview = lazy(() => import("@/document"))
 type PreviewApi = Parameters<DocumentPreviewProps["onReady"]>[0]
@@ -155,37 +157,6 @@ function MarginSettings({
   )
 }
 
-function localizeWidget(widget: CapWidget, locale: Locale) {
-  widget.setAttribute("data-cap-lang", locale)
-  widget.setAttribute("data-cap-i18n-initial-state", widget.token ? m.verified() : m.verify())
-  widget.setAttribute("data-cap-i18n-verify-aria-label", m.verify())
-  widget.setAttribute("data-cap-i18n-verifying-label", m.verifying())
-  widget.setAttribute("data-cap-i18n-solved-label", m.verified())
-  widget.setAttribute("data-cap-i18n-error-label", m.verify_again())
-}
-
-function Verification({ onToken, locale }: { onToken: (value: string) => void; locale: Locale }) {
-  const container = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const widget: CapWidget = document.createElement("cap-widget")
-    widget.setAttribute("data-cap-api-endpoint", "/api/cap/")
-    localizeWidget(widget, getLocale())
-    widget.addEventListener("solve", event => onToken(event.detail.token))
-    widget.addEventListener("reset", () => {
-      widget.setAttribute("data-cap-i18n-initial-state", m.verify())
-      onToken("")
-    })
-    widget.addEventListener("error", () => onToken(""))
-    container.current?.replaceChildren(widget)
-    return () => widget.remove()
-  }, [onToken])
-  useEffect(() => {
-    const widget = container.current?.querySelector<CapWidget>("cap-widget")
-    if (widget && widget.getAttribute("data-cap-lang") !== locale) localizeWidget(widget, locale)
-  }, [locale, onToken])
-  return <div ref={container} className="verification" />
-}
-
 export function Workspace({
   access,
   accessKey,
@@ -199,6 +170,7 @@ export function Workspace({
 }) {
   const { settings: draft, update } = useSettings()
   const navigate = useNavigate()
+  const client = useQueryClient()
   const [file, setFile] = useState<File>()
   const [preview, setPreview] = useState<PreviewApi>(null)
   const [custom, setCustom] = useState(false)
@@ -294,7 +266,7 @@ export function Workspace({
     try {
       const pdf = await preview.exportPdf(pages)
       if (pdf.size > 30 * 1024 * 1024) throw new ApiError("large", 413)
-      const result = await request<{ id: string }>("jobs", {
+      const result = await request<JobTracking | { id: string }>("jobs", {
         method: "POST",
         body: pdf,
         headers: {
@@ -307,6 +279,7 @@ export function Workspace({
           "Idempotency-Key": submission.current
         }
       })
+      if ("trackingToken" in result) client.setQueryData(["status", result.id], result)
       localStorage.setItem("recent", result.id)
       await navigate({ to: "/jobs", search: { id: result.id } })
     } catch (error) {
@@ -587,7 +560,7 @@ export function Workspace({
               </fieldset>
             </ScrollArea>
             <div className="send">
-              <Verification key={challenge} onToken={setToken} locale={locale} />
+              <Verification key={challenge} onToken={setToken} />
               <ErrorText text={error || problem} />
               <div className="submit-row">
                 <p className="caption" role="status">
@@ -608,16 +581,11 @@ export function Workspace({
       ) : (
         <section className="settings">
           <div className="settings-body">{destination}</div>
-          <div className="panel-footer">
-            {problem ? (
+          {problem && (
+            <div className="panel-footer">
               <ErrorText text={problem} />
-            ) : (
-              <div className="hint">
-                <ShieldCheck size={16} />
-                {m.safe()}
-              </div>
-            )}
-          </div>
+            </div>
+          )}
         </section>
       )}
     </div>

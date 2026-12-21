@@ -1,13 +1,14 @@
-import { useQuery } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import { ArrowRight, Check, CircleAlert, CircleCheck, Clock3, Download, History, Printer, Search } from "lucide-react"
-import { useContext } from "react"
-import type { Status } from "../../domain"
+import { useContext, useState, type FormEvent } from "react"
+import type { JobTracking, Status } from "../../domain"
 import { Busy, CopyButton, ErrorText } from "@/components/shared"
 import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { explain, request } from "@/lib/api"
+import { Verification } from "@/components/verification"
+import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 import type { Locale } from "@/paraglide/runtime.js"
 
@@ -94,46 +95,104 @@ function Receipt({ job, locale }: { job: Status; locale: Locale }) {
 }
 
 function Track() {
+  const { id = "" } = Route.useSearch()
+  return <JobLookup key={id} id={id} />
+}
+
+type TrackedStatus = JobTracking & Status
+
+function needsVerification(error: unknown) {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404)
+}
+
+function JobLookup({ id }: { id: string }) {
   const locale = useContext(LanguageContext)
-  const { id } = Route.useSearch()
   const navigate = Route.useNavigate()
+  const client = useQueryClient()
   const last = localStorage.getItem("recent")
-  const valid = !!id && /^[0-9A-F]{16}$/.test(id)
-  const { data, error, isFetching } = useQuery({
+  const [value, setValue] = useState(id)
+  const [token, setToken] = useState("")
+  const [challenge, setChallenge] = useState(0)
+  const [waiting, setWaiting] = useState(false)
+  const [failure, setFailure] = useState<unknown>()
+  const jobId = value.replace(/[\s-]/g, "").toUpperCase()
+  const valid = /^[0-9A-F]{16}$/.test(jobId)
+  const current = valid && jobId === id
+  const { data, error, isFetching, refetch } = useQuery<JobTracking | TrackedStatus>({
     queryKey: ["status", id],
-    queryFn: () => request<Status>(`jobs/${encodeURIComponent(id!)}`),
-    enabled: valid,
-    refetchInterval: query => (["completed", "failed"].includes(query.state.data?.state ?? "") ? false : 2500)
+    queryFn: ({ queryKey, signal }) => {
+      const grant = client.getQueryData<JobTracking>(queryKey)
+      if (!grant) throw new ApiError("captcha", 403)
+      return request<TrackedStatus>(`jobs/${id}`, { headers: { "X-Job-Token": grant.trackingToken }, signal })
+    },
+    enabled: query => current && !!query.state.data && !needsVerification(query.state.error),
+    staleTime: query => (query.state.data && "state" in query.state.data ? 2500 : 0),
+    refetchInterval: query => {
+      const result = query.state.data
+      return result && "state" in result && ["completed", "failed"].includes(result.state) ? false : 2500
+    },
+    gcTime: 0
   })
+  const verified = current && !!data && !needsVerification(error)
+  const job = verified && "state" in data ? data : undefined
+  const message = failure ?? (current ? error : undefined)
+
+  async function lookup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!valid || waiting) return
+    if (verified) return void refetch()
+    if (!token) return
+    const form = event.currentTarget
+    setWaiting(true)
+    setFailure(undefined)
+    try {
+      const result = await request<TrackedStatus>(`jobs/${jobId}`, { headers: { "X-Cap-Token": token } })
+      if (!form.isConnected) return
+      client.setQueryData(["status", jobId], result)
+      if (id !== jobId) await navigate({ search: { id: jobId } })
+    } catch (error) {
+      setFailure(error)
+    } finally {
+      setToken("")
+      setChallenge(value => value + 1)
+      setWaiting(false)
+    }
+  }
+
   return (
     <div className="center-page">
       <section className="entry panel">
-        <form
-          className="entry-form"
-          onSubmit={event => {
-            event.preventDefault()
-            const value = String(new FormData(event.currentTarget).get("job") ?? "")
-            void navigate({ search: { id: value.replace(/[\s-]/g, "").toUpperCase() } })
-          }}
-        >
+        <form className="entry-form" onSubmit={lookup}>
           <h1>{m.track()}</h1>
-          <div className="query">
+          <div className={verified ? "query link-input" : "query grid gap-3"}>
             <Input
-              key={id}
               name="job"
               required
               aria-label={m.job_id()}
               autoCapitalize="characters"
               spellCheck={false}
               placeholder={m.query_tip()}
-              defaultValue={id ?? ""}
+              value={value}
+              readOnly={waiting}
+              onChange={event => {
+                setValue(event.target.value)
+                setFailure(undefined)
+              }}
             />
-            <Button type="submit" size="icon" label={m.check()}>
+            {!verified && <Verification key={challenge} onToken={setToken} />}
+            {value && !valid && (jobId.length >= 16 || value === id) && <ErrorText text={m.no_job()} />}
+            <Button
+              type="submit"
+              className="justify-self-end"
+              caption={!verified}
+              size="icon"
+              label={m.check()}
+              disabled={!valid || waiting || (verified ? isFetching : !token)}
+            >
               <Search />
             </Button>
           </div>
-          {id && !valid && <ErrorText text={m.no_job()} />}
-          {error && <ErrorText text={explain(error)} />}
+          <ErrorText text={message ? explain(message) : undefined} />
         </form>
         {!id && last && (
           <div className="panel-footer">
@@ -147,8 +206,8 @@ function Track() {
             </Link>
           </div>
         )}
-        {isFetching && !data && <Busy />}
-        {data && <Receipt job={data} locale={locale} />}
+        {current && isFetching && !job && <Busy />}
+        {job && <Receipt job={job} locale={locale} />}
       </section>
     </div>
   )

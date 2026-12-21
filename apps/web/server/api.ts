@@ -5,7 +5,7 @@ import { PDFDocument } from "pdf-lib"
 import { z } from "zod"
 import { colorModes, permitsJob, settingsSchema } from "../domain"
 import { handleAuth, isAdmin } from "./auth"
-import { handleCap, verifyCap } from "./cap"
+import { allowTracking, canTrack, handleCap, verifyCap } from "./cap"
 import { codes, db, devices, jobs, printers as registry, required } from "./db"
 import {
   changeKey,
@@ -92,8 +92,9 @@ async function submit(request: Request, wake: (id: string) => void, source: Visi
     .select({ id: jobs.id })
     .from(jobs)
     .where(and(eq(jobs.submission, submission), eq(jobs.access, code.id)))
-  if (known) return json(known)
-  if (!(await verifyCap(request.headers.get("x-cap-token") ?? ""))) throw new HttpError(403, "captcha")
+  const verified = await verifyCap(request.headers.get("x-cap-token") ?? "")
+  if (known) return json(verified ? await allowTracking(known.id) : known)
+  if (!verified) throw new HttpError(403, "captcha")
   const settings = settingsSchema.parse(JSON.parse(request.headers.get("x-print-settings") ?? "{}"))
   const target = z.uuid().parse(request.headers.get("x-printer-id")).toLowerCase()
   if (!permitsJob(code, target, settings)) throw new HttpError(403, "restricted")
@@ -154,7 +155,7 @@ async function submit(request: Request, wake: (id: string) => void, source: Visi
     })
     if (result.id !== id) await file.delete()
     else wake(selected.deviceId)
-    return json(result)
+    return json(await allowTracking(result.id))
   } catch (error) {
     if (error instanceof HttpError) await file.delete()
     throw error
@@ -290,7 +291,7 @@ export async function api(
     await db.execute(sql`select 1`)
     return ok()
   }
-  if (path.startsWith("/api/auth/")) return handleAuth(request)
+  if (path.startsWith("/api/auth/")) return handleAuth(request, source.ip ?? "unknown")
   if (path.startsWith("/api/cap/")) return handleCap(request)
   if (path.startsWith("/api/admin")) {
     const response = await admin(request, path, disconnect)
@@ -309,7 +310,14 @@ export async function api(
     })
   }
   if (path === "/api/jobs" && method === "POST") return submit(request, wake, source)
-  if (path.startsWith("/api/jobs/") && method === "GET") return json(await status(idSchema.parse(path.slice(10))))
+  if (path.startsWith("/api/jobs/") && method === "GET") {
+    const id = idSchema.parse(path.slice(10))
+    const trackingToken = request.headers.get("x-job-token")
+    if (trackingToken && canTrack(id, trackingToken)) return json({ ...(await status(id)), trackingToken })
+    if (!(await verifyCap(request.headers.get("x-cap-token") ?? ""))) throw new HttpError(403, "captcha")
+    const job = await status(id)
+    return json({ ...job, ...(await allowTracking(id)) })
+  }
   if (path.startsWith("/api/device/") && method === "POST") {
     const hash = deviceHash(request)
     const body = await request.json()

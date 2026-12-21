@@ -20,7 +20,7 @@ await initAuth()
 const counters = new Map<string, number>()
 setInterval(() => counters.clear(), 60_000)
 function limit(ip: string, path: string, method: string) {
-  const group = path.startsWith("/api/auth/") ? "login" : path === "/api/jobs" && method === "POST" ? "submit" : "read"
+  const group = path === "/api/jobs" && method === "POST" ? "submit" : "read"
   const key = `${group}:${ip}`
   const count = (counters.get(key) ?? 0) + 1
   if (count > (group === "read" ? 600 : 15)) throw new HttpError(429, "rate")

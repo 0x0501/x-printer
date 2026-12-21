@@ -9,9 +9,14 @@ const solution = z.object({
   solutions: z.array(z.int().nonnegative()).length(challengeCount)
 })
 
-function singleUseStore<Value>(expires: (value: Value) => number) {
+function expiringStore<Value>(expires: (value: Value) => number) {
   const entries = new Map<string, Value>()
   return {
+    get(key: string) {
+      const value = entries.get(key)
+      if (value !== undefined && expires(value) > Date.now()) return value
+      entries.delete(key)
+    },
     async store(key: string, value: Value) {
       if (entries.size >= 4096) {
         const oldest = entries.keys().next()
@@ -36,8 +41,10 @@ function singleUseStore<Value>(expires: (value: Value) => number) {
   }
 }
 
-const challenges = singleUseStore<Cap.ChallengeData>(data => data.expires)
-const tokens = singleUseStore<number>(expires => expires)
+const challenges = expiringStore<Cap.ChallengeData>(data => data.expires)
+const tokens = expiringStore<number>(expires => expires)
+const tracking = expiringStore<{ id: string; expires: number }>(grant => grant.expires)
+const trackingLifetime = 60 * 60 * 1000
 const cap = new Cap({
   noFSState: true,
   storage: {
@@ -53,6 +60,19 @@ const widget = `window.CAP_CUSTOM_WASM_URL = "${wasmPath}";\n${widgetSource}`
 export async function verifyCap(token: string): Promise<boolean> {
   if (typeof token !== "string" || !/^[0-9a-f]{16}:[0-9a-f]{30}$/.test(token)) return false
   return (await cap.validateToken(token)).success
+}
+
+export async function allowTracking(id: string) {
+  const trackingToken = crypto.randomUUID()
+  await tracking.store(trackingToken, { id, expires: Date.now() + trackingLifetime })
+  return { id, trackingToken }
+}
+
+export function canTrack(id: string, token: string) {
+  const grant = tracking.get(token)
+  if (!grant || grant.id !== id) return false
+  grant.expires = Date.now() + trackingLifetime
+  return true
 }
 
 function json(data: unknown, status = 200) {

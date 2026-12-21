@@ -130,8 +130,7 @@
   color: var(--color-muted-foreground);
   font-weight: 500;
 }
-.topbar nav a,
-.admin-link {
+.topbar nav a {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -142,8 +141,7 @@
   gap: var(--field-gap);
 }
 @media (hover: hover) and (pointer: fine) {
-  .topbar nav a:hover,
-  .admin-link:hover {
+  .topbar nav a:hover {
     color: var(--color-foreground);
     background: var(--color-muted);
   }
@@ -151,19 +149,15 @@
 .topbar a.active {
   color: var(--color-foreground);
 }
-.tab-indicator,
-.admin-link.active::after {
-  content: "";
+.tab-indicator {
+  display: none;
+  grid-column: 1 / 2;
   position: absolute;
   inset-inline: var(--field-gap);
   height: 2px;
   background: currentColor;
   bottom: calc((var(--control-height) - var(--header)) / 2);
   pointer-events: none;
-}
-.tab-indicator {
-  display: none;
-  grid-column: 1 / 2;
 }
 .topbar nav a.active ~ .tab-indicator {
   display: block;
@@ -224,18 +218,11 @@
   margin-top: 2px;
 }
 .caption,
-.subtitle,
-.hint {
+.subtitle {
   color: var(--color-muted-foreground);
 }
-.caption,
-.hint {
+.caption {
   font-size: 12px;
-}
-.hint {
-  display: flex;
-  align-items: center;
-  gap: var(--field-gap);
 }
 .status {
   display: inline-flex;
@@ -298,13 +285,8 @@
   .topbar nav a {
     padding-inline: var(--field-gap);
   }
-  .topbar nav::before,
-  .admin-link span {
+  .topbar nav::before {
     display: none;
-  }
-  .admin-link {
-    padding: 0;
-    width: var(--button-target);
   }
   .tools {
     gap: 0;

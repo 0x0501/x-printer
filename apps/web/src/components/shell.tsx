@@ -1,5 +1,4 @@
 import { Link, useLocation } from "@tanstack/react-router"
-import { Settings2 } from "lucide-react"
 import { Tooltip } from "radix-ui"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { LanguageContext, LanguageMenu, ThemeButton } from "@/components/preferences"
@@ -64,10 +63,6 @@ export function Shell({ children }: { children: ReactNode }) {
           <span className="tab-indicator" aria-hidden="true" />
         </nav>
         <div className="tools">
-          <Link to="/admin" className="admin-link" aria-label={m.admin()}>
-            <Settings2 size={16} />
-            <span>{m.admin()}</span>
-          </Link>
           <LanguageMenu locale={locale} change={changeLanguage} />
           <ThemeButton />
         </div>

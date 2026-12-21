@@ -33,7 +33,6 @@
   "mode_mono": "仅黑白",
   "mode_color": "仅彩色",
   "restricted": "打印链接不允许使用这台打印机或此色彩模式，请重新确认设置。",
-  "safe": "本地预览。提交后管理员可查看 PDF、设备与浏览器信息、IP、时区及地区。",
   "online": "{count} 台打印机在线",
   "offline": "暂无可用打印机",
   "select_printer": "请选择打印机",

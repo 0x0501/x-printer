@@ -33,7 +33,6 @@
   "mode_mono": "Monochrome only",
   "mode_color": "Color only",
   "restricted": "This link does not allow that printer or color mode. Check your settings.",
-  "safe": "Preview stays local. After submission, admins can view the PDF, device, browser, IP, time zone and region.",
   "online": "Online ({count})",
   "offline": "No printers available",
   "select_printer": "Choose a printer",

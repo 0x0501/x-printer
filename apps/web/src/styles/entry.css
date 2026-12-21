@@ -33,12 +33,14 @@
 .login label + label {
   margin-top: calc(-1 * var(--field-gap));
 }
-.link-input,
-.query {
+.link-input {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--field-gap);
+}
+.query .error {
+  margin-top: 0;
 }
 .entry .panel-footer,
 .entry .panel-footer > span,

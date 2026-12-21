@@ -1,6 +1,6 @@
 # X Printer
 
-Scan a QR code, choose a destination, preview a document, and send it to a Windows printer. Users can track jobs with a 16-character reference. Only administrators sign in. A single server can serve multiple sites.
+Scan a QR code, choose a destination, preview a document, and send it to a Windows printer. Progress updates automatically after submission. To check a job later, enter its 16-character reference at `/jobs` and complete Cap. Administrators open `/admin` directly and complete Cap at sign-in. A single server can serve multiple sites.
 
 ## Deploy on a VPS
 
@@ -167,6 +167,7 @@ bun run check
 bun run fmt:check
 bun run lint
 bun run e2e
+bun run e2e --access
 bun run e2e --edge
 bun run e2e:native
 Set-Location apps/native
@@ -178,7 +179,7 @@ go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
 
-Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-language runs, selected-page subsetting, PDF-only uploads and simulator output.
+Run `bun run e2e --access` to verify Cap, administrator sign-in limits, job lookup and automatic tracking with the simulator. Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-language runs, selected-page subsetting, PDF-only uploads and simulator output.
 
 `apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks device registration, token rotation and revocation, HTTP and WebSocket isolation, keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
 

@@ -129,7 +129,9 @@ bash deploy/verify.sh
 
 Allow time for initial certificate issuance. The verification script reads the running origin, checks the public pages, Cap assets, challenge generation and database health, and expects anonymous admin and device access to be denied. It writes a temporary marker under the PDF path in RustFS, checks that its unsigned URL returns 404, verifies its contents over signed HTTPS and removes it. It sends no print job. If certificate issuance is still pending, check the Caddy logs, resolve DNS or firewall issues and run verification again.
 
-Open `https://print.example.org/admin` using your own domain. Sign in with the bootstrap username and password. Test from a separate network as well. The site defaults to Simplified Chinese and offers English in the header.
+Open `https://print.example.org/admin` directly using your own domain. The public header omits the administrator link. Enter the bootstrap username and password and complete Cap. A failed sign-in requires a fresh challenge. The server accepts up to five sign-in attempts per client IP in a rolling 60-second window, including attempts without a valid Cap token. HTTP 429 includes a `Retry-After` delay in seconds. Clients sharing a public IP share this limit. Signing out remains available.
+
+Test from a separate network as well. The site defaults to Simplified Chinese and offers English in the header.
 
 ### Optional prebuilt image
 
@@ -217,7 +219,9 @@ For upgrades, drain current work, quit from the tray, back up the station data w
 4. Under **Print links**, select **Create QR code**. Set its name, start time and optional expiry. Choose a **Printer** and **Color mode**. Save and check the scope displayed beside the QR image.
 5. Open the **…** menu on the row to edit permissions, enable or disable access, copy or open the link, or download the image. Test the image on a phone. Keep the entire link including `#access=...`. Anyone with a copy can use it during its validity window.
 
-6. Scan, check the destination, upload a document, check the preview, complete Cap and submit. Record the 16-character reference. Check progress at `/jobs`. The job view refreshes every 2.5 seconds.
+6. Scan, check the destination, upload a document, check the preview, complete Cap and submit. Record the 16-character reference. The job view automatically refreshes every 2.5 seconds until completion or failure.
+
+To look up a job later, open `/jobs`, enter the reference and complete Cap. A direct or recent job link only fills in the reference. Each verified submission or lookup grants access to one job so automatic progress updates can continue without repeated challenges. The browser keeps this authorization in memory. Reloading the page, restarting the server or leaving the grant idle for an hour requires fresh verification.
 
 Choose **Disable** to suspend access temporarily. To retire a code, choose **Delete QR code**, verify its name and confirm. This immediately invalidates the link and downloaded copies of the QR image. The code disappears from the dashboard and cannot be re-enabled. The database retains the record for existing print jobs, which keep their queue positions and tracking numbers. If a link leaks, delete it and issue a new one.
 
