@@ -36,4 +36,5 @@ COPY --from=dependencies /app/node_modules /app/node_modules
 COPY --from=dependencies /app/apps/web/ ./
 COPY --from=build /app/apps/web/dist/ dist/
 COPY apps/web/server/ server/
+COPY apps/web/drizzle/ drizzle/
 COPY apps/web/server.ts apps/web/domain.ts ./

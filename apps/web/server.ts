@@ -1,7 +1,7 @@
 import { resolve, sep } from "node:path"
 import { api, maxPdf } from "./server/api"
 import { initAuth } from "./server/auth"
-import { migrate } from "./server/db"
+import { migrateDatabase } from "./server/migrate"
 import { authorizeDevice, deviceHash } from "./server/devices"
 import { fontCatalogue } from "./server/fonts"
 import { failure, HttpError } from "./server/http"
@@ -12,7 +12,7 @@ const root = resolve(import.meta.dir, "dist/client")
 const entry = "./dist/server/server.js"
 const start = (await import(entry)).default
 const fonts = await fontCatalogue(resolve(import.meta.dir, "../../fonts"))
-await migrate()
+await migrateDatabase()
 await initAuth()
 
 const counters = new Map<string, number>()

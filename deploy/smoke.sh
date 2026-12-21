@@ -49,12 +49,19 @@ for icon in app-icon.png favicon.png; do
 done
 docker exec "$container" curl -fsS -o /dev/null http://127.0.0.1:3000/api/cap/widget.js
 docker exec "$container" curl -fsS -o /dev/null http://127.0.0.1:3000/api/cap/cap_wasm_bg.wasm
+history_query='SELECT string_agg(hash, chr(44) ORDER BY id) FROM drizzle.__drizzle_migrations'
+admin_query="SELECT id FROM \"user\" WHERE role='admin'"
+migrations=$(sql "$history_query")
+admin_id=$(sql "$admin_query")
+[[ -n $migrations && -n $admin_id ]]
 sql "CREATE TABLE smoke AS SELECT 42 AS value"
 object -X PUT --data 'persistent'
 docker stop -t 30 "$container"
 [[ $(docker inspect -f '{{.State.ExitCode}}' "$container") == 0 ]]
 docker rm "$container"
 start
+[[ $(sql "$history_query") == "$migrations" ]]
+[[ $(sql "$admin_query") == "$admin_id" ]]
 [[ $(sql 'SELECT value FROM smoke') == 42 ]]
 [[ $(object) == persistent ]]
 docker exec "$container" pkill -TERM -x rustfs

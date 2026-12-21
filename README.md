@@ -100,6 +100,22 @@ bun run start
 
 `bun run setup` creates `.env` from `.env.dev.example` with random secrets. It will not overwrite an existing file. The development stack only starts PostgreSQL and RustFS, bound to loopback. Open `http://localhost:3000/admin` and use the generated credentials. Rebuild and restart the server after changing the frontend. For a separate phone or Windows machine, use a reachable origin and signed download endpoint. The production Compose stack handles both from one domain.
 
+### PostgreSQL migrations
+
+Edit `apps/web/server/schema.ts` for printing and `apps/web/server/auth-schema.ts` for Better Auth. Both files are inputs to `apps/web/drizzle.config.ts`. Keep authentication fields and plugins in sync with the adapter in `apps/web/server/auth.ts`.
+
+Run these commands from the repository root after a schema change.
+
+```sh
+bun run db:generate --name=describe_the_change
+bun run db:check
+bun run db:migrate
+```
+
+Review the generated SQL before applying it. Commit the schema, SQL, snapshots and journal in `apps/web/drizzle` together. For a data-only change, run `bun run db:generate --custom --name=describe_the_backfill` and fill in the new SQL file. Add a new migration for each subsequent change. Keep applied files immutable.
+
+Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. Web startup runs the same Drizzle migrator before creating the first administrator or serving requests. The first migration also adopts existing PostgreSQL installations. The second transfers the former device access flag to individual printers and unifies printer labels.
+
 ### Windows development
 
 On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. MyGo starts with **X Printer Simulator** selected and reloads the app when Go sources change. No printer or driver is required. Stop it with Ctrl+C or **Quit** in the tray menu.

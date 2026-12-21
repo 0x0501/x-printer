@@ -1,22 +1,20 @@
 import { betterAuth } from "better-auth"
+import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
-import { getMigrations } from "better-auth/db/migration"
 import { admin, username } from "better-auth/plugins"
-import { Pool } from "pg"
-import { required } from "./db"
+import { eq, sql } from "drizzle-orm"
+import * as schema from "./auth-schema"
+import { db, required } from "./db"
 
 const origin = new URL(required("APP_URL")).origin
 const secret = required("BETTER_AUTH_SECRET")
 if (secret.length < 32) throw new Error("BETTER_AUTH_SECRET must have at least 32 characters")
 
-const pool = new Pool({ connectionString: required("DATABASE_URL") })
-pool.on("error", error => console.error("Idle auth database connection lost", error.message))
-
 const auth = betterAuth({
   baseURL: origin,
   basePath: "/api/auth",
   secret,
-  database: pool,
+  database: drizzleAdapter(db, { provider: "pg", schema, camelCase: true }),
   emailAndPassword: { enabled: true, disableSignUp: true },
   plugins: [username(), admin()],
   advanced: { cookiePrefix: "x-printer", ipAddress: { ipAddressHeaders: ["x-printer-peer"] } },
@@ -35,15 +33,11 @@ const auth = betterAuth({
   }
 })
 
-async function bootstrap() {
-  const client = await pool.connect()
-  try {
-    await client.query("SELECT pg_advisory_lock(hashtext('x-printer.auth'))")
-    const { runMigrations } = await getMigrations(auth.options)
-    await runMigrations()
-
-    const existing = await client.query(`SELECT 1 FROM "user" WHERE role = 'admin' LIMIT 1`)
-    if (existing.rowCount) return
+export async function initAuth() {
+  await db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('x-printer.auth'))`)
+    const [existing] = await tx.select({ id: schema.user.id }).from(schema.user).where(eq(schema.user.role, "admin")).limit(1)
+    if (existing) return
 
     const name = required("ADMIN_USERNAME")
     const password = required("ADMIN_PASSWORD")
@@ -51,19 +45,7 @@ async function bootstrap() {
     await auth.api.createUser({
       body: { name, email: "admin@x-printer.invalid", password, role: "admin", data: { username: name } }
     })
-  } finally {
-    client.release(true)
-  }
-}
-
-let initialization: Promise<void> | undefined
-
-export async function initAuth(): Promise<void> {
-  initialization ??= bootstrap().catch(error => {
-    initialization = undefined
-    throw error
   })
-  return initialization
 }
 
 export async function isAdmin(req: Request): Promise<boolean> {
