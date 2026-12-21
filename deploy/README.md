@@ -308,7 +308,9 @@ Verify the administrator login, printer names, QR validity and historical jobs. 
 
 Before upgrading, drain the queues, take a maintenance backup and keep the matching release and environment file. Deploy the new checkout or pinned image, run the startup and verification commands, then upgrade one Windows station at a time. Compare a test print before expanding the rollout.
 
-**PostgreSQL migrations** ship in the Web image. The initial migration requires an empty database. At startup Web takes a database lock and applies pending Drizzle migrations before accepting requests. PostgreSQL records them in `drizzle.__drizzle_migrations`. If startup fails, inspect `docker compose logs x-printer`, correct the cause and restart the service. Leave the migration journal intact.
+**PostgreSQL migrations** ship in the Web image. At startup Web takes a database lock and applies pending Drizzle migrations before accepting requests. Keep the existing PostgreSQL volume and its `drizzle.__drizzle_migrations` journal when upgrading. Fresh installations run the full chain.
+
+`0002_station_routes` upgrades databases with text device IDs and preserves device pairings, printer assignments and job history. Databases initialized with the UUID-based `0000_initial` already have the target schema. If a historical job has no identifiable printer, the migration rolls back. Check `docker compose logs x-printer`, verify the job's `target`, `device_id` and `printer` against the original printer records, correct the affected rows and restart the service.
 
 If the new release fails and the schema is compatible, restore the previous checkout and image reference and start Compose again. If migrations changed compatibility, restore the matching backup into fresh volumes. Never run two active servers with the same public identity. Never reuse a PostgreSQL data directory across incompatible major versions.
 

@@ -120,7 +120,7 @@ bun run db:migrate
 
 Review the generated SQL before applying it. Commit the schema, SQL, snapshots and journal in `apps/web/drizzle` together. For a data-only change, run `bun run db:generate --custom --name=describe_the_backfill` and fill in the new SQL file. Add a new migration for each subsequent change. Keep applied files immutable.
 
-Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. Start with an empty database for `0000_initial.sql`. Web startup runs the same Drizzle migrator before creating the first administrator or serving requests.
+Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. Web startup runs the same Drizzle migrator before creating the first administrator or serving requests. A new database runs the full migration chain. For upgrades, back up the database and keep its `drizzle.__drizzle_migrations` journal intact. Replacing an applied migration with a newer baseline can cause Drizzle to recreate existing tables.
 
 ### Windows development
 
