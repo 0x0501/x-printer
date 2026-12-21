@@ -150,6 +150,36 @@ func TestConnectionPopover(test *testing.T) {
 	visible("Dismiss", false)
 }
 
+func TestInitialPrinterSelection(test *testing.T) {
+	office := []printer{{Name: "Office"}}
+	for _, item := range []struct {
+		name    string
+		saved   []string
+		devices []printer
+		want    bool
+	}{
+		{"single queue", nil, office, true},
+		{"multiple queues", nil, []printer{{Name: "Office"}, {Name: "North"}}, false},
+		{"saved printer offline", []string{"North"}, office, false},
+	} {
+		test.Run(item.name, func(test *testing.T) {
+			app := testPanel(&station{}, config{Printers: item.saved})
+			app.devices = ui.NewSignalFunc([]printer(nil), slices.Equal[[]printer])
+			app.selected = map[string]*ui.Signal[bool]{}
+			app.updatePrinters(item.devices)
+			selected := app.printerSelection("Office")
+			if selected.Peek() != item.want || app.profile.Peek().Enabled {
+				test.Fatal("unexpected selection or printing enabled before pairing")
+			}
+			selected.Set(false)
+			app.updatePrinters(office)
+			if selected.Peek() {
+				test.Fatal("a later scan overwrote the user's selection")
+			}
+		})
+	}
+}
+
 func TestIncompleteProfileCannotResume(test *testing.T) {
 	for _, profile := range []config{
 		{URL: "http://localhost:3000", Device: "Office"},

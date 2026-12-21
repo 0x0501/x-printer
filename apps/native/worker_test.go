@@ -54,6 +54,40 @@ func TestProfileProtection(t *testing.T) {
 	}
 }
 
+func TestReleaseServerBinding(test *testing.T) {
+	original := releaseOrigin
+	test.Cleanup(func() { releaseOrigin = original })
+	test.Setenv("X_PRINTER_URL", "http://localhost:3000")
+	test.Setenv("APP_URL", "https://other.example.org")
+	test.Setenv("X_PRINTER_DEVICE_TOKEN", "test-token")
+	releaseOrigin = "https://print.example.org/"
+	profile := fromEnvironment()
+	if profile.URL != releaseOrigin || profile.Token != "test-token" {
+		test.Fatal("runtime settings overrode the compiled address")
+	}
+	for _, saved := range []string{"https://PRINT.example.org:443", "https://print.example.org/"} {
+		profile.URL = saved
+		profile.bindServer(releaseOrigin)
+		if profile.URL != releaseOrigin || profile.Token != "test-token" {
+			test.Fatal("updating the client for the same server lost its pairing")
+		}
+	}
+	for _, saved := range []string{"http://print.example.org", "https://print.example.org:8443", "https://other.example.org", "invalid"} {
+		profile = testProfile()
+		profile.URL = saved
+		profile.bindServer(releaseOrigin)
+		if profile.URL != releaseOrigin || profile.Token != "" || profile.Enabled {
+			test.Fatal("a saved pairing crossed server origins")
+		}
+	}
+	releaseOrigin = ""
+	profile = fromEnvironment()
+	profile.bindServer(releaseOrigin)
+	if profile.URL != "http://localhost:3000" || profile.Token != "test-token" {
+		test.Fatal("development lost its configurable server")
+	}
+}
+
 func TestDurableOutbox(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queue.sqlite3")
 	local, err := openStore(path)
@@ -221,7 +255,7 @@ func backgroundChild(parent int) *os.Process {
 
 func TestSupervisor(t *testing.T) {
 	if os.Getenv("X_PRINTER_TEST_SUPERVISOR") != "1" {
-		t.Skip("requires a Windows release build")
+		t.Skip("requires a Windows desktop session")
 	}
 	root := t.TempDir()
 	t.Setenv("LOCALAPPDATA", root)
@@ -254,12 +288,10 @@ func TestSupervisor(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(program), 0700); err != nil {
 		t.Fatal(err)
 	}
-	binary, err := os.ReadFile(filepath.Join("dist", "x-printer.exe"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(program, binary, 0700); err != nil {
-		t.Fatal(err)
+	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-trimpath", "-tags", "mygo_noinspector",
+		"-ldflags=-H windowsgui -s -w -X main.releaseOrigin="+endpoint.URL+"/", "-o", program, ".")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building supervisor: %v\n%s", err, output)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()

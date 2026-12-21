@@ -12,7 +12,7 @@ docker compose up -d --wait
 
 [`docker-compose.yaml`](docker-compose.yaml) starts the `x-printer` project. Caddy handles HTTPS and WebSockets. The Bun Web container serves TanStack Start, the print API and self-hosted Cap. PostgreSQL and RustFS run in separate containers with separate persistent volumes. Only Caddy publishes ports. Docker builds the Web image by default. No Bun installation is required on the VPS.
 
-Open `https://YOUR_DOMAIN/admin`. In **Printer setup**, choose **Add device**, enter a label and click **Add**. Copy the server URL and pairing key into the Windows app. Keep the default device name, select the local printer and click **Save and enable**. Once it appears online, choose **… → Enable** in Printer setup. Users see the same printer label as administrators. Change the label and health timeout in **Printer settings**. If the station has several printers, configure and enable each on its own row. Under **Print links**, create a QR code for one printer or all enabled printers, choose a color mode and run a test job.
+Open `https://YOUR_DOMAIN/admin`. In **Printer setup**, choose **Add device**, enter a label and click **Add**. Open the [Windows client built for this server](#build-windows-x64) and paste the pairing key into **Device token**. Keep the default device name, confirm the local printer selection and click **Save and enable**. Once it appears online, choose **… → Enable** in Printer setup. Users see the same printer label as administrators. Change the label and health timeout in **Printer settings**. If the station has several printers, configure and enable each on its own row. Under **Print links**, create a QR code for one printer or all enabled printers, choose a color mode and run a test job.
 
 Each station has an independent key. Use its **…** menu to disable printing, regenerate the key, revoke access or delete the printer. Disabling preserves the key. Deletion retires the station and all its queues after outstanding jobs are resolved. Historical jobs remain accessible.
 
@@ -126,6 +126,8 @@ Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` fr
 
 On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. MyGo starts with **X Printer Simulator** selected and reloads the app when Go sources change. No printer or driver is required. Stop it with Ctrl+C or **Quit** in the tray menu.
 
+Development builds expose **Server URL**. A new profile defaults to `X_PRINTER_URL`, then `APP_URL`, then `http://localhost:3000`. Saved profiles keep the address you entered.
+
 To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode uses the original `.mygo/queue.sqlite3` database and can print to physical devices. `bun run native` starts the ordinary client without the watcher. Leave startup registration to the release executable.
 
 ### Simulate a printer
@@ -141,15 +143,16 @@ The simulator has its own encrypted profile, SQLite outbox and logs under `apps/
 
 ## Build Windows x64
 
-Use Windows x64 and Go 1.27.3 or newer. The first build downloads the Go modules listed in `apps/native/go.mod`. From the repository root, run `bun run native:build` or use Go directly in PowerShell.
+Use Windows x64 and Go 1.27.3 or newer. Set `X_PRINTER_URL` to the public origin of your deployment. Use HTTPS for a public server. The build rejects an empty address, credentials, paths, queries and fragments. From the repository root in PowerShell, run
 
 ```powershell
-Set-Location apps/native
-$env:CGO_ENABLED = "0"
-go tool rsrc -arch amd64 -ico assets/app-icon.ico -o printer_windows_amd64.syso
-go build -mod=readonly -trimpath -tags mygo_noinspector -ldflags="-H windowsgui -s -w" -o dist/x-printer.exe .
-Set-Location ../..
+$env:X_PRINTER_URL = "https://print.example.org"
+bun run native:build
 ```
+
+The equivalent Go command is `go run -mod=readonly ./cmd/build` in `apps/native` with the same environment variable. For GitHub Actions, set `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables** and run **Windows x86_64**. Without the variable, automatic runs perform checks only and a manual release build fails with setup instructions.
+
+The executable embeds the server origin. The release UI shows **Device name** and **Device token**. Runtime environment variables and saved settings cannot change the server. Changing the origin requires a new build and a new pairing. Never include a device key in the build.
 
 Distribute `apps/native/dist/x-printer.exe`. The executable includes SQLite and Lucide resources. It uses the Windows PDF renderer, print spooler and installed printer drivers. No separate PDF reader, runtime, database installation or compiler is required on the station. The optional Startup fallback runs a supervisor from the same executable.
 
@@ -183,6 +186,6 @@ Both suites pass PDF, DOCX and image submissions through the Go worker and compa
 
 Two MyGo tray clients use independent credentials and SQLite files. The default suite pairs them through the GUI with goprint virtual printers. The Windows variant uses temporary Microsoft Print to PDF queues. MyGo Automation drives settings, validation, printer selection, pause, resume and history. The tests verify routing, PDF output, pixels, orientation and receipt replay. Local screenshots and test artifacts are under `.local/e2e/`. The release excludes the simulator, automation plugin, inspector and temporary queue creation.
 
-After a release build, run `$env:X_PRINTER_TEST_SUPERVISOR = "1"` and `go test -run TestSupervisor -count=1 .` in `apps/native` to exercise crash recovery. The test copies the release into an isolated profile, stops its child and waits for the replacement's heartbeat. It does not register a startup entry.
+Run `$env:X_PRINTER_TEST_SUPERVISOR = "1"` and `go test -run TestSupervisor -count=1 .` in `apps/native` to exercise crash recovery. The test builds an isolated client for a temporary loopback server, stops its child and waits for the replacement's heartbeat. It does not register a startup entry.
 
 GitHub Actions builds the Windows executable and tests the Compose deployment before publishing the Web image to GHCR on default-branch or version-tag pushes. To reproduce the deployment check, run `docker build -t x-printer:ci .` and `bash deploy/smoke.sh x-printer:ci`. The script creates a disposable project with random loopback ports and removes its test volumes on exit.

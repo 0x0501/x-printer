@@ -135,7 +135,7 @@
   "revoke_access": "Revoke access",
   "rotate_warning": "The old token will stop working immediately. Update the token in the Windows app to reconnect the printers.",
   "revoke_warning": "This device will disconnect and its printers will go offline immediately. Jobs already sent to Windows may still print.",
-  "key_once": "Enter the URL and key in the Windows app. You can keep the default device name. This key is shown only once.",
+  "key_once": "Paste this key into Device token in the Windows app. You can keep the default device name. This key is shown only once.",
   "copy_field": "Copy {label}",
   "paired_count": "{count} printers",
   "pair_pending": "Awaiting pairing",

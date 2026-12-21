@@ -156,7 +156,9 @@ func (app *panel) settings() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Group)).Children(func() {
 				ui.Text(tr("Connection")).Style(controls.Title)
-				ui.Row().Style(controls.Row).Children(func() { app.textField("url", tr("Server URL"), app.url) })
+				if app.url != nil {
+					ui.Row().Style(controls.Row).Children(func() { app.textField("url", tr("Server URL"), app.url) })
+				}
 				ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
 					app.textField("device", tr("Device name"), app.device)
 					app.tokenField()

@@ -135,7 +135,7 @@
   "revoke_access": "撤销授权",
   "rotate_warning": "旧密钥将立即失效。更新客户端密钥后，这台设备的打印机才能重新上线。",
   "revoke_warning": "这台设备将立即断开，名下的打印机将离线。已交给 Windows 的任务仍可能打印。",
-  "key_once": "将地址和密钥填入 Windows 客户端，设备名称可保持默认。密钥仅显示一次。",
+  "key_once": "将密钥粘贴到 Windows 客户端的「设备密钥」中，设备名称可保持默认。密钥仅显示一次。",
   "copy_field": "复制{label}",
   "paired_count": "{count} 台打印机",
   "pair_pending": "待配对",

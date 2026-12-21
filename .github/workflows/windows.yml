@@ -24,7 +24,7 @@ jobs:
         with:
           go-version-file: apps/native/go.mod
           cache-dependency-path: apps/native/go.sum
-      - name: Check the client and build x-printer.exe
+      - name: Check the client
         working-directory: apps/native
         run: |
           go mod verify
@@ -35,10 +35,18 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test -mod=readonly -tags simulator -run TestSimulator ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go tool rsrc -arch amd64 -ico assets/app-icon.ico -o printer_windows_amd64.syso
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go build -mod=readonly -trimpath -tags mygo_noinspector -ldflags="-H windowsgui -s -w" -o dist/x-printer.exe .
+      - name: Build the Windows client for the configured server
+        working-directory: apps/native
+        env:
+          X_PRINTER_URL: ${{ vars.X_PRINTER_URL }}
+        run: |
+          if (!$env:X_PRINTER_URL -and $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            Write-Output '::notice::Set the X_PRINTER_URL repository variable to produce x-printer.exe.'
+            exit 0
+          }
+          go run -mod=readonly ./cmd/build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: vars.X_PRINTER_URL != ''
         with:
           path: apps/native/dist/x-printer.exe
           archive: false

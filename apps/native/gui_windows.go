@@ -50,9 +50,19 @@ func (app *panel) printerSelection(name string) *ui.Signal[bool] {
 	return app.selected[name]
 }
 
+func (app *panel) updatePrinters(items []printer) {
+	saved := app.profile.Peek()
+	if app.url == nil && len(items) == 1 && len(saved.Printers) == 0 && len(app.selected) == 0 && !saved.Enabled {
+		initial := *saved
+		initial.Printers = []string{items[0].Name}
+		app.profile.Set(&initial)
+	}
+	app.devices.Set(items)
+}
+
 func (app *panel) hasEdits() bool {
 	saved := app.profile.Get()
-	if app.url.Get() != saved.URL || app.device.Get() != saved.Device || app.token.Get() != saved.Token {
+	if (app.url != nil && app.url.Get() != saved.URL) || app.device.Get() != saved.Device || app.token.Get() != saved.Token {
 		return true
 	}
 	for _, item := range app.devices.Get() {
@@ -70,7 +80,9 @@ func (app *panel) clearFormError() {
 func (app *panel) restoreSettings() {
 	saved := app.profile.Peek()
 	app.tokenVisible.Set(false)
-	app.url.Set(saved.URL)
+	if app.url != nil {
+		app.url.Set(saved.URL)
+	}
 	app.device.Set(saved.Device)
 	app.token.Set(saved.Token)
 	for name, selected := range app.selected {
@@ -91,7 +103,9 @@ func (app *panel) send(command action) {
 		}
 		next.Enabled = !next.Enabled
 	} else {
-		next.URL = strings.TrimSpace(app.url.Peek())
+		if app.url != nil {
+			next.URL = strings.TrimSpace(app.url.Peek())
+		}
 		next.Device = strings.TrimSpace(app.device.Peek())
 		next.Token = strings.TrimSpace(app.token.Peek())
 		next.Enabled = command == saveSettings || next.Enabled
@@ -166,7 +180,9 @@ func (app *panel) toggleMaximize() {
 
 func (app *panel) init() {
 	profile := app.profile.Peek()
-	app.url = ui.NewSignal(profile.URL)
+	if releaseOrigin == "" {
+		app.url = ui.NewSignal(profile.URL)
+	}
 	app.device = ui.NewSignal(profile.Device)
 	app.token = ui.NewSignal(profile.Token)
 	app.tokenVisible = ui.NewSignal(false)
@@ -175,9 +191,10 @@ func (app *panel) init() {
 	app.maximized = ui.NewSignal(false)
 	initial := app.station.snapshot()
 	app.state = ui.NewSignal(&initial)
-	app.devices = ui.NewSignalFunc(initial.Printers, slices.Equal[[]printer])
+	app.devices = ui.NewSignalFunc([]printer(nil), slices.Equal[[]printer])
 	app.records = ui.NewSignalFunc(initial.History, slices.Equal[[]record])
 	app.selected = map[string]*ui.Signal[bool]{}
+	app.updatePrinters(initial.Printers)
 	var err error
 	if app.logo, err = ui.ParseSVG(assets.BrandMark); err != nil {
 		log.Fatal(err)
@@ -242,7 +259,7 @@ func (app *panel) init() {
 			case <-app.station.changed:
 				mygo.RunOnMain(func() {
 					snapshot := app.station.snapshot()
-					app.devices.Set(snapshot.Printers)
+					app.updatePrinters(snapshot.Printers)
 					app.records.Set(snapshot.History)
 					app.state.Set(&snapshot)
 				})

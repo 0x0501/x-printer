@@ -13,12 +13,15 @@ import (
 	"strings"
 	"time"
 
+	"x-printer/internal/origin"
+
 	"golang.org/x/sys/windows"
 )
 
 const simulatorName = "X Printer Simulator"
 
 var createSimulator func(string, string) (printBackend, error)
+var releaseOrigin string
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -31,22 +34,37 @@ func main() {
 }
 
 func fromEnvironment() config {
-	origin := os.Getenv("X_PRINTER_URL")
-	if origin == "" {
-		origin = os.Getenv("APP_URL")
+	address := releaseOrigin
+	if address == "" {
+		address = os.Getenv("X_PRINTER_URL")
 	}
-	if origin == "" {
-		origin = "http://localhost:3000"
+	if address == "" {
+		address = os.Getenv("APP_URL")
+	}
+	if address == "" {
+		address = "http://localhost:3000"
 	}
 	name := os.Getenv("X_PRINTER_DEVICE_ID")
 	if name == "" {
 		name = os.Getenv("COMPUTERNAME")
 	}
-	profile := config{URL: origin, Device: name, Token: os.Getenv("X_PRINTER_DEVICE_TOKEN")}
+	profile := config{URL: address, Device: name, Token: os.Getenv("X_PRINTER_DEVICE_TOKEN")}
 	if target := os.Getenv("X_PRINTER_PRINTER"); target != "" {
 		profile.Printers = []string{target}
 	}
 	return profile
+}
+
+func (profile *config) bindServer(address string) {
+	if address == "" {
+		return
+	}
+	saved, err := origin.Parse(profile.URL)
+	if err != nil || saved.String() != address {
+		profile.Token = ""
+		profile.Enabled = false
+	}
+	profile.URL = address
 }
 
 func run(args []string) error {
@@ -143,6 +161,7 @@ func run(args []string) error {
 	} else if err := local.load(&profile); err != nil {
 		return err
 	}
+	profile.bindServer(releaseOrigin)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	worker.history("")

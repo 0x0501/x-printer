@@ -147,18 +147,22 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 ### Authorize the device
 
 1. Sign in at `/admin` and select **Printer setup → Add device**. Enter a unique label such as `North reception`. Use a separate device for each Windows installation. All queues it serves share one pairing key.
-2. Click **Add**. Copy the server URL and pairing key to the intended operator through a secure channel. The key is visible only in this dialog. Close the dialog after copying and clear any shared clipboard.
+2. Click **Add**. Give the intended operator the pairing key through a secure channel. The key is visible only in this dialog. Close the dialog after copying and clear any shared clipboard.
 3. Each new key binds to the local device name on its first successful heartbeat. Keep that name stable in Windows. You can change the label in **Printer settings** without pairing again. The server stores a SHA-256 digest of each random 256-bit key. It checks credentials for HTTP requests and WebSocket connections and verifies the binding on queue operations.
 
 ### Using the Windows app
 
 Use a supported Windows x64 desktop session with the Print Spooler running. Install each manufacturer's driver and print a Windows test page under the same Windows account that will run X Printer. Disable driver prompts for filenames, PINs and per-job confirmation. Use a dedicated, least-privileged Windows account where practical.
 
-Download `x-printer.exe` from the Windows workflow artifact for the matching release, or build it using the [project instructions](../README.md#build-windows-x64). The local output is `apps/native/dist/x-printer.exe`. Distribute this single file. SQLite, the MyGo interface, icons and the Go worker are included. The client uses Windows PDF rendering and printer drivers. Verify the source of the executable before running it.
+Build one `x-printer.exe` per server. In GitHub, create the repository variable `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables**. Use your public origin, for example `https://print.example.org` for `DOMAIN=print.example.org`. Use the same public HTTPS address behind Cloudflare. Run **Actions → Windows x86_64 → Run workflow** and download the artifact. For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
 
-1. Open the downloaded executable. Under **Station settings**, enter the HTTPS server origin, for example `https://print.example.org`. Omit `/admin`, paths and query parameters.
-2. Keep the default device name and paste the pairing key into **Device token**. The local name can differ from the dashboard label. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
-3. Select only queues that print without interaction. File pickers, fax queues and offline or paused queues are excluded. Click **Save and enable** and wait for the connected printer count. Use **Pause printing** or **Resume printing** in the footer or the tray menu to change availability.
+The Windows build embeds this public address. It ignores runtime URL overrides, including in background and headless modes. If the server origin changes, rebuild and distribute the new executable. A profile from a different origin requires pairing again before it can print. Device tokens belong only on the stations. The VPS and Docker Compose do not require `X_PRINTER_URL`.
+
+Distribute only `x-printer.exe`. SQLite, the MyGo interface, icons and the Go worker are included. The client uses Windows PDF rendering and printer drivers. Verify the source of the executable before running it.
+
+1. Open the downloaded executable. Under **Station settings**, confirm the **Device name**. The default is the computer name. The local name can differ from the dashboard label.
+2. Paste the pairing key into **Device token**. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
+3. Review the local queues. The first setup preselects a single available printer. If multiple printers are available, select the queues that should accept jobs. File pickers, fax queues and offline or paused queues are excluded. Click **Save and enable** and wait for the connected printer count. Use **Pause printing** or **Resume printing** in the footer or the tray menu to change availability.
 4. Click **Install for this user**. The application saves the settings, waits for current work, copies itself to `%LOCALAPPDATA%\x-printer\bin\x-printer.exe` and starts the installed copy. It preserves the current enabled or paused state.
 5. Click the white and purple X Printer tray icon to check connectivity. Select **Job history** to see recent job numbers, Windows printer names and results. Right-click the tray icon to pause, resume or quit. Closing the window hides it. Pausing stops new claims. Allow an approved print to finish before moving paper, changing drivers or powering down the PC.
 
@@ -198,7 +202,7 @@ Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\x-printer\setup.log"
 | `--register` | Copy and register without launching. Useful for provisioning. |
 | `--uninstall` | Remove the owned startup entry and installed binary. Run from the downloaded copy after quitting the tray. Settings and print history remain. |
 | `--background` | Run the tray worker using saved settings. A configured worker starts hidden. |
-| `--headless` | Supply `X_PRINTER_URL`, `X_PRINTER_DEVICE_ID`, the station's `X_PRINTER_DEVICE_TOKEN` and the exact Windows queue name in `X_PRINTER_PRINTER`. Restart the process after changing the token. |
+| `--headless` | Supply `X_PRINTER_DEVICE_ID`, the station's `X_PRINTER_DEVICE_TOKEN` and the exact Windows queue name in `X_PRINTER_PRINTER`. The release uses its built-in server. Restart the process after changing the token. |
 | `--headless --once` | Report pending receipts, perform one claim cycle and exit. |
 
 If several printers on one PC need independently revocable tokens, run a separate `--headless` process for each printer. Give each process its own device name, token, `X_PRINTER_DB` file and `X_PRINTER_PRINTER` queue. Set these values in the process environment and exclude those queues from any other worker. Each device processes its own jobs in order. Keep a single station for queues that must share one serial print order.
