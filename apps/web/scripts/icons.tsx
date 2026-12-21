@@ -4,6 +4,7 @@ import { resolve } from "node:path"
 import { Resvg } from "@resvg/resvg-js"
 import {
   Check,
+  CircleAlert,
   Copy,
   Download,
   Eye,
@@ -67,6 +68,7 @@ await writeFile(resolve(web, "favicon.png"), images[sizes.indexOf(32)])
 
 const icons = {
   Check,
+  CircleAlert,
   Copy,
   Download,
   Eye,

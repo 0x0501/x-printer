@@ -1,17 +1,23 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows"
 )
 
 func testPanel(worker *station, profile config) *panel {
@@ -37,10 +43,10 @@ func TestPrintingStatusAndTray(test *testing.T) {
 		action  string
 	}{
 		{"initial", connection{}, false, "Not configured", "Set up the station to print", ""},
-		{"rejected", connection{state: unauthorized}, true, "Check device name and token", "Printing unavailable", ""},
-		{"rejected while paused", connection{state: unauthorized}, false, "Check device name and token", "Printing unavailable", ""},
-		{"offline", connection{state: disconnected}, true, "Connection failed", "Reconnecting…", "Pause printing"},
-		{"offline while paused", connection{state: disconnected}, false, "Connection failed", "Reconnecting…", "Resume printing"},
+		{"rejected", connection{state: unauthorized}, true, "Offline", "", ""},
+		{"rejected while paused", connection{state: unauthorized}, false, "Offline", "", ""},
+		{"offline", connection{state: disconnected}, true, "Reconnecting…", "", "Pause printing"},
+		{"offline while paused", connection{state: disconnected}, false, "Reconnecting…", "", "Resume printing"},
 		{"no printer", connection{state: connected}, true, "Connected to server", "Waiting for a printer", "Pause printing"},
 		{"paused without printers", connection{state: connected}, false, "Connected to server", "", "Resume printing"},
 		{"paused", connection{state: connected, printers: 1}, false, "Connected to server", "", "Resume printing"},
@@ -89,14 +95,59 @@ func TestFooterPrioritizesWarningsAndJobProgress(test *testing.T) {
 	}
 	info.Warning = "Could not save preferences"
 	app.state.Set(&info)
-	app.formError.Set("Check connection settings")
-	if app.footerMessage() != "Check connection settings" {
+	app.formError.Set("Paste the pairing key into Device token.")
+	if app.currentIssue().title != "Check connection settings" {
 		test.Fatal("settings validation should take priority")
 	}
 	app.history.Set(true)
-	if app.footerMessage() != info.Warning {
+	if app.currentIssue().title != info.Warning {
 		test.Fatal("history should show station warnings before job progress")
 	}
+}
+
+func TestConnectionPopover(test *testing.T) {
+	app := testPanel(&station{}, testProfile())
+	window := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Justify(style.End)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Height(44)).Children(app.printingControls)
+		})
+	}, 460, 300)
+	defer window.Close()
+	visible := func(label string, want bool) {
+		test.Helper()
+		if _, found := window.Find(label); found != want {
+			test.Fatalf("expected %q visible=%t, got %v", label, want, window.Texts())
+		}
+	}
+	offline := func(err error) {
+		wrapped := &url.Error{Op: "Post", URL: "http://localhost:3000/api/device/heartbeat", Err: err}
+		link := connection{state: disconnected, hint: connectionHint(wrapped)}
+		app.state.Set(&status{Connection: link})
+		if strings.Contains(strings.Join(window.Texts(), " "), "localhost") || link.heading(true).detail != "" {
+			test.Fatal("raw request details reached the interface")
+		}
+	}
+	offline(windows.WSAECONNREFUSED)
+	visible("The server refused the connection. Check that the print service is running.", true)
+	window.Key(0, ui.KeyEscape)
+	offline(context.DeadlineExceeded)
+	visible("Dismiss", false)
+	if err := window.Click("Error details"); err != nil {
+		test.Fatal(err)
+	}
+	visible("The server took too long to respond. Check your network connection.", true)
+	if err := window.Click("Dismiss"); err != nil {
+		test.Fatal(err)
+	}
+	visible("Dismiss", false)
+	app.state.Set(&status{Connection: connection{state: connected, printers: 1}})
+	visible("Error details", false)
+	offline(&net.DNSError{})
+	visible("The server name could not be resolved. Check your network and DNS settings.", true)
+	app.state.Set(&status{Connection: connection{state: unauthorized}})
+	visible("Device authorization failed", true)
+	app.state.Set(&status{Connection: connection{state: connected, printers: 1}})
+	visible("Dismiss", false)
 }
 
 func TestIncompleteProfileCannotResume(test *testing.T) {

@@ -107,10 +107,11 @@ func (app *panel) send(command action) {
 		}
 	}
 	if err := app.station.local.save(next); err != nil {
+		log.Printf("Saving station settings: %v", err)
 		if command == togglePrinting {
-			app.station.update(func(state *status) { state.Warning = err.Error() })
+			app.station.update(func(state *status) { state.Warning = "Could not save settings" })
 		} else {
-			app.formError.Set(err.Error())
+			app.formError.Set("Could not save settings")
 		}
 		return
 	}

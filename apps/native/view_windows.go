@@ -30,9 +30,9 @@ func (link connection) heading(enabled bool) notice {
 	case connecting:
 		return notice{key: "Connecting…"}
 	case disconnected:
-		return notice{key: "Connection failed", detail: link.detail}
+		return notice{key: "Reconnecting…"}
 	case unauthorized:
-		return notice{key: errUnauthorized.Error()}
+		return notice{key: "Offline"}
 	case connected:
 		if enabled && link.printers > 0 {
 			return notice{key: "Connected printers", detail: strconv.Itoa(link.printers)}
@@ -47,10 +47,6 @@ func (link connection) idleMessage(enabled bool) string {
 	switch {
 	case link.state == unconfigured:
 		return "Set up the station to print"
-	case link.state == unauthorized:
-		return "Printing unavailable"
-	case link.state == disconnected:
-		return "Reconnecting…"
 	case link.state == connected && enabled && link.printers == 0:
 		return "Waiting for a printer"
 	default:
@@ -280,33 +276,84 @@ func (app *panel) historyRows() {
 	}
 }
 
-func (app *panel) warning() string {
+type issue struct {
+	title, hint string
+}
+
+func (app *panel) currentIssue() issue {
+	info := app.state.Get()
+	warning := info.Warning
 	if message := app.formError.Get(); message != "" && !app.history.Get() {
-		return message
+		warning = message
 	}
-	return app.state.Get().Warning
+	switch warning {
+	case "Could not save settings", "Could not save preferences":
+		return issue{warning, "Check available disk space and write permissions, then try again."}
+	case "Select at least one printer.":
+		return issue{"No printer selected", warning}
+	}
+	switch {
+	case warning != "":
+		return issue{"Check connection settings", warning}
+	case info.Connection.state == unauthorized:
+		return issue{"Device authorization failed", "Check the device name and token. Ask your administrator for a new key if needed."}
+	case info.Connection.state == disconnected:
+		return issue{"Cannot connect to the server", info.Connection.hint}
+	case info.DiscoveryFailed:
+		return issue{"Printer discovery failed", "Check that the Windows Print Spooler is running."}
+	case info.Activity.key == "Queue error":
+		return issue{"Queue error", "Check job history and the printer status before submitting another copy."}
+	case info.HistoryFailed:
+		return issue{"Could not load job history", "Check available disk space and write permissions, then try again."}
+	default:
+		return issue{}
+	}
 }
 
 func (app *panel) footerMessage() string {
-	if message := app.warning(); message != "" {
-		return app.tr(message)
-	}
 	info := app.state.Get()
-	if info.Activity.key != "" {
+	if info.Activity.key != "" && info.Activity.key != "Queue error" {
 		return info.Activity.format(app.tr(info.Activity.key))
 	}
 	return app.tr(info.Connection.idleMessage(app.profile.Get().Enabled))
 }
 
+func (app *panel) hasNotice() bool {
+	return app.currentIssue().title != "" || app.footerMessage() != ""
+}
+
+func (app *panel) errorPopover(title string, compact func() bool) {
+	open := ui.NewSignal(true)
+	trigger := controls.GhostAction("issue", func() string { return "CircleAlert" }, func() string { return app.tr("Error details") },
+		controls.DangerGhost, compact, func() { open.Set(!open.Peek()) })
+	if !app.state.Peek().Connection.canToggle() {
+		trigger.Style(style.Margin(0, 0, 0, -controls.Inset))
+	}
+	ui.PopoverBase(trigger, open, func(panel ui.Element) {
+		panel.Key("error-popover").Label(app.tr(title)).Style(style.Width(320), style.Padding(controls.Inset),
+			style.Radius(controls.Inset), style.Background(controls.Paper), style.Font("Geist"),
+			style.BorderWidth(1), style.BorderColor(controls.Border),
+			style.Shadow(style.BoxShadow{Y: 2, Blur: 12, Color: style.RGBA(0, 0, 0, .12)}))
+		ui.Row().Style(controls.Row, style.Margin(-controls.Unit, 0, 0)).Children(func() {
+			controls.Icon("CircleAlert", controls.Group, controls.Error)
+			ui.Text(app.tr(title)).Key("issue-title").Style(controls.Fill, controls.Label, style.FontSize(14), style.FontWeight(style.Semibold))
+			controls.IconButton("dismiss-issue", func() string { return "X" }, func() string { return app.tr("Dismiss") }).
+				Style(style.Margin(0, -controls.Unit, 0, 0)).OnClick(func() { open.Set(false) })
+		})
+		ui.Text(func() string { return app.tr(app.currentIssue().hint) }).Key("issue-hint").
+			Style(controls.Small, style.Width(style.Fill), style.Padding(0, controls.Field, controls.Unit, controls.Section))
+	}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: controls.Group})
+}
+
 func (app *panel) printingControls() {
-	const labelWidth, noticeWidth = 40 * controls.Unit, 24 * controls.Unit
+	const labelWidth, noticeWidth = 40 * controls.Unit, 32 * controls.Unit
 	row := ui.Row().Style(controls.Fill, style.Align(style.Center), style.Gap(controls.Inset))
 	size := row.Size()
 	row.Children(func() {
 		ui.Show(app.canTogglePrinting, func() {
 			compact := func() bool {
 				width := size.Get().Width
-				return width < labelWidth || (width < labelWidth+noticeWidth && app.footerMessage() != "")
+				return width < labelWidth || (width < labelWidth+noticeWidth && app.hasNotice())
 			}
 			icon := func() string {
 				if app.profile.Get().Enabled {
@@ -317,13 +364,14 @@ func (app *panel) printingControls() {
 			controls.GhostAction("toggle", icon, app.toggleLabel, controls.Ghost, compact, func() { app.send(togglePrinting) }).
 				Style(style.Margin(0, 0, 0, -controls.Inset))
 		})
-		ui.Text(app.footerMessage).Key("notice").Tooltip(app.footerMessage).
-			Style(controls.Small, controls.Fill, style.MaxLines(2), style.TextColor(func() style.Color {
-				if app.warning() != "" {
-					return controls.Error
-				}
-				return controls.Muted
-			}))
+		ui.DynamicOn(func() string { return app.currentIssue().title }, func(title string) {
+			if title != "" {
+				app.errorPopover(title, func() bool { return size.Get().Width < noticeWidth+controls.ButtonHeight+controls.Inset })
+				return
+			}
+			ui.Text(app.footerMessage).Key("notice").Tooltip(app.footerMessage).
+				Style(controls.Small, controls.Fill, style.MaxLines(2))
+		})
 	})
 }
 
@@ -341,7 +389,7 @@ func (app *panel) footer() {
 			ui.Show(app.hasEdits, func() {
 				ui.Row().Style(style.Gap(controls.Field), style.NoShrink(true)).Children(func() {
 					compact := func() bool {
-						return size.Get().Width-controls.SidebarWidth < 128*controls.Unit && app.footerMessage() != ""
+						return size.Get().Width-controls.SidebarWidth < 128*controls.Unit && app.hasNotice()
 					}
 					controls.GhostAction("cancel", func() string { return "X" }, func() string { return tr("Cancel edits") },
 						controls.DangerGhost, compact, app.restoreSettings)

@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"x-printer/internal/origin"
+
 	"github.com/coder/websocket"
 )
 
@@ -63,26 +65,23 @@ type api struct {
 }
 
 func (profile config) endpoint() (*url.URL, error) {
-	base, err := url.Parse(strings.TrimSpace(profile.URL))
-	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
-		base.User != nil || (base.Path != "/" && base.Path != "") || base.RawQuery != "" || base.Fragment != "" || base.ForceQuery {
-		return nil, errors.New("enter the server origin, including http:// or https://")
-	}
-	base.Path = "/"
-	base.Host = strings.ToLower(base.Host)
-	if (base.Scheme == "https" && base.Port() == "443") || (base.Scheme == "http" && base.Port() == "80") {
-		base.Host = strings.TrimSuffix(base.Host, ":"+base.Port())
+	base, err := origin.Parse(profile.URL)
+	if err != nil {
+		return nil, errors.New("Enter a server URL without a path, such as https://print.example.org.")
 	}
 	device, token := strings.TrimSpace(profile.Device), strings.TrimSpace(profile.Token)
-	if device == "" || len(utf16.Encode([]rune(device))) > 128 || token == "" || strings.ContainsAny(token, "\n\r") {
-		return nil, errors.New("invalid device name or token")
+	if device == "" || len(utf16.Encode([]rune(device))) > 128 {
+		return nil, errors.New("Enter a device name of up to 128 characters.")
+	}
+	if token == "" || strings.ContainsAny(token, "\n\r") {
+		return nil, errors.New("Paste the pairing key into Device token.")
 	}
 	return base, nil
 }
 
 func (profile config) validate() error {
 	if _, err := profile.endpoint(); err != nil {
-		return errors.New("Check connection settings")
+		return err
 	}
 	if len(profile.Printers) == 0 {
 		return errors.New("Select at least one printer.")

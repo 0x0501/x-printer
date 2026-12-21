@@ -307,12 +307,13 @@ export function desktop(session: string) {
       }
     },
     async waitForRevocation() {
-      await waitFor(
-        () => control("connection").label === zh["Check device name and token"],
-        "Missing authorization warning"
-      )
+      await waitFor(() => control("connection").label === zh.Offline, "Missing authorization warning")
       assert(!tree().some(node => node.key === "toggle"), "Revoked station still offers printing controls")
-      assert.equal(control("notice").label, zh["Printing unavailable"])
+      assert.equal(control("issue-title").label, zh["Device authorization failed"])
+      press("dismiss-issue")
+      assert(!tree().some(node => node.key === "issue-title"))
+      press("issue")
+      assert.equal(control("issue-title").label, zh["Device authorization failed"])
     },
     async reconnect(token: string) {
       run("fill", "key=token", token, "--settle")
@@ -323,6 +324,7 @@ export function desktop(session: string) {
         "Station did not reconnect"
       )
       assert(control("token").states?.includes("password"))
+      assert(!tree().some(node => node.key === "issue"))
       checkEdits(false)
       console.log("PASS MyGo live device revocation and reconnection with a new token")
     },
@@ -361,7 +363,7 @@ export function desktop(session: string) {
       run("fill", "key=token", "temporary", "--settle")
       press("printer-0")
       press("save")
-      assert.equal(control("notice").label, zh["Check connection settings"])
+      assert.equal(control("issue-title").label, zh["Check connection settings"])
       checkEdits(true)
       await shot("invalid")
       press("token-visibility")
@@ -381,7 +383,7 @@ export function desktop(session: string) {
       assert(!control("printer-0").states?.includes("checked"))
       checkEdits(true)
       press("save")
-      assert.equal(control("notice").label, zh["Select at least one printer."])
+      assert.equal(control("issue-hint").label, zh["Select at least one printer."])
       checkEdits(true)
       press("printer-0")
       checkEdits(false)

@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log"
+	"net"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/timzifer/goprint"
+	"golang.org/x/sys/windows"
 )
 
 type notice struct {
@@ -38,7 +41,24 @@ const (
 type connection struct {
 	state    connectionState
 	printers int
-	detail   string
+	hint     string
+}
+
+func connectionHint(err error) string {
+	var dns *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The server took too long to respond. Check your network connection."
+	case errors.As(err, &dns):
+		return "The server name could not be resolved. Check your network and DNS settings."
+	case errors.As(err, &certificate):
+		return "The server certificate could not be verified. Check the system clock or contact your administrator."
+	case errors.Is(err, windows.WSAECONNREFUSED):
+		return "The server refused the connection. Check that the print service is running."
+	default:
+		return "Check your network connection. If the problem persists, contact your administrator."
+	}
 }
 
 func (link connection) canToggle() bool {
@@ -46,11 +66,13 @@ func (link connection) canToggle() bool {
 }
 
 type status struct {
-	Connection connection
-	Activity   notice
-	Warning    string
-	History    []record
-	Printers   []printer
+	Connection      connection
+	Activity        notice
+	Warning         string
+	DiscoveryFailed bool
+	HistoryFailed   bool
+	History         []record
+	Printers        []printer
 }
 
 type printBackend interface {
@@ -93,13 +115,17 @@ func (station *station) activity(message notice) {
 func (station *station) history(progress string) {
 	rows, err := station.local.history()
 	if err != nil {
-		station.activity(notice{key: err.Error()})
+		log.Printf("Loading job history: %v", err)
+		station.update(func(state *status) { state.HistoryFailed = true })
 		return
 	}
 	if progress != "" && len(rows) > 0 {
 		rows[0].Status, rows[0].Detail = progress, ""
 	}
-	station.update(func(state *status) { state.History = rows })
+	station.update(func(state *status) {
+		state.HistoryFailed = false
+		state.History = rows
+	})
 }
 
 func (station *station) scan(ctx context.Context) {
@@ -107,11 +133,10 @@ func (station *station) scan(ctx context.Context) {
 	station.update(func(state *status) {
 		state.Printers = devices
 		station.discovered = time.Now()
-		if err != nil {
-			state.Activity = notice{key: "Printer discovery failed", detail: err.Error()}
-		} else if state.Activity.key == "Printer discovery failed" {
-			state.Activity = notice{}
+		if err != nil && !state.DiscoveryFailed {
+			log.Printf("Printer discovery failed: %v", err)
 		}
+		state.DiscoveryFailed = err != nil
 	})
 }
 
@@ -282,7 +307,11 @@ func (station *station) advertise(ctx context.Context, server *api, profile conf
 		case errors.Is(err, errUnauthorized):
 			state.Connection = connection{state: unauthorized}
 		case err != nil:
-			state.Connection = connection{state: disconnected, detail: err.Error()}
+			hint := connectionHint(err)
+			if state.Connection.hint != hint {
+				log.Printf("Heartbeat failed: %v", err)
+			}
+			state.Connection = connection{state: disconnected, hint: hint}
 		default:
 			state.Connection = connection{state: connected, printers: len(devices)}
 		}
@@ -368,8 +397,12 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 			if err != nil {
 				failures = min(5, failures+1)
 				next = time.Now().Add(time.Second << failures)
-				station.activity(notice{key: err.Error()})
+				log.Printf("Processing the print queue: %v", err)
+				station.update(func(state *status) { state.Activity = notice{key: "Queue error"} })
 			} else {
+				if failures > 0 {
+					station.update(func(state *status) { state.Activity = notice{} })
+				}
 				failures = 0
 			}
 		}
