@@ -13,7 +13,7 @@
     "db:generate": "drizzle-kit generate",
     "db:check": "drizzle-kit check",
     "db:migrate": "bun --env-file=../../.env src/migrate.ts",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit && bun test"
   },
   "dependencies": {
     "@cap.js/server": "^4.0.5",

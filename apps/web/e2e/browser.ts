@@ -1139,16 +1139,24 @@ async function checkDeviceAccess() {
   assert.equal((await device("claim", { deviceId: east }, crypto.randomUUID())).status, 401)
   const paired = evaluate("fetch('/api/admin').then(response => response.text())")
   assert(!paired.includes(simulatorName) && !paired.includes(east) && !paired.includes("localName"))
+  const plain = await fetch(`${origin}/api/device/ws`, { headers: { Authorization: `Bearer ${initial}` } })
+  assert.equal(plain.status, 400)
+  assert.deepEqual(await plain.json(), { error: "upgrade" })
   const first = socketFor(initial)
+  const second = socketFor(initial)
   const other = socketFor(tokens.get(west)!)
   await until(
-    () => first.readyState === WebSocket.OPEN && other.readyState === WebSocket.OPEN,
+    () => [first, second, other].every(socket => socket.readyState === WebSocket.OPEN),
     "Device sockets did not open"
   )
   stationAction(east, zh.rotate_key)
   await text(zh.rotate_warning)
   await submitDevice(east)
-  await until(() => first.readyState === WebSocket.CLOSED, "Reset left the old socket open")
+  await until(
+    () => first.readyState === WebSocket.CLOSED && second.readyState === WebSocket.CLOSED,
+    "Reset left an old socket open"
+  )
+  assert.equal(other.readyState, WebSocket.OPEN)
   const replacement = tokens.get(east)!
   assert(initial !== replacement)
   assert.equal((await device("claim", { deviceId: east }, initial)).status, 401)
@@ -2790,15 +2798,23 @@ async function checkApplication() {
   click(zh.remove_file)
   waitAction(zh.choose)
   const socket = socketFor(tokens.get(east)!)
+  const other = socketFor(tokens.get(west)!)
   let wakes = 0
+  let otherWakes = 0
   socket.onmessage = message => {
     if (message.data === "wake") wakes++
   }
-  await until(() => wakes > 0, "Missing WS connection")
+  other.onmessage = message => {
+    if (message.data === "wake") otherWakes++
+  }
+  await until(() => wakes > 0 && otherWakes > 0, "Missing WS connection")
   const ids = [await send(resolve(folder, "pages.pdf"), "pdf")]
   assert(wakes >= 2, "No WebSocket notification after submission")
   await checkReplay(access, ids[0], false)
+  assert.equal(other.readyState, WebSocket.OPEN)
+  assert.equal(otherWakes, 1, "Submission woke an unrelated device")
   socket.close()
+  other.close()
   for (const [path, kind] of [
     [resolve(folder, "test.docx"), "docx"],
     [resolve("public/app-icon.png"), "image"]
@@ -2870,6 +2886,7 @@ try {
   } else {
     await checkApplication()
     await checkEditorTouch()
+    browser("close")
     await checkEdge()
   }
 } catch (error) {
