@@ -173,6 +173,8 @@ export function JobList({ jobs, actions }: { jobs: JobRecord[]; actions?: (job: 
                     {job.finishedAt && <p>{date(job.finishedAt)}</p>}
                     {job.detail === "lease_timeout" && <p>{m.timeout()}</p>}
                     {job.detail === "capability" && <p>{m.no_mode()}</p>}
+                    {job.detail === "invalid_pdf" && <p>{m.diagnostic_invalid_pdf()}</p>}
+                    {job.detail === "reconciliation" && <p>{m.diagnostic_reconciliation()}</p>}
                   </td>
                   <td>
                     <RowActions

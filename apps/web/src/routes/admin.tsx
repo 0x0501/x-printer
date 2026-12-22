@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link } from "@tanstack/react-router"
 import {
+  Activity,
   Check,
   History,
   ListChecks,
@@ -20,16 +21,20 @@ import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
 import { CodeForm, CodeRow, Login, type Change } from "@/features/admin/forms"
+import { Diagnostics } from "@/features/admin/diagnostics"
 import { JobList, PrintHistory } from "@/features/admin/jobs"
 import type { RowAction } from "@/features/admin/row-actions"
 import { StationForm, Stations, type StationEdit } from "@/features/admin/stations"
 import { ApiError, explain, post, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 
-type Section = "codes" | "printers" | "queue" | "history"
+type Section = "codes" | "printers" | "queue" | "history" | "logs"
 export const Route = createFileRoute("/admin")({
   validateSearch: (search): { section?: Section } =>
-    search.section === "printers" || search.section === "queue" || search.section === "history"
+    search.section === "printers" ||
+    search.section === "queue" ||
+    search.section === "history" ||
+    search.section === "logs"
       ? { section: search.section }
       : {},
   component: Admin
@@ -128,7 +133,8 @@ function Admin() {
     { name: "codes", title: m.codes(), short: m.links_nav(), icon: QrCode },
     { name: "printers", title: m.devices(), short: m.device_nav(), icon: Printer },
     { name: "queue", title: m.queue(), short: m.queue_nav(), icon: ListChecks },
-    { name: "history", title: m.history(), short: m.history_nav(), icon: History }
+    { name: "history", title: m.history(), short: m.history_nav(), icon: History },
+    { name: "logs", title: m.diagnostics(), short: m.logs_nav(), icon: Activity }
   ] as const
   return (
     <div className="admin">
@@ -213,6 +219,7 @@ function Admin() {
         )}
         {section === "queue" && <JobList jobs={jobs} actions={jobActions} />}
         {section === "history" && <PrintHistory />}
+        {section === "logs" && <Diagnostics />}
       </section>
       <Dialog
         open={open}

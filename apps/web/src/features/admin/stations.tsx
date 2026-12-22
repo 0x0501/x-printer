@@ -54,7 +54,9 @@ function StationRow({
       ? m.pair_pending()
       : online
         ? m.healthy()
-        : m.unavailable()
+        : printer?.fault
+          ? m[`fault_${printer.fault}`]()
+          : m.unavailable()
   const capability = printer
     ? [m.mono(), printer.color && m.color(), printer.duplex ? m.double() : m.single()].filter(Boolean).join(" · ")
     : group.length

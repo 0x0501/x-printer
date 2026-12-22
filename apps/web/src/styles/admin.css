@@ -147,6 +147,9 @@
 .directory th:last-child {
   width: calc(var(--button-height) + 2 * var(--group-gap));
 }
+.directory.diagnostics th:last-child {
+  width: 33%;
+}
 .directory table:has(.printer-row.nested) th:last-child,
 .jobs th:last-child {
   width: calc(2 * var(--button-height) + 2 * var(--group-gap) + var(--spacing));
@@ -461,10 +464,10 @@
     white-space: nowrap;
     min-width: var(--button-target);
   }
-  .admin-nav:lang(en) .nav-title {
+  .admin-nav .nav-title {
     display: none;
   }
-  .admin-nav:lang(en) .nav-short {
+  .admin-nav .nav-short {
     display: inline;
   }
 }
