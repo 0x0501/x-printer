@@ -209,7 +209,9 @@ On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root o
 
 Development builds expose **Server URL**. A new profile defaults to `X_PRINTER_URL`, then `APP_URL`, then `http://localhost:3000`. Saved profiles keep the address you entered.
 
-To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode can print to physical devices. `bun run native` starts the ordinary client without the watcher. The simulator, development client and release install separate services named `XPrinterSimulator`, `XPrinterDev` and `XPrinter`. Use separate pairing keys. A development service keeps its installed binary across UI hot reloads. Clear and reselect **Background printing** to refresh that binary after worker changes.
+To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode can print to physical devices. `bun run native` starts the ordinary client without the watcher. The simulator, development client and release install separate services named `XPrinterSimulator`, `XPrinterDev` and `XPrinter`. Use separate pairing keys.
+
+With **Background printing** enabled, each development reload checks the new executable against the installed copy. If the contents differ, Windows asks for administrator approval to replace the executable and restart the corresponding service. If you cancel, the running service keeps its previous build. An unchanged build skips the restart.
 
 ### Simulate a printer
 

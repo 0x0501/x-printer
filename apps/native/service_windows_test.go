@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/sys/windows"
@@ -135,8 +136,12 @@ func TestInstalledSimulatorService(test *testing.T) {
 	if err != nil || !bytes.Equal(output, pdf) || receipts.Load() != 1 {
 		test.Fatalf("service did not complete simulated job: %v", err)
 	}
-	if err := setup.configure(program, true, true); err != nil {
+	updated := updatedServiceProgram(test, program)
+	if err := setup.configure(updated, true, false); err != nil {
 		test.Fatal(err)
+	}
+	if !sameExecutable(updated, setup.target) {
+		test.Fatal("hot reload did not replace the installed service executable")
 	}
 	controller, err = setup.openController("")
 	if err != nil {
@@ -146,7 +151,7 @@ func TestInstalledSimulatorService(test *testing.T) {
 	deadline = time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		info, err := controller.serviceStatus()
-		if err == nil && info.Connection.state == connected && len(info.History) == 1 && receipts.Load() == 1 {
+		if err == nil && info.Connection.state == connected && len(info.History) == 1 && info.History[0].JobTime != "" && receipts.Load() == 1 {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -289,6 +294,23 @@ func TestServiceMigrationAndOptOut(test *testing.T) {
 	}
 }
 
+func updatedServiceProgram(test *testing.T, program string) string {
+	test.Helper()
+	updated := filepath.Join(test.TempDir(), "x-printer.exe")
+	if err := copyExecutable(program, updated); err != nil {
+		test.Fatal(err)
+	}
+	file, err := os.OpenFile(updated, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, err = file.Write([]byte{1})
+	if err := errors.Join(err, file.Close()); err != nil {
+		test.Fatal(err)
+	}
+	return updated
+}
+
 func TestServiceAppName(test *testing.T) {
 	if _, err := os.Stat("printer_windows_amd64.syso"); os.IsNotExist(err) {
 		test.Skip("generate the Windows application resources with go run ./cmd/build -resources")
@@ -297,21 +319,39 @@ func TestServiceAppName(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if !hasAppName(program) {
+	size, err := windows.GetFileVersionInfoSize(program, nil)
+	if err != nil || size == 0 {
+		test.Fatalf("missing version resource: %v", err)
+	}
+	data := make([]byte, size)
+	block := unsafe.Pointer(&data[0])
+	if err := windows.GetFileVersionInfo(program, 0, size, block); err != nil {
+		test.Fatal(err)
+	}
+	var value *uint16
+	var length uint32
+	if err := windows.VerQueryValue(block, `\StringFileInfo\040904b0\FileDescription`, unsafe.Pointer(&value), &length); err != nil {
+		test.Fatal(err)
+	}
+	if windows.UTF16ToString(unsafe.Slice(value, length)) != appName {
 		test.Fatal("the Windows file description must be X Printer")
 	}
-	setup := serviceSetup{target: filepath.Join(test.TempDir(), "x-printer.exe")}
-	if err := os.WriteFile(setup.target, nil, 0600); err != nil {
+}
+
+func TestServiceExecutableUpdate(test *testing.T) {
+	program, err := os.Executable()
+	if err != nil {
 		test.Fatal(err)
 	}
-	if !setup.needsUpdate(program) {
-		test.Fatal("an installation without a file description needs an update")
+	target := updatedServiceProgram(test, program)
+	if sameExecutable(program, target) {
+		test.Fatal("different builds of the same app must trigger an update")
 	}
-	if err := copyExecutable(program, setup.target); err != nil {
+	if err := copyExecutable(program, target); err != nil {
 		test.Fatal(err)
 	}
-	if setup.needsUpdate(program) {
-		test.Fatal("a correctly named development service should survive hot reloads")
+	if !sameExecutable(program, target) {
+		test.Fatal("an unchanged build must skip the update")
 	}
 }
 
@@ -506,7 +546,7 @@ func TestUnattendedPrinting(test *testing.T) {
 	defer controller.close()
 	wait(func() bool {
 		info, err := controller.serviceStatus()
-		return err == nil && len(info.History) == 1 && info.History[0].Status == "Completed"
+		return err == nil && len(info.History) == 1 && info.History[0].Status == "Completed" && info.History[0].JobTime != ""
 	})
 	profile.Enabled = false
 	if err := controller.save(profile); err != nil {
