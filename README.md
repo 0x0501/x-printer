@@ -115,6 +115,8 @@ To test the production build locally, stop the development server with Ctrl+C, t
 
 ### Code quality
 
+Use the aliases in `tsconfig.base.json` for source imports. `@/` resolves to `apps/web/src`, `@/api/` to `apps/api/src`, and `@/edge` to the Worker entry. Tests use `@/web/` and `@/native/` for files under those app roots. Import public workspace packages through `@x-printer/api` and `@x-printer/shared`.
+
 Run `bun run fmt` to format authored TypeScript, React, CSS and configuration files with Oxfmt. Run `bun run lint:fix` to apply safe Oxlint fixes and review the diff. `bun run fmt:check` and `bun run lint` are read-only CI checks. Generated routes, translations, Drizzle history, native assets and local test data are excluded. Use `gofmt` for Go sources.
 
 ### PostgreSQL migrations

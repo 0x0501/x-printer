@@ -1,6 +1,6 @@
 import { degrees, PDFDocument } from "pdf-lib"
-import { fit, type Sheet } from "./paper"
-import { renderPage, type FixedSource, type Source } from "./source"
+import { fit, type Sheet } from "@/document/paper"
+import { renderPage, type FixedSource, type Source } from "@/document/source"
 
 export type Selection = {
   sheet: Sheet
@@ -84,7 +84,7 @@ export async function exportPdf(source: Source, selection: Selection) {
   selection.signal.throwIfAborted()
   const bytes =
     source.kind === "docx"
-      ? await (await import("./wordPdf")).wordPdf(source, selection)
+      ? await (await import("@/document/wordPdf")).wordPdf(source, selection)
       : (vectors ?? (await rasterPdf(source, selection)))
   selection.signal.throwIfAborted()
   return new Blob([new Uint8Array(bytes)], { type: "application/pdf" })

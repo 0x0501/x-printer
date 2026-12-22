@@ -20,9 +20,9 @@ import {
 import { PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib"
 import postgres from "postgres"
 import type { Access, JobHistory, JobRecord } from "@x-printer/shared"
-import zh from "../messages/zh.json"
-import en from "../messages/en.json"
-import { buildDesktop, desktop, folder, nativeExecutable } from "./desktop"
+import zh from "@/web/messages/zh.json"
+import en from "@/web/messages/en.json"
+import { buildDesktop, desktop, folder, nativeExecutable } from "@/web/e2e/desktop"
 import { fontTables, type FontInfo } from "@x-printer/shared/trueType"
 import { fontCatalogue } from "@x-printer/api/fonts"
 

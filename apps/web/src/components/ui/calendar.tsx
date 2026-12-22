@@ -4,7 +4,7 @@ import { DayPicker } from "react-day-picker"
 import { zhCN, enUS } from "react-day-picker/locale"
 import { cn } from "@/lib/utils"
 import { getLocale } from "@/paraglide/runtime.js"
-import { buttonVariants } from "./button"
+import { buttonVariants } from "@/components/ui/button"
 
 export function Calendar({ className, classNames, ...props }: ComponentProps<typeof DayPicker>) {
   const navButton = buttonVariants({ variant: "ghost", size: "icon-sm" })

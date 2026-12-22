@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import proxy from "../../edge/src"
+import proxy from "@/edge"
 import { jobClient, visitor } from "@x-printer/api/visitor"
 
 const fake = {

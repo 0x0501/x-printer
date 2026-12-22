@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { fontCatalogue } from "../src/fonts"
-import { visitor } from "../src/visitor"
+import { fontCatalogue } from "@/api/fonts"
+import { visitor } from "@/api/visitor"
 
 const origin = "http://localhost:3000"
 Object.assign(process.env, {
@@ -12,8 +12,8 @@ Object.assign(process.env, {
   S3_ACCESS_KEY_ID: "unused",
   S3_SECRET_ACCESS_KEY: "unused"
 })
-const { createApi } = await import("../src/app")
-const { transition } = await import("../src/queue")
+const { createApi } = await import("@/api/app")
+const { transition } = await import("@/api/queue")
 const api = createApi(await fontCatalogue(`${import.meta.dir}/missing-fonts`))
 const source = visitor(new Headers(), "127.0.0.1")
 

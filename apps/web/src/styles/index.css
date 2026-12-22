@@ -1,10 +1,10 @@
 @import "tailwindcss";
 @import "@fontsource-variable/geist";
-@import "./tokens.css";
-@import "./entry.css";
-@import "./workspace.css";
-@import "./admin.css";
-@import "./motion.css";
+@import "@/styles/tokens.css";
+@import "@/styles/entry.css";
+@import "@/styles/workspace.css";
+@import "@/styles/admin.css";
+@import "@/styles/motion.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

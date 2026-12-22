@@ -1,11 +1,11 @@
 import { DrawPdf } from "canvas-editor-pdf"
 import { EditorMode } from "@hufe921/canvas-editor"
 import { jsPDF } from "jspdf"
-import { pdfFonts, requiresRasterText } from "./fontSubset"
-import type { DocumentFonts } from "./fonts"
-import { pixelsPerPoint } from "./paper"
-import type { Selection } from "./export"
-import type { Source } from "./source"
+import { pdfFonts, requiresRasterText } from "@/document/fontSubset"
+import type { DocumentFonts } from "@/document/fonts"
+import { pixelsPerPoint } from "@/document/paper"
+import type { Selection } from "@/document/export"
+import type { Source } from "@/document/source"
 
 type Operation = { type: string; property?: string; value?: unknown; args?: unknown[] }
 type PageContext = { getOperations(): Operation[] }

@@ -63,9 +63,9 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { m } from "@/paraglide/messages.js"
-import { Tool } from "./tool"
-import { Outline, SearchBar } from "./navigation"
-import type { DocumentFonts } from "./fonts"
+import { Tool } from "@/document/tool"
+import { Outline, SearchBar } from "@/document/navigation"
+import type { DocumentFonts } from "@/document/fonts"
 
 type ToolbarProps = {
   editor: Editor

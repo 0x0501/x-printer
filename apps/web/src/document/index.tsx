@@ -12,26 +12,26 @@ import {
   Plus,
   RotateCw
 } from "lucide-react"
-import { MissingGlyphError, paperSize, pixelsPerPoint, type DocumentPreviewProps } from "./paper"
-import { configureEditor, openFile, renderPage, type Source } from "./source"
-import { m } from "../paraglide/messages.js"
-import { Button } from "../components/ui/button"
-import { Input } from "../components/ui/input"
+import { MissingGlyphError, paperSize, pixelsPerPoint, type DocumentPreviewProps } from "@/document/paper"
+import { configureEditor, openFile, renderPage, type Source } from "@/document/source"
+import { m } from "@/paraglide/messages.js"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger
-} from "../components/ui/dropdown-menu"
-import { ScrollArea } from "../components/ui/scroll-area"
-import { Tool } from "./tool"
-import { useWheelZoom, type Zoom } from "./zoom"
-import "./document.css"
+} from "@/components/ui/dropdown-menu"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { Tool } from "@/document/tool"
+import { useWheelZoom, type Zoom } from "@/document/zoom"
+import "@/document/document.css"
 
-export type { DocumentPreviewProps } from "./paper"
+export type { DocumentPreviewProps } from "@/document/paper"
 
-const Toolbar = lazy(() => import("./toolbar"))
+const Toolbar = lazy(() => import("@/document/toolbar"))
 type Failure = "bad_file" | "doc_locked" | "doc_invalid"
 
 function pageHeight(host: HTMLDivElement) {
@@ -188,7 +188,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
         }
         const selection = { pages: [...selected], sheet, rotations, signal }
         try {
-          const { exportPdf } = await import("./export")
+          const { exportPdf } = await import("@/document/export")
           return await exportPdf(source, selection)
         } catch (reason) {
           signal.throwIfAborted()

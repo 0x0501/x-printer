@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import worker from "./src"
+import worker from "@/edge"
 
 test("forward the device upgrade and discard untrusted proxy headers", async () => {
   const request = new Request("https://print.example.org/api/device/ws", {

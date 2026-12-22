@@ -2,7 +2,7 @@ import { Check } from "lucide-react"
 import { DropdownMenu as Menu } from "radix-ui"
 import type { ComponentProps } from "react"
 import { cn } from "@/lib/utils"
-import { ScrollArea } from "./scroll-area"
+import { ScrollArea } from "@/components/ui/scroll-area"
 
 export const DropdownMenu = Menu.Root
 export const DropdownMenuTrigger = Menu.Trigger

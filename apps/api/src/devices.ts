@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto"
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm"
 import { z } from "zod"
-import { db, devices, jobs, printers } from "./db"
-import { HttpError } from "./http"
+import { db, devices, jobs, printers } from "@/api/db"
+import { HttpError } from "@/api/http"
 
 const clientId = z
   .string()

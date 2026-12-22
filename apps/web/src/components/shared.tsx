@@ -1,9 +1,9 @@
 import { useState } from "react"
 import { Check, CircleAlert, Copy, LoaderCircle } from "lucide-react"
 import { m } from "@/paraglide/messages.js"
-import { Button } from "./ui/button"
-import { Dialog, DialogContent, DialogTitle } from "./ui/dialog"
-import { Input } from "./ui/input"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
 
 export function Busy() {
   return (

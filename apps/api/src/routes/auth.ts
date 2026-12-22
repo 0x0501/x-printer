@@ -1,7 +1,7 @@
 import { Hono, type MiddlewareHandler } from "hono"
-import { handleAuth } from "../auth"
-import { verifyCap } from "../cap"
-import { type ApiEnv, HttpError, postOnly } from "../http"
+import { handleAuth } from "@/api/auth"
+import { verifyCap } from "@/api/cap"
+import { type ApiEnv, HttpError, postOnly } from "@/api/http"
 
 const loginAttempts = new Map<string, number[]>()
 const loginWindow = 60_000

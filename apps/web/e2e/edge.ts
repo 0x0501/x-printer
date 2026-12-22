@@ -1,5 +1,5 @@
 import { get } from "node:http"
-import worker from "../../edge/src"
+import worker from "@/edge"
 
 const publicUrl = new URL(process.env.APP_URL!)
 const storage = new URL(process.env.S3_ENDPOINT!)

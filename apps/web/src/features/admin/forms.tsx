@@ -32,7 +32,7 @@ import {
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 import { getLocale } from "@/paraglide/runtime.js"
-import { RowActions } from "./row-actions"
+import { RowActions } from "@/features/admin/row-actions"
 
 export function date(iso: string) {
   return new Date(iso).toLocaleString(getLocale(), { dateStyle: "medium", timeStyle: "short" })

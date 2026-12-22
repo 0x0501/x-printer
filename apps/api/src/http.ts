@@ -1,7 +1,7 @@
 import type { BunWebSocketData } from "@hono/bun"
 import type { MiddlewareHandler } from "hono"
 import { z } from "zod"
-import type { Visitor } from "./visitor"
+import type { Visitor } from "@/api/visitor"
 
 export type ApiEnv = { Bindings: { source: Visitor; server: Bun.Server<BunWebSocketData> } }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { resolve } from "node:path"
-import zh from "../../native/assets/zh.json"
+import zh from "@/native/assets/zh.json"
 
 export const folder = resolve(
   "../../.local/e2e",

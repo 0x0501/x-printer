@@ -2,8 +2,8 @@ import { Check, ChevronDown } from "lucide-react"
 import { Select as SelectPrimitive } from "radix-ui"
 import { useContext, type ComponentProps } from "react"
 import { cn } from "@/lib/utils"
-import { ScrollArea } from "./scroll-area"
-import { SheetContainer } from "./sheet"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { SheetContainer } from "@/components/ui/sheet"
 
 export const Select = SelectPrimitive.Root
 export const SelectValue = SelectPrimitive.Value

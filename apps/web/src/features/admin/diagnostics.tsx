@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-import { date } from "./forms"
+import { date } from "@/features/admin/forms"
 
 export function Diagnostics() {
   const [query, setQuery] = useState("")

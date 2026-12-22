@@ -8,8 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-import { date } from "./forms"
-import { RowActions, type RowAction } from "./row-actions"
+import { date } from "@/features/admin/forms"
+import { RowActions, type RowAction } from "@/features/admin/row-actions"
 
 const DocumentPreview = lazy(() => import("@/document"))
 

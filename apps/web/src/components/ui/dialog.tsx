@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils"
 import { m } from "@/paraglide/messages.js"
 import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
-import { ScrollArea } from "./scroll-area"
+import { ScrollArea } from "@/components/ui/scroll-area"
 
 function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
   return <DialogPrimitive.Root data-slot="dialog" {...props} />

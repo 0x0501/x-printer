@@ -1,11 +1,11 @@
 import { Hono } from "hono"
 import { z } from "zod"
-import { ingest } from "../diagnostics"
-import { claimSchema, deviceHash } from "../devices"
-import { type ApiEnv, getOnly, HttpError, json, ok } from "../http"
-import { claim, eventSchema, heartbeat, heartbeatSchema, report } from "../queue"
-import { downloads } from "../storage"
-import { deviceSocket, wake } from "../websocket"
+import { ingest } from "@/api/diagnostics"
+import { claimSchema, deviceHash } from "@/api/devices"
+import { type ApiEnv, getOnly, HttpError, json, ok } from "@/api/http"
+import { claim, eventSchema, heartbeat, heartbeatSchema, report } from "@/api/queue"
+import { downloads } from "@/api/storage"
+import { deviceSocket, wake } from "@/api/websocket"
 
 export const deviceRoutes = new Hono<ApiEnv & { Variables: { hash: string; body: unknown } }>()
 const claimRequest = claimSchema.extend({ printers: z.array(z.string().min(1).max(256)).min(1).max(128) })

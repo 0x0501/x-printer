@@ -2,9 +2,9 @@ import { colorModes } from "@x-printer/shared"
 import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import { z } from "zod"
-import { isAdmin, origin } from "../auth"
-import { searchDiagnostics } from "../diagnostics"
-import { codes, db, devices, jobs, printers as registry } from "../db"
+import { isAdmin, origin } from "@/api/auth"
+import { searchDiagnostics } from "@/api/diagnostics"
+import { codes, db, devices, jobs, printers as registry } from "@/api/db"
 import {
   changeKey,
   deviceChange,
@@ -13,11 +13,11 @@ import {
   registration,
   stations,
   updateDevice
-} from "../devices"
-import { HttpError, idSchema, json, ok } from "../http"
-import { catalog, history, jobRecord, printQueue, resolve } from "../queue"
-import { bucket } from "../storage"
-import { disconnect, wake } from "../websocket"
+} from "@/api/devices"
+import { HttpError, idSchema, json, ok } from "@/api/http"
+import { catalog, history, jobRecord, printQueue, resolve } from "@/api/queue"
+import { bucket } from "@/api/storage"
+import { disconnect, wake } from "@/api/websocket"
 
 const codeSchema = z
   .strictObject({

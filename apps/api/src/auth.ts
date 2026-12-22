@@ -3,9 +3,9 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError } from "better-auth/api"
 import { admin, username } from "better-auth/plugins"
 import { eq, sql } from "drizzle-orm"
-import * as schema from "./auth-schema"
-import { db, required } from "./db"
-import { HttpError } from "./http"
+import * as schema from "@/api/auth-schema"
+import { db, required } from "@/api/db"
+import { HttpError } from "@/api/http"
 
 export const origin = new URL(required("APP_URL")).origin
 const secret = required("BETTER_AUTH_SECRET")

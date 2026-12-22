@@ -21,8 +21,8 @@ import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/co
 import { Input } from "@/components/ui/input"
 import { explain, post } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-import { date, type Change } from "./forms"
-import { RowActions, type RowAction } from "./row-actions"
+import { date, type Change } from "@/features/admin/forms"
+import { RowActions, type RowAction } from "@/features/admin/row-actions"
 
 export type StationEdit = { kind: "station" } & (
   | { action: "create" }

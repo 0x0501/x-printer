@@ -5,7 +5,7 @@ import { useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { m } from "@/paraglide/messages.js"
-import { Tool } from "./tool"
+import { Tool } from "@/document/tool"
 
 type OutlineProps = {
   editor: Editor

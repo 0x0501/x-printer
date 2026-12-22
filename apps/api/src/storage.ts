@@ -1,5 +1,5 @@
 import { S3Client } from "bun"
-import { required } from "./db"
+import { required } from "@/api/db"
 
 const storage = {
   endpoint: required("S3_ENDPOINT"),

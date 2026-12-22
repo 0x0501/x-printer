@@ -2,11 +2,11 @@ import { CalendarDays, Check, Clock3, Eraser } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { m } from "@/paraglide/messages.js"
 import { getLocale } from "@/paraglide/runtime.js"
-import { Button, buttonVariants } from "./button"
-import { Calendar } from "./calendar"
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "./popover"
-import { ScrollArea } from "./scroll-area"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { Calendar } from "@/components/ui/calendar"
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 
 function TimeSelect({
   label,

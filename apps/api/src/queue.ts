@@ -1,9 +1,9 @@
 import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm"
 import { z } from "zod"
 import { compatible, printerFaults, type JobState, type PrintPolicy } from "@x-printer/shared"
-import { db, devices, jobs, printers } from "./db"
-import { authorizeDevice, claimSchema } from "./devices"
-import { HttpError } from "./http"
+import { db, devices, jobs, printers } from "@/api/db"
+import { authorizeDevice, claimSchema } from "@/api/devices"
+import { HttpError } from "@/api/http"
 
 export const heartbeatSchema = claimSchema.extend({
   enabled: z.boolean(),

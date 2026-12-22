@@ -1,10 +1,10 @@
 import Cap from "@cap.js/server"
-import "./assets"
+import "@/api/assets"
 import wasmFile from "@cap.js/wasm/browser/cap_wasm_bg.wasm" with { type: "file" }
 import widgetSource from "@cap.js/widget" with { type: "text" }
 import { Hono } from "hono"
 import { z } from "zod"
-import { getOnly, json, postOnly } from "./http"
+import { getOnly, json, postOnly } from "@/api/http"
 
 const challengeCount = 50
 const solution = z.object({

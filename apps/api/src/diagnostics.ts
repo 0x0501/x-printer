@@ -1,9 +1,9 @@
 import { diagnosticCodes } from "@x-printer/shared"
 import { desc, eq, lt, sql } from "drizzle-orm"
 import { z } from "zod"
-import { db, devices, diagnostics } from "./db"
-import { authorizeDevice, claimSchema } from "./devices"
-import { HttpError, idSchema } from "./http"
+import { db, devices, diagnostics } from "@/api/db"
+import { authorizeDevice, claimSchema } from "@/api/devices"
+import { HttpError, idSchema } from "@/api/http"
 
 const diagnostic = z.strictObject({
   eventId: z.string().regex(/^[a-f0-9]{32}$/),

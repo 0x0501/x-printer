@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": ["bun"],
+    "paths": {
+      "@/*": ["./apps/web/src/*"],
+      "@/web/*": ["./apps/web/*"],
+      "@/api/*": ["./apps/api/src/*"],
+      "@/edge": ["./apps/edge/src/index.ts"],
+      "@/native/*": ["./apps/native/*"]
+    }
+  }
+}

@@ -1,14 +1,14 @@
 import { sql } from "drizzle-orm"
 import { Hono } from "hono"
-import { origin } from "./auth"
-import { capRoutes } from "./cap"
-import { db } from "./db"
-import type { fontCatalogue } from "./fonts"
-import { type ApiEnv, failure, HttpError, ok } from "./http"
-import { adminRoutes } from "./routes/admin"
-import { authRoutes } from "./routes/auth"
-import { deviceRoutes } from "./routes/device"
-import { jobRoutes } from "./routes/jobs"
+import { origin } from "@/api/auth"
+import { capRoutes } from "@/api/cap"
+import { db } from "@/api/db"
+import type { fontCatalogue } from "@/api/fonts"
+import { type ApiEnv, failure, HttpError, ok } from "@/api/http"
+import { adminRoutes } from "@/api/routes/admin"
+import { authRoutes } from "@/api/routes/auth"
+import { deviceRoutes } from "@/api/routes/device"
+import { jobRoutes } from "@/api/routes/jobs"
 
 export function createApi(fonts: Awaited<ReturnType<typeof fontCatalogue>>) {
   const api = new Hono<ApiEnv>().basePath("/api")

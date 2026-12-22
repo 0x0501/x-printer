@@ -1,7 +1,7 @@
 import type Editor from "@hufe921/canvas-editor"
 import type { PDFDocumentProxy } from "pdfjs-dist"
-import { fit, pixelsPerPoint, type Sheet } from "./paper"
-import type { DocumentFonts } from "./fonts"
+import { fit, pixelsPerPoint, type Sheet } from "@/document/paper"
+import type { DocumentFonts } from "@/document/fonts"
 
 export type FixedSource = { kind: "image"; bitmap: ImageBitmap } | { kind: "pdf"; pdf: PDFDocumentProxy; file: File }
 
@@ -24,8 +24,8 @@ export async function openFile(
     const [canvas, { default: docx }, { DocumentFonts }, { docxFonts }, input] = await Promise.all([
       import("@hufe921/canvas-editor"),
       import("@hufe921/canvas-editor-plugin-docx"),
-      import("./fonts"),
-      import("./docxFonts"),
+      import("@/document/fonts"),
+      import("@/document/docxFonts"),
       file.arrayBuffer()
     ])
     signal.throwIfAborted()
@@ -95,7 +95,7 @@ export async function openFile(
     const [pdfjs, worker, { BinaryDataFactory }, data] = await Promise.all([
       import("pdfjs-dist"),
       import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-      import("./pdfAssets"),
+      import("@/document/pdfAssets"),
       file.arrayBuffer()
     ])
     signal.throwIfAborted()

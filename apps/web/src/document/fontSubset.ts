@@ -1,8 +1,8 @@
 import { init, subset } from "hb-subset-wasm"
 import wasm from "hb-subset-wasm/hb-subset.wasm?url"
 import type { jsPDF } from "jspdf"
-import { parseFont, type DocumentFonts, type Face } from "./fonts"
-import { MissingGlyphError } from "./paper"
+import { parseFont, type DocumentFonts, type Face } from "@/document/fonts"
+import { MissingGlyphError } from "@/document/paper"
 
 let ready: Promise<void> | undefined
 

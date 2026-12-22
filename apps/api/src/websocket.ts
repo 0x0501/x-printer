@@ -1,7 +1,7 @@
 import { upgradeWebSocket } from "@hono/bun"
 import type { WSContext } from "hono/ws"
-import { authorizeDevice, deviceHash } from "./devices"
-import { eventSchema, report } from "./queue"
+import { authorizeDevice, deviceHash } from "@/api/devices"
+import { eventSchema, report } from "@/api/queue"
 
 type Connection = { id: string; version: number; ready: boolean }
 const connections = new Map<Connection, WSContext>()
