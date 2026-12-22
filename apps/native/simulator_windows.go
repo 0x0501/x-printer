@@ -87,10 +87,10 @@ func (sim *simulator) discover(ctx context.Context) ([]printer, error) {
 		return nil, errors.New("expected a single simulated printer")
 	}
 	queue := queues[0]
-	return []printer{{queue.Name, queue.Caps.Color, queue.Caps.Duplex}}, nil
+	return []printer{{queue.Name, queue.Caps.Color, queue.Caps.Duplex, ""}}, nil
 }
 
-func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan goprint.Settings) error {
+func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan goprint.Settings, run *execution) error {
 	if len(id) != 16 || plan.Printer != simulatorName {
 		return errors.New("invalid simulated job or printer")
 	}
@@ -101,6 +101,9 @@ func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan gop
 	defer sim.provider.Reset()
 	job, err := sim.provider.Print(ctx, goprint.PDFBytes("X Printer "+id, pdf), plan)
 	if err != nil {
+		return err
+	}
+	if err := run.submitted(job.ID()); err != nil {
 		return err
 	}
 	if sim.behavior == "hold" {

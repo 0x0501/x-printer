@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -57,9 +58,19 @@ func openStore(path string) (*store, error) {
 	CREATE TABLE IF NOT EXISTS outbox(
 		origin TEXT NOT NULL, device TEXT NOT NULL, job TEXT NOT NULL, lease TEXT NOT NULL,
 		printer TEXT NOT NULL, event TEXT NOT NULL, receipt TEXT CHECK(receipt IN ('accepted','stale')),
+		pdf_sha256 TEXT NOT NULL, spooler_job_id TEXT, submitted_at TEXT, completed_at TEXT, reported_at TEXT,
+		execution_state TEXT NOT NULL, reprint INTEGER NOT NULL,
 		PRIMARY KEY(origin, device, job, lease)
 	);
-	CREATE INDEX IF NOT EXISTS unreported ON outbox(origin, device) WHERE receipt IS NULL;`)
+	CREATE INDEX IF NOT EXISTS unreported ON outbox(origin, device) WHERE receipt IS NULL;
+	CREATE INDEX IF NOT EXISTS execution_history ON outbox(origin, job, reprint);
+	CREATE TABLE IF NOT EXISTS incidents(
+		origin TEXT NOT NULL, device TEXT NOT NULL, event_id TEXT PRIMARY KEY,
+		code TEXT NOT NULL, job TEXT NOT NULL, status INTEGER NOT NULL, occurred_at TEXT NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS sessions(
+		origin TEXT NOT NULL, device TEXT NOT NULL, started TEXT NOT NULL, PRIMARY KEY(origin,device)
+	);`)
 	if err != nil {
 		local.close()
 		return nil, err
@@ -149,13 +160,22 @@ func (local *store) change(query string, values ...any) error {
 	return nil
 }
 
-func (local *store) begin(server *api, message event, target string) error {
+func (local *store) begin(server *api, message event, item *job) error {
 	payload, err := json.Marshal(message)
 	if err != nil {
 		return err
 	}
-	return local.change(`INSERT INTO outbox(origin, device, job, lease, printer, event)
-		VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, server.base.String(), message.Device, message.ID, message.Lease, target, string(payload))
+	return local.change(`INSERT INTO outbox(origin, device, job, lease, printer, event, pdf_sha256, reprint, execution_state)
+		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, server.base.String(), message.Device, message.ID, message.Lease,
+		item.Printer, string(payload), item.SHA256, item.Reprint, message.State)
+}
+
+func (local *store) executed(server *api, item *job) (bool, error) {
+	var exists bool
+	err := local.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM outbox WHERE origin=? AND job=? AND reprint>=?
+		AND execution_state IN ('submitting','submitted','completed','review','reconcile'))`,
+		server.base.String(), item.ID, item.Reprint).Scan(&exists)
+	return exists, err
 }
 
 func (local *store) update(server *api, message event) error {
@@ -163,30 +183,80 @@ func (local *store) update(server *api, message event) error {
 	if err != nil {
 		return err
 	}
-	return local.change(`UPDATE outbox SET event=? WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL`,
-		string(payload), server.base.String(), message.Device, message.ID, message.Lease)
+	return local.change(`UPDATE outbox SET event=?, execution_state=?,
+		completed_at=CASE WHEN ?='completed' THEN coalesce(completed_at,?) ELSE completed_at END
+		WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL`,
+		string(payload), message.State, message.State, timestamp(), server.base.String(), message.Device, message.ID, message.Lease)
+}
+
+func timestamp() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+type execution struct {
+	local  *store
+	server *api
+	lease
+}
+
+func (run *execution) submitting() error {
+	message := event{run.lease, run.server.device, review, "Windows submission interrupted"}
+	payload, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	return run.local.change(`UPDATE outbox SET event=?, execution_state='submitting'
+		WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL AND execution_state='unsubmitted'`,
+		string(payload), run.server.base.String(), run.server.device, run.ID, run.Lease)
+}
+
+func (run *execution) submitted(id string) error {
+	if run == nil {
+		return nil
+	}
+	err := run.local.change(`UPDATE outbox SET spooler_job_id=coalesce(spooler_job_id,nullif(?,'')),
+		submitted_at=coalesce(submitted_at,?), execution_state='submitted'
+		WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL AND execution_state IN ('submitting','submitted')`,
+		id, timestamp(), run.server.base.String(), run.server.device, run.ID, run.Lease)
+	if err != nil {
+		run.server.note("storage", run.ID, err)
+	}
+	return err
 }
 
 func (local *store) acknowledge(server *api, message event, receipt string) error {
-	return local.change(`UPDATE outbox SET receipt=? WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL`,
-		receipt, server.base.String(), message.Device, message.ID, message.Lease)
+	return local.change(`UPDATE outbox SET receipt=?, reported_at=CASE WHEN ?='accepted' THEN ? END
+		WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL`,
+		receipt, receipt, timestamp(), server.base.String(), message.Device, message.ID, message.Lease)
 }
 
-func (local *store) pending(server *api) (*event, error) {
-	var data string
-	err := local.db.QueryRow(`SELECT event FROM outbox WHERE origin=? AND device=? AND receipt IS NULL ORDER BY rowid LIMIT 1`,
-		server.base.String(), server.device).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+type pendingEvent struct {
+	event
+	printer, state, spoolID string
+	submittedAt             string
+}
+
+func (local *store) pendingEvents(server *api) ([]pendingEvent, error) {
+	rows, err := local.db.Query(`SELECT event,printer,execution_state,coalesce(spooler_job_id,''),coalesce(submitted_at,'') FROM outbox
+		WHERE origin=? AND device=? AND receipt IS NULL ORDER BY rowid`,
+		server.base.String(), server.device)
 	if err != nil {
 		return nil, err
 	}
-	var message event
-	if err := json.Unmarshal([]byte(data), &message); err != nil {
-		return nil, err
+	defer rows.Close()
+	var pending []pendingEvent
+	for rows.Next() {
+		var data string
+		var entry pendingEvent
+		if err := rows.Scan(&data, &entry.printer, &entry.state, &entry.spoolID, &entry.submittedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(data), &entry.event); err != nil {
+			return nil, err
+		}
+		pending = append(pending, entry)
 	}
-	return &message, nil
+	return pending, rows.Err()
 }
 
 type record struct {
@@ -214,9 +284,11 @@ func (local *store) history() ([]record, error) {
 		switch message.State {
 		case completed:
 			row.Status = "Completed"
-		case retry:
+		case retry, unsubmitted, blocked:
 			row.Status = "Retry requested"
-		case review:
+		case invalid, unsupported:
+			row.Status = "Failed"
+		case review, reconcile:
 			row.Status = "Needs review"
 		default:
 			row.Status = "Processing"

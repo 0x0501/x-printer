@@ -1,0 +1,392 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/timzifer/goprint"
+)
+
+type testPrinter struct {
+	prints atomic.Int32
+	run    func(context.Context, string) error
+	reject error
+}
+
+func (system *testPrinter) discover(context.Context) ([]printer, error) {
+	return []printer{{Name: "Office"}, {Name: "Backup"}}, nil
+}
+
+func (system *testPrinter) print(ctx context.Context, id string, _ []byte, _ goprint.Settings, run *execution) error {
+	if system.reject != nil {
+		return system.reject
+	}
+	system.prints.Add(1)
+	if err := run.submitted("37"); err != nil {
+		return err
+	}
+	if system.run != nil {
+		return system.run(ctx, id)
+	}
+	return nil
+}
+
+func printFixture(test *testing.T, handler http.HandlerFunc) (*station, *api, *job) {
+	test.Helper()
+	server := httptest.NewServer(handler)
+	test.Cleanup(server.Close)
+	profile := testProfile()
+	profile.URL = server.URL
+	client := testAPI(test, profile)
+	local, err := openStore(filepath.Join(test.TempDir(), "queue.sqlite3"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	worker := &station{local: local, system: &testPrinter{}}
+	test.Cleanup(func() { worker.local.close() })
+	client.local = local
+	item := &job{lease: lease{"1234567890ABCDEF", "first"}, Printer: "Office", URL: "/test.pdf",
+		Settings: settings{"A4", "portrait", false, false, 1}, SHA256: fmt.Sprintf("%x", sha256.Sum256(samplePDF()))}
+	return worker, client, item
+}
+
+func TestInterruptedDownloadAndLostReceipt(test *testing.T) {
+	var downloads, receipts atomic.Int32
+	var restored atomic.Bool
+	worker, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		if request.Method == "GET" {
+			switch downloads.Add(1) {
+			case 1:
+				response.Header().Set("Content-Length", "500")
+				fmt.Fprint(response, "%PDF-")
+			case 2:
+				response.WriteHeader(503)
+			default:
+				response.Write(samplePDF())
+			}
+			return
+		}
+		var message event
+		json.NewDecoder(request.Body).Decode(&message)
+		if message.State == completed && receipts.Add(1) == 1 {
+			response.WriteHeader(503)
+			return
+		}
+		if message.State == reconcile {
+			restored.Store(true)
+		}
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	devices := []printer{{Name: "Office"}}
+	if err := worker.execute(test.Context(), server, item, devices); err == nil {
+		test.Fatal("missing delivery failure")
+	}
+	if downloads.Load() != 3 {
+		test.Fatal("download did not retry safely")
+	}
+	path := strings.TrimSuffix(worker.local.lock.Name(), ".lock")
+	worker.local.close()
+	reopened, err := openStore(path)
+	if err != nil {
+		test.Fatal(err)
+	}
+	worker.local, server.local = reopened, reopened
+	if err := worker.drain(test.Context(), server, nil); err != nil {
+		test.Fatal(err)
+	}
+	var saved int
+	if err := reopened.db.QueryRow(`SELECT count(*) FROM outbox WHERE execution_state='completed' AND receipt='accepted'
+		AND submitted_at IS NOT NULL AND completed_at IS NOT NULL AND reported_at IS NOT NULL AND pdf_sha256=? AND spooler_job_id='37'`, item.SHA256).Scan(&saved); err != nil || saved != 1 || receipts.Load() != 2 {
+		test.Fatalf("missing lifecycle or receipt: %v %d %d", err, saved, receipts.Load())
+	}
+	item.Lease = "restored"
+	if err := worker.execute(test.Context(), server, item, devices); err != nil {
+		test.Fatal(err)
+	}
+	if !restored.Load() || worker.system.(*testPrinter).prints.Load() != 1 {
+		test.Fatal("old backup caused duplicate printing")
+	}
+	item.Reprint++
+	item.Lease = "authorized"
+	if err := worker.execute(test.Context(), server, item, devices); err != nil {
+		test.Fatal(err)
+	}
+	if worker.system.(*testPrinter).prints.Load() != 2 {
+		test.Fatal("admin reprint blocked")
+	}
+}
+
+func TestDriverRejectsSettingsBeforeSpooling(test *testing.T) {
+	var reports atomic.Int32
+	worker, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		if request.Method == "GET" {
+			response.Write(samplePDF())
+			return
+		}
+		var message event
+		json.NewDecoder(request.Body).Decode(&message)
+		if message.State == unsupported && message.Detail == "capability" {
+			reports.Add(1)
+		} else if message.State != printing {
+			test.Errorf("unexpected report %s", message.State)
+		}
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	backend := worker.system.(*testPrinter)
+	backend.reject = errUnsupportedSettings
+	err := worker.execute(test.Context(), server, item, []printer{{Name: item.Printer}})
+	if !errors.Is(err, errUnsupportedSettings) || reports.Load() != 1 || backend.prints.Load() != 0 {
+		test.Fatalf("expected a single rejection before spooling, got %v", err)
+	}
+	rows, err := worker.local.history()
+	if err != nil || len(rows) != 1 || rows[0].Status != "Failed" || rows[0].Detail != "" {
+		test.Fatalf("expected acknowledged failure, got %+v, %v", rows, err)
+	}
+}
+
+func TestWindowsCrashReconciliation(test *testing.T) {
+	entry := pendingEvent{event: event{lease: lease{"1234567890ABCDEF", "original"}}, spoolID: "42"}
+	printed := spoolEntry{"42", entry.title(), 0x80, false}
+	for _, example := range []struct {
+		jobs     []spoolEntry
+		expected phase
+	}{
+		{nil, review}, {[]spoolEntry{printed}, completed}, {[]spoolEntry{printed, printed}, review},
+		{[]spoolEntry{{"43", entry.title(), 0x80, false}}, review},
+		{[]spoolEntry{{"42", "unrelated", 0x80, false}}, review},
+		{[]spoolEntry{{"42", entry.title(), 0x1000, false}}, review},
+		{[]spoolEntry{{"42", entry.title(), 0x10, false}}, printing},
+		{[]spoolEntry{{"42", entry.title(), 0x82, false}}, review},
+		{[]spoolEntry{{"42", entry.title(), 0x80, true}}, review},
+	} {
+		if _, state := entry.match(example.jobs); state != example.expected {
+			test.Fatalf("unsafe match %+v", example.jobs)
+		}
+	}
+	entry.spoolID = ""
+	if id, state := entry.match([]spoolEntry{printed}); state != completed || id != "42" {
+		test.Fatal("late spool ID not recovered")
+	}
+}
+
+func TestSQLiteFullStopsPrinting(test *testing.T) {
+	var requests atomic.Int32
+	worker, server, item := printFixture(test, func(http.ResponseWriter, *http.Request) { requests.Add(1) })
+	var pages int
+	if _, err := worker.local.db.Exec(`CREATE TABLE pressure(data BLOB);
+		CREATE TRIGGER fill_disk BEFORE INSERT ON outbox BEGIN INSERT INTO pressure VALUES(zeroblob(1048576)); END`); err != nil {
+		test.Fatal(err)
+	}
+	if err := worker.local.db.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := worker.local.db.Exec(fmt.Sprintf("PRAGMA max_page_count=%d", pages)); err != nil {
+		test.Fatal(err)
+	}
+	devices := []printer{{Name: "Office"}}
+	err := worker.execute(test.Context(), server, item, devices)
+	if err == nil || !strings.Contains(err.Error(), "full") {
+		test.Fatalf("expected SQLITE_FULL, got %v", err)
+	}
+	if _, err := worker.nextJob(test.Context(), server, devices, nil); err == nil || requests.Load() != 0 || worker.system.(*testPrinter).prints.Load() != 0 {
+		test.Fatal("station accepted work without a durable journal")
+	}
+}
+
+func TestRetryAfterAndRevocation(test *testing.T) {
+	var calls atomic.Int32
+	_, server, _ := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		if calls.Add(1) == 1 {
+			response.Header().Set("Retry-After", "30")
+			response.WriteHeader(429)
+			return
+		}
+		response.WriteHeader(401)
+	})
+	for range 2 {
+		_, err := server.claim(test.Context(), []string{"Office"})
+		if err == nil || backoff(0, err) < 29*time.Second {
+			test.Fatal("ignored Retry-After")
+		}
+	}
+	if calls.Load() != 1 {
+		test.Fatal("repeated a throttled request")
+	}
+	if !errors.Is(server.heartbeat(test.Context(), true, nil), errUnauthorized) {
+		test.Fatal("missed revocation")
+	}
+	if _, err := server.claim(test.Context(), []string{"Office"}); !errors.Is(err, errUnauthorized) || calls.Load() != 2 {
+		test.Fatal("claimed after 401")
+	}
+	if faultFor(16, 0) != "paper_out" || faultFor(8, 0) != "paper_jam" || faultFor(128, 0) != "offline" {
+		test.Fatal("incorrect printer status")
+	}
+}
+
+func TestDiagnosticReplayExcludesSecrets(test *testing.T) {
+	var deliveries atomic.Int32
+	worker, server, _ := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		if strings.Contains(string(body), "private") || strings.Contains(string(body), testProfile().Token) || !strings.Contains(string(body), `"crash"`) {
+			test.Error("diagnostic payload missing crash or contains sensitive data")
+		}
+		if deliveries.Add(1) == 1 {
+			response.WriteHeader(503)
+			return
+		}
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	for range 2 {
+		if err := server.startSession(worker.local); err != nil {
+			test.Fatal(err)
+		}
+	}
+	defer server.endSession()
+	server.note("download", "1234567890ABCDEF", errors.New("private signed URL "+testProfile().Token))
+	if err := server.flushIncidents(test.Context()); err == nil {
+		test.Fatal("expected transient error")
+	}
+	for range 2 {
+		if err := server.flushIncidents(test.Context()); err != nil {
+			test.Fatal(err)
+		}
+	}
+	if deliveries.Load() != 2 {
+		test.Fatal("diagnostics lost or replayed after successful delivery")
+	}
+}
+
+func TestPollingAndPrinterIsolation(test *testing.T) {
+	ctx, cancel := context.WithTimeout(test.Context(), 15*time.Second)
+	defer cancel()
+	var sockets, claims atomic.Int32
+	first := make(chan struct{})
+	second := make(chan struct{})
+	receipts := make(chan string, 4)
+	worker, server, _ := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/api/device/ws":
+			sockets.Add(1)
+			response.WriteHeader(503)
+			return
+		case "/api/device/claim":
+			var input struct{ Printers []string }
+			json.NewDecoder(request.Body).Decode(&input)
+			index := claims.Add(1)
+			if index != 2 && index != 3 {
+				fmt.Fprint(response, `{"job":null}`)
+				return
+			}
+			target := "Office"
+			if index == 3 {
+				if len(input.Printers) != 1 || input.Printers[0] != "Backup" {
+					test.Error("busy queue offered for a second claim")
+				}
+				target = "Backup"
+			}
+			item := job{lease: lease{fmt.Sprintf("%016X", index), target}, Printer: target, URL: "/test.pdf",
+				Settings: settings{"A4", "portrait", false, false, 1}, SHA256: fmt.Sprintf("%x", sha256.Sum256(samplePDF()))}
+			json.NewEncoder(response).Encode(map[string]any{"job": item})
+			return
+		case "/test.pdf":
+			response.Write(samplePDF())
+			return
+		case "/api/device/event":
+			var message event
+			json.NewDecoder(request.Body).Decode(&message)
+			if message.State == completed {
+				receipts <- message.ID
+			} else if message.State != printing {
+				test.Errorf("unexpected early report %s", message.State)
+			}
+		}
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	worker.system.(*testPrinter).run = func(ctx context.Context, id string) error {
+		if strings.HasSuffix(id, "2") {
+			close(first)
+			select {
+			case <-second:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		select {
+		case <-first:
+			close(second)
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	profile := testProfile()
+	profile.URL = server.base.String()
+	profile.Printers = append(profile.Printers, "Backup")
+	worker.scan(ctx)
+	done := make(chan error, 1)
+	go func() { done <- worker.session(ctx, profile, false) }()
+	defer func() { cancel(); <-done }()
+	for range 2 {
+		select {
+		case <-receipts:
+		case <-ctx.Done():
+			test.Fatal("polling or second queue stalled")
+		}
+	}
+	if sockets.Load() < 2 || worker.system.(*testPrinter).prints.Load() != 2 {
+		test.Fatal("failed to retry websocket or printed twice")
+	}
+}
+
+func TestCrashBetweenApprovalAndReceipt(test *testing.T) {
+	for _, submitted := range []bool{false, true} {
+		test.Run(fmt.Sprint(submitted), func(test *testing.T) {
+			received := make(chan phase, 1)
+			worker, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+				var message event
+				json.NewDecoder(request.Body).Decode(&message)
+				received <- message.State
+				fmt.Fprint(response, `{"ok":true}`)
+			})
+			item.Printer = "Missing X Printer test queue"
+			message := event{item.lease, server.device, unsubmitted, ""}
+			if err := worker.local.begin(server, message, item); err != nil {
+				test.Fatal(err)
+			}
+			run := execution{worker.local, server, item.lease}
+			if submitted {
+				if err := run.submitting(); err != nil {
+					test.Fatal(err)
+				}
+				if err := run.submitted("37"); err != nil {
+					test.Fatal(err)
+				}
+			}
+			if err := worker.drain(test.Context(), server, map[string]bool{item.Printer: true}); err != nil || len(received) != 0 {
+				test.Fatal("sent in-progress event")
+			}
+			if err := worker.drain(test.Context(), server, nil); err != nil {
+				test.Fatal(err)
+			}
+			expected := unsubmitted
+			if submitted {
+				expected = review
+			}
+			if len(received) != 1 || <-received != expected || worker.system.(*testPrinter).prints.Load() != 0 {
+				test.Fatal("unsafe recovery")
+			}
+		})
+	}
+}

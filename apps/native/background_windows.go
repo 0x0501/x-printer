@@ -117,6 +117,7 @@ func supervise(program, target string) error {
 		if err := child.Run(); err == nil {
 			return nil
 		}
+		reportAbnormalExit(filepath.Join(filepath.Dir(filepath.Dir(target)), stationDatabase))
 		if time.Since(started) > 5*time.Minute {
 			failures = 0
 		}

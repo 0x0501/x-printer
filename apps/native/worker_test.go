@@ -25,6 +25,14 @@ func testProfile() config {
 	return config{"http://localhost:3000", "North", "test-only-secret", []string{"Office"}, true}
 }
 
+func (local *store) pending(server *api) (*event, error) {
+	rows, err := local.pendingEvents(server)
+	if len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0].event, err
+}
+
 func testAPI(test *testing.T, profile config) *api {
 	test.Helper()
 	server, err := newAPI(profile)
@@ -108,7 +116,7 @@ func TestDurableOutbox(t *testing.T) {
 	profile.Device = "South"
 	other := testAPI(t, profile)
 	message := event{lease{"1234567890ABCDEF", "first"}, server.device, retry, ""}
-	if err := local.begin(server, message, "Office"); err != nil {
+	if err := local.begin(server, message, &job{Printer: "Office"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, state := range []phase{retry, review, completed} {
@@ -134,7 +142,7 @@ func TestDurableOutbox(t *testing.T) {
 	if saved, err := local.pending(server); err != nil || saved != nil {
 		t.Fatal("acknowledged event replayed")
 	}
-	if err := local.begin(server, message, "Office"); err == nil {
+	if err := local.begin(server, message, &job{Printer: "Office"}); err == nil {
 		t.Fatal("duplicate lease accepted")
 	}
 	history, err := local.history()
@@ -226,7 +234,7 @@ func TestPreApprovalFailureReplays(t *testing.T) {
 		t.Fatal("retry event was lost")
 	}
 	acknowledged.Store(true)
-	if err := worker.drain(t.Context(), server); err != nil {
+	if err := worker.drain(t.Context(), server, nil); err != nil {
 		t.Fatal(err)
 	}
 	if saved, err := local.pending(server); err != nil || saved != nil {
@@ -260,18 +268,33 @@ func TestSupervisor(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("LOCALAPPDATA", root)
 	t.Setenv("X_PRINTER_DB", "")
-	path := filepath.Join(root, "x-printer", "queue.sqlite3")
+	path := filepath.Join(root, "x-printer", stationDatabase)
 	local, err := openStore(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	profile := testProfile()
 	started := make(chan struct{}, 2)
+	crashed := make(chan struct{}, 2)
 	endpoint := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/api/device/heartbeat" {
 			select {
 			case started <- struct{}{}:
 			default:
+			}
+		}
+		if request.URL.Path == "/api/device/diagnostics" {
+			var batch struct{ Events []incident }
+			if err := json.NewDecoder(request.Body).Decode(&batch); err != nil {
+				t.Error(err)
+			}
+			for _, entry := range batch.Events {
+				if entry.Code == "crash" {
+					select {
+					case crashed <- struct{}{}:
+					default:
+					}
+				}
 			}
 		}
 		fmt.Fprint(response, `{"ok":true}`)
@@ -322,14 +345,22 @@ func TestSupervisor(t *testing.T) {
 			return nil
 		}
 	}
-	first := await()
-	if err := first.Kill(); err != nil {
-		t.Fatal(err)
+	child := await()
+	for range 2 {
+		previous := child.Pid
+		if err := child.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		child.Wait()
+		select {
+		case <-crashed:
+		case <-ctx.Done():
+			t.Fatal("missing crash diagnostic")
+		}
+		child = await()
+		if previous == child.Pid {
+			t.Fatal("worker did not restart")
+		}
 	}
-	first.Wait()
-	second := await()
-	defer second.Release()
-	if first.Pid == second.Pid {
-		t.Fatal("worker did not restart")
-	}
+	child.Release()
 }

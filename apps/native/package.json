@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "dev": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false -tags=simulator\" X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go tool mygo dev",
-    "dev:system": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false\" X_PRINTER_DB=.mygo/queue.sqlite3 go tool mygo dev",
+    "dev:system": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false\" X_PRINTER_DB=.mygo/station.sqlite3 go tool mygo dev",
     "simulate": "CGO_ENABLED=0 X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go run -mod=readonly -tags simulator . --simulate",
     "build": "go run -mod=readonly ./cmd/build",
     "test": "go test -mod=readonly ./..."

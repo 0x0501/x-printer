@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/timzifer/goprint"
@@ -16,6 +18,7 @@ type printer struct {
 	Name   string `json:"name"`
 	Color  bool   `json:"color"`
 	Duplex bool   `json:"duplex"`
+	Fault  string `json:"fault,omitempty"`
 }
 
 type settings struct {
@@ -41,7 +44,15 @@ var (
 	closePrinter  = spooler.NewProc("ClosePrinter")
 )
 
-func available(status, attributes uint32, ports string, virtual bool) bool {
+type printerFault string
+
+var errUnsupportedSettings = errors.New("printer rejected settings before submission")
+
+func (fault printerFault) Error() string {
+	return string(fault)
+}
+
+func faultFor(status, attributes uint32) printerFault {
 	const (
 		paused       = 1
 		failed       = 2
@@ -56,7 +67,21 @@ func available(status, attributes uint32, ports string, virtual bool) bool {
 		doorOpen     = 0x400000
 		workOffline  = 0x400
 	)
-	if status&(paused|failed|deleting|jammed|paperOut|paperProblem|offline|unavailable|noToner|attention|doorOpen) != 0 || attributes&workOffline != 0 {
+	switch {
+	case status&jammed != 0:
+		return "paper_jam"
+	case status&paperOut != 0:
+		return "paper_out"
+	case status&(offline|unavailable|deleting) != 0 || attributes&workOffline != 0:
+		return "offline"
+	case status&(paused|failed|paperProblem|noToner|attention|doorOpen) != 0:
+		return "attention"
+	}
+	return ""
+}
+
+func available(status, attributes uint32, ports string, virtual bool) bool {
+	if faultFor(status, attributes) != "" {
 		return false
 	}
 	if virtual {
@@ -72,28 +97,33 @@ func available(status, attributes uint32, ports string, virtual bool) bool {
 }
 
 func queueReady(name string, virtual bool) bool {
+	fault, eligible := queueStatus(name, virtual)
+	return eligible && fault == ""
+}
+
+func queueStatus(name string, virtual bool) (printerFault, bool) {
 	encoded, err := windows.UTF16PtrFromString(name)
 	if err != nil || name == "" || strings.Contains(name, "://") {
-		return false
+		return "", false
 	}
 	var handle uintptr
 	ok, _, _ := openPrinter.Call(uintptr(unsafe.Pointer(encoded)), uintptr(unsafe.Pointer(&handle)), 0)
 	if ok == 0 {
-		return false
+		return "", false
 	}
 	defer closePrinter.Call(handle)
 	var size uint32
 	getPrinter.Call(handle, 2, 0, 0, uintptr(unsafe.Pointer(&size)))
 	if size < uint32(unsafe.Sizeof(printerInfo{})) || size > 16<<20 {
-		return false
+		return "", false
 	}
 	data := make([]byte, size)
 	ok, _, _ = getPrinter.Call(handle, 2, uintptr(unsafe.Pointer(&data[0])), uintptr(size), uintptr(unsafe.Pointer(&size)))
 	if ok == 0 {
-		return false
+		return "", false
 	}
 	info := (*printerInfo)(unsafe.Pointer(&data[0]))
-	return available(info.Status, info.Attributes, windows.UTF16PtrToString(info.Port), virtual)
+	return faultFor(info.Status, info.Attributes), available(0, 0, windows.UTF16PtrToString(info.Port), virtual)
 }
 
 type printSystem struct {
@@ -114,7 +144,12 @@ func (system printSystem) discover(ctx context.Context) ([]printer, error) {
 		} else if queue.ToFile {
 			continue
 		}
-		if !queueReady(queue.Name, system.testName != "") {
+		fault, eligible := queueStatus(queue.Name, system.testName != "")
+		if !eligible {
+			continue
+		}
+		if fault != "" {
+			result = append(result, printer{Name: queue.Name, Fault: string(fault)})
 			continue
 		}
 		caps, err := goprint.GetCapabilities(ctx, queue.Name)
@@ -122,7 +157,7 @@ func (system printSystem) discover(ctx context.Context) ([]printer, error) {
 			log.Printf("Printer capabilities for %q: %v", queue.Name, err)
 			continue
 		}
-		result = append(result, printer{queue.Name, caps.Color, caps.Duplex})
+		result = append(result, printer{Name: queue.Name, Color: caps.Color, Duplex: caps.Duplex})
 	}
 	return result, nil
 }
@@ -173,7 +208,12 @@ func printPlan(target printer, request settings) (goprint.Settings, error) {
 	return plan, nil
 }
 
-func (system printSystem) print(ctx context.Context, id string, pdf []byte, plan goprint.Settings) error {
+func (item lease) title() string {
+	sum := sha256.Sum256([]byte(item.Lease))
+	return fmt.Sprintf("X Printer %s %x", item.ID, sum[:8])
+}
+
+func (system printSystem) print(ctx context.Context, id string, pdf []byte, plan goprint.Settings, run *execution) error {
 	if system.testName != "" {
 		if plan.Printer != system.testName || system.output == "" {
 			return errors.New("virtual printer mismatch")
@@ -183,15 +223,62 @@ func (system printSystem) print(ctx context.Context, id string, pdf []byte, plan
 			plan.Color = goprint.ColorAuto
 		}
 	}
-	if !queueReady(plan.Printer, system.testName != "") {
-		return errors.New("printer unavailable or requires interaction")
+	fault, eligible := queueStatus(plan.Printer, system.testName != "")
+	if !eligible {
+		return printerFault("offline")
 	}
-	job, err := goprint.Print(ctx, goprint.PDFBytes("X Printer "+id, pdf), plan)
+	if fault != "" {
+		return fault
+	}
+	title := "X Printer " + id
+	if run != nil {
+		title = run.title()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	job, err := goprint.Print(ctx, goprint.PDFBytes(title, pdf), plan)
 	if err != nil {
+		if plan.Strict && errors.Is(err, goprint.ErrUnsupported) {
+			return errUnsupportedSettings
+		}
 		return fmt.Errorf("Windows submission: %w", err)
 	}
-	if err := job.Wait(ctx); err != nil {
+	spoolID := job.ID()
+	saved := run.submitted(spoolID)
+	if spoolID == "" && run != nil {
+		timer := time.NewTicker(100 * time.Millisecond)
+		defer timer.Stop()
+		done := make(chan error, 1)
+		go func() { done <- job.Wait(ctx) }()
+		for spoolID == "" {
+			select {
+			case err = <-done:
+				done = nil
+			case <-timer.C:
+			}
+			spoolID = job.ID()
+			if spoolID != "" {
+				saved = run.submitted(spoolID)
+			}
+			if done == nil {
+				break
+			}
+		}
+		if done != nil {
+			err = <-done
+		}
+	} else {
+		err = job.Wait(ctx)
+	}
+	if saved != nil {
+		return fmt.Errorf("saving Windows job: %w", saved)
+	}
+	if err != nil {
 		return fmt.Errorf("Windows job %s: %w", job.ID(), err)
+	}
+	if spoolID == "" && system.testName == "" {
+		return errors.New("Windows did not identify the print job")
 	}
 	if warnings := job.Warnings(); len(warnings) > 0 {
 		return fmt.Errorf("Windows driver: %v", warnings)

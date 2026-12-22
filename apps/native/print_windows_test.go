@@ -14,14 +14,14 @@ import (
 )
 
 func TestPrintPlan(t *testing.T) {
-	target := printer{"Office", true, true}
+	target := printer{"Office", true, true, ""}
 	request := settings{"Letter", "landscape", true, true, 3}
 	plan, err := printPlan(target, request)
 	if err != nil || !plan.Strict || plan.Printer != target.Name || plan.Media != goprint.MediaLetter ||
 		plan.Orientation != goprint.Landscape || plan.Color != goprint.Color || plan.Duplex != goprint.DuplexShortEdge || plan.Copies != 3 {
 		t.Fatalf("unexpected print plan %+v, %v", plan, err)
 	}
-	for _, invalid := range []printer{{"Office", false, true}, {"Office", true, false}, {"", true, true}} {
+	for _, invalid := range []printer{{"Office", false, true, ""}, {"Office", true, false, ""}, {"", true, true, ""}} {
 		if _, err := printPlan(invalid, request); err == nil {
 			t.Fatal("incompatible target accepted")
 		}
@@ -86,10 +86,29 @@ func TestWindowsOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := system.print(ctx, "test", samplePDF(), plan); err != nil {
+	local, err := openStore(filepath.Join(t.TempDir(), "virtual.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.close()
+	server := testAPI(t, testProfile())
+	item := job{lease: lease{"FEDCBA9876543210", "virtual"}, Printer: system.testName}
+	run := execution{local, server, item.lease}
+	if err := local.begin(server, event{item.lease, server.device, unsubmitted, ""}, &item); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.submitting(); err != nil {
+		t.Fatal(err)
+	}
+	if err := system.print(ctx, item.ID, samplePDF(), plan, &run); err != nil {
 		data, _ := os.ReadFile(output)
 		t.Fatalf("%v, bytes after release: %d", err, len(data))
 	}
+	entries, err := local.pendingEvents(server)
+	if err != nil || len(entries) != 1 || entries[0].state != "submitted" || entries[0].submittedAt == "" {
+		t.Fatalf("missing Windows submission: %+v %v", entries, err)
+	}
+	t.Logf("Microsoft Print to PDF spooler job ID %q", entries[0].spoolID)
 	data, err := os.ReadFile(output)
 	if err != nil || !bytes.HasPrefix(data, []byte("%PDF-")) || !bytes.HasSuffix(bytes.TrimSpace(data), []byte("%%EOF")) {
 		t.Fatalf("incomplete Windows output: %v", err)

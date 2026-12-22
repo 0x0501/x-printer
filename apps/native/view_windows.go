@@ -297,6 +297,8 @@ func (app *panel) currentIssue() issue {
 	switch {
 	case warning != "":
 		return issue{"Check connection settings", warning}
+	case info.StorageFailed:
+		return issue{"Printing paused", "Check disk space and write permissions, then restart the client."}
 	case info.Connection.state == unauthorized:
 		return issue{"Device authorization failed", "Check the device name and token. Ask your administrator for a new key if needed."}
 	case info.Connection.state == disconnected:

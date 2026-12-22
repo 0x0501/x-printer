@@ -19,6 +19,7 @@ import (
 )
 
 const simulatorName = "X Printer Simulator"
+const stationDatabase = "station.sqlite3"
 
 var createSimulator func(string, string) (printBackend, error)
 var releaseOrigin string
@@ -107,7 +108,7 @@ func run(args []string) error {
 	}
 	path := os.Getenv("X_PRINTER_DB")
 	if path == "" {
-		path = filepath.Join(root, "queue.sqlite3")
+		path = filepath.Join(root, stationDatabase)
 		if virtual {
 			path = filepath.Join(root, "virtual.sqlite3")
 		} else if simulate {
@@ -164,7 +165,7 @@ func run(args []string) error {
 	profile.bindServer(releaseOrigin)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	worker.history("")
+	worker.history("", "")
 	if once {
 		worker.scan(ctx)
 		return worker.session(ctx, profile, true)

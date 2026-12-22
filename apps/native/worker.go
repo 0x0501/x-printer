@@ -71,13 +71,14 @@ type status struct {
 	Warning         string
 	DiscoveryFailed bool
 	HistoryFailed   bool
+	StorageFailed   bool
 	History         []record
 	Printers        []printer
 }
 
 type printBackend interface {
 	discover(context.Context) ([]printer, error)
-	print(context.Context, string, []byte, goprint.Settings) error
+	print(context.Context, string, []byte, goprint.Settings, *execution) error
 }
 
 type station struct {
@@ -112,15 +113,20 @@ func (station *station) activity(message notice) {
 	station.update(func(state *status) { state.Activity = message })
 }
 
-func (station *station) history(progress string) {
+func (station *station) history(id, progress string) {
 	rows, err := station.local.history()
 	if err != nil {
 		log.Printf("Loading job history: %v", err)
 		station.update(func(state *status) { state.HistoryFailed = true })
 		return
 	}
-	if progress != "" && len(rows) > 0 {
-		rows[0].Status, rows[0].Detail = progress, ""
+	if progress != "" {
+		for index := range rows {
+			if rows[index].ID == id {
+				rows[index].Status, rows[index].Detail = progress, ""
+				break
+			}
+		}
 	}
 	station.update(func(state *status) {
 		state.HistoryFailed = false
@@ -166,45 +172,92 @@ func (station *station) selected(profile config) []printer {
 	return devices
 }
 
-func (station *station) drain(ctx context.Context, server *api) error {
-	for {
-		message, err := station.local.pending(server)
-		if err != nil || message == nil {
-			return err
-		}
-		receipt := "accepted"
-		if err := server.report(ctx, *message); errors.Is(err, errStale) {
-			receipt = "stale"
-		} else if err != nil {
-			return err
-		}
-		if err := station.local.acknowledge(server, *message, receipt); err != nil {
-			return err
-		}
-		log.Printf("%s · %s · %s", message.ID, message.State, receipt)
-		station.update(func(state *status) { state.Activity = notice{} })
-		station.history("")
+func (station *station) deliver(ctx context.Context, server *api, message event) error {
+	receipt := "accepted"
+	if err := server.report(ctx, message); errors.Is(err, errStale) {
+		receipt = "stale"
+	} else if err != nil {
+		server.note("report", message.ID, err)
+		return err
 	}
+	if err := station.local.acknowledge(server, message, receipt); err != nil {
+		server.note("storage", message.ID, err)
+		return err
+	}
+	log.Printf("%s · %s · %s", message.ID, message.State, receipt)
+	station.update(func(state *status) { state.Activity = notice{} })
+	station.history("", "")
+	return nil
 }
 
-func keepLease(ctx context.Context, server *api, message event, stop context.CancelFunc) {
-	message.State, message.Detail = renew, ""
+func (station *station) drain(ctx context.Context, server *api, busy map[string]bool) error {
+	pending, err := station.local.pendingEvents(server)
+	if err != nil {
+		server.note("storage", "", err)
+		return err
+	}
+	for _, entry := range pending {
+		if busy[entry.printer] {
+			continue
+		}
+		if entry.state == "submitting" || entry.state == "submitted" {
+			spoolID, state := entry.match(spoolJobs(entry.printer))
+			if spoolID != "" && entry.spoolID == "" {
+				run := execution{station.local, server, entry.lease}
+				if err := run.submitted(spoolID); err != nil {
+					return err
+				}
+				if entry.submittedAt == "" {
+					entry.submittedAt = timestamp()
+				}
+			}
+			if state == printing {
+				started, parseErr := time.Parse(time.RFC3339Nano, entry.submittedAt)
+				if parseErr == nil && time.Since(started) >= 0 && time.Since(started) < 5*time.Minute {
+					continue
+				}
+				state = review
+			}
+			entry.State, entry.Detail = state, ""
+			if state == review {
+				entry.Detail = "reconciliation"
+				server.note("reconciliation", entry.ID, nil)
+			}
+			if err := station.local.update(server, entry.event); err != nil {
+				server.note("storage", entry.ID, err)
+				return err
+			}
+		}
+		if err := station.deliver(ctx, server, entry.event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func keepLease(ctx context.Context, server *api, ticket lease, stop context.CancelFunc) {
+	message := event{lease: ticket, Device: server.device, State: renew}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
-	last := time.Now()
+	expires := time.AfterFunc(45*time.Second, stop)
+	defer expires.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			if err := server.report(ctx, message); err != nil {
-				if errors.Is(err, errStale) || errors.Is(err, errUnauthorized) || time.Since(last) >= 45*time.Second {
+				if ctx.Err() != nil {
+					return
+				}
+				server.note("lease", message.ID, err)
+				if errors.Is(err, errStale) || errors.Is(err, errUnauthorized) {
 					stop()
 					return
 				}
 				log.Printf("Lease renewal failed: %v", err)
 			} else {
-				last = time.Now()
+				expires.Reset(45 * time.Second)
 			}
 		}
 	}
@@ -213,6 +266,9 @@ func keepLease(ctx context.Context, server *api, message event, stop context.Can
 func prepare(ctx context.Context, server *api, item *job, devices []printer) (goprint.Settings, []byte, error) {
 	for _, device := range devices {
 		if item.Printer == device.Name {
+			if device.Fault != "" {
+				return goprint.Settings{}, nil, printerFault(device.Fault)
+			}
 			plan, err := printPlan(device, item.Settings)
 			if err != nil {
 				return plan, nil, err
@@ -226,79 +282,139 @@ func prepare(ctx context.Context, server *api, item *job, devices []printer) (go
 
 func (station *station) execute(ctx context.Context, server *api, item *job, devices []printer) error {
 	message := event{item.lease, server.device, retry, "Interrupted before printing"}
-	if err := station.local.begin(server, message, item.Printer); err != nil {
+	prior, err := station.local.executed(server, item)
+	if err != nil {
+		server.note("storage", item.ID, err)
 		return err
 	}
-	defer station.history("")
-	station.history("Downloading")
+	if prior {
+		message.State, message.Detail = reconcile, "reconciliation"
+		server.note("reconciliation", item.ID, nil)
+	}
+	if err := station.local.begin(server, message, item); err != nil {
+		server.note("storage", item.ID, err)
+		return err
+	}
+	if prior {
+		return station.deliver(ctx, server, message)
+	}
+	defer station.history("", "")
+	station.history(item.ID, "Downloading")
 	station.activity(notice{key: "Verifying PDF", job: item.ID})
-	work, stop := context.WithTimeout(context.Background(), 8*time.Minute)
+	work, stop := context.WithTimeout(ctx, 8*time.Minute)
+	var renewing sync.WaitGroup
+	renewing.Go(func() { keepLease(work, server, item.lease, stop) })
+	defer renewing.Wait()
 	defer stop()
-	go keepLease(work, server, message, stop)
-	download, cancel := context.WithCancel(work)
-	unsubscribe := context.AfterFunc(ctx, cancel)
-	plan, pdf, err := prepare(download, server, item, devices)
-	unsubscribe()
-	cancel()
+	plan, pdf, err := prepare(work, server, item, devices)
+	stage := "download"
 	if err == nil && (ctx.Err() != nil || work.Err() != nil) {
 		err = errors.New("station stopped or lease expired")
 	}
 	if err == nil {
-		message.State, message.Detail = review, "Interrupted while requesting approval or submitting to Windows"
+		stage = "approval"
+		message.State, message.Detail = unsubmitted, "Interrupted before Windows submission"
 		if err := station.local.update(server, message); err != nil {
+			server.note("storage", item.ID, err)
 			return err
 		}
-		station.history("Waiting for approval")
+		station.history(item.ID, "Waiting for approval")
 		started := time.Now()
 		err = server.report(work, event{lease: item.lease, Device: server.device, State: printing})
 		if errors.Is(err, errStale) {
-			return station.local.acknowledge(server, message, "stale")
+			if err := station.local.acknowledge(server, message, "stale"); err != nil {
+				server.note("storage", item.ID, err)
+				return err
+			}
+			return nil
 		}
 		if err == nil && (time.Since(started) >= 45*time.Second || ctx.Err() != nil || work.Err() != nil) {
 			err = errors.New("printing approval no longer valid")
 		}
+		if err == nil && server.storageFailed.Load() {
+			err = errors.New("local storage unavailable")
+		}
 		if err == nil {
-			station.history("Printing")
+			run := &execution{station.local, server, item.lease}
+			if err := run.submitting(); err != nil {
+				server.note("storage", item.ID, err)
+				return err
+			}
+			stage = "printing"
+			message.State = review
+			station.history(item.ID, "Printing")
 			station.activity(notice{key: "Printing", job: item.ID, detail: item.Printer})
 			printCtx, finish := context.WithTimeout(work, 5*time.Minute)
-			err = station.system.print(printCtx, item.ID, pdf, plan)
+			err = station.system.print(printCtx, item.ID, pdf, plan, run)
 			finish()
 		}
 	}
 	stop()
 	if err != nil {
-		detail := []rune(err.Error())
-		message.Detail = string(detail[:min(len(detail), 900)])
+		var fault printerFault
+		switch {
+		case errors.As(err, &fault):
+			message.State, message.Detail = blocked, string(fault)
+		case errors.Is(err, errInvalidPDF):
+			message.State, message.Detail = invalid, "invalid_pdf"
+			server.note("invalid_pdf", item.ID, err)
+		case errors.Is(err, errUnsupportedSettings):
+			message.State, message.Detail = unsupported, "capability"
+			server.note("printing", item.ID, err)
+		default:
+			message.Detail = stage
+			server.note(stage, item.ID, err)
+		}
 	} else {
 		message.State, message.Detail = completed, ""
 	}
 	if saveErr := station.local.update(server, message); saveErr != nil {
+		server.note("storage", item.ID, saveErr)
 		return saveErr
 	}
-	if reportErr := station.drain(context.Background(), server); reportErr != nil {
+	if reportErr := station.deliver(context.Background(), server, message); reportErr != nil {
 		return reportErr
 	}
 	return err
 }
 
-func (station *station) pull(ctx context.Context, server *api, devices []printer) error {
-	if err := station.drain(ctx, server); err != nil {
-		return err
+func (station *station) nextJob(ctx context.Context, server *api, devices []printer, busy map[string]bool) (*job, error) {
+	if err := station.drain(ctx, server, busy); err != nil {
+		return nil, err
 	}
-	if len(devices) == 0 || ctx.Err() != nil {
-		return nil
+	if server.storageFailed.Load() {
+		return nil, errors.New("local storage unavailable")
 	}
-	item, err := server.claim(ctx)
-	if err != nil || item == nil {
-		return err
+	var eligible []string
+	for _, device := range devices {
+		if !busy[device.Name] && device.Fault == "" {
+			eligible = append(eligible, device.Name)
+		}
 	}
-	return station.execute(ctx, server, item, devices)
+	if len(eligible) == 0 || ctx.Err() != nil {
+		return nil, nil
+	}
+	item, err := server.claim(ctx, eligible)
+	if err != nil {
+		server.note("claim", "", err)
+		return nil, err
+	}
+	if item != nil && !slices.Contains(eligible, item.Printer) {
+		return nil, errors.New("unexpected printer assignment")
+	}
+	return item, nil
 }
 
 func (station *station) advertise(ctx context.Context, server *api, profile config) ([]printer, error) {
 	devices := station.selected(profile)
-	enabled := profile.Enabled && len(devices) != 0
+	enabled := profile.Enabled && len(devices) != 0 && !server.storageFailed.Load()
 	err := server.heartbeat(ctx, enabled, devices)
+	if station.snapshot().DiscoveryFailed {
+		server.note("discovery", "", nil)
+	}
+	if err != nil && ctx.Err() == nil {
+		server.note("heartbeat", "", err)
+	}
 	station.update(func(state *status) {
 		if ctx.Err() != nil {
 			return
@@ -328,17 +444,31 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 		return err
 	}
 	defer server.client.CloseIdleConnections()
+	if err := server.startSession(station.local); err != nil {
+		station.update(func(state *status) { state.StorageFailed = true })
+		return err
+	}
+	defer server.endSession()
 	devices, err := station.advertise(ctx, server, profile)
 	if errors.Is(err, errUnauthorized) {
 		return err
 	}
-	defer server.heartbeat(context.Background(), false, nil)
+	defer func() {
+		if !errors.Is(err, errUnauthorized) {
+			_ = server.heartbeat(context.Background(), false, nil)
+		}
+	}()
 	if once {
 		if err != nil {
 			return err
 		}
-		if err := station.pull(ctx, server, devices); err != nil {
+		defer server.flushIncidents(context.Background())
+		item, err := station.nextJob(ctx, server, devices, nil)
+		if err != nil {
 			return err
+		}
+		if item != nil {
+			return station.execute(ctx, server, item, devices)
 		}
 		if len(devices) == 0 {
 			return errors.New("no matching silent printer available")
@@ -346,65 +476,121 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer workers.Wait()
 	defer cancel()
-	go server.listen(ctx)
-	heartbeat := time.NewTicker(10 * time.Second)
-	poll := time.NewTicker(5 * time.Second)
+	workers.Go(func() { server.listen(ctx) })
+	workers.Go(func() { server.diagnostics(ctx) })
+	workers.Go(func() { station.process(ctx, server, profile) })
+	heartbeat := time.NewTimer(10 * time.Second)
 	defer heartbeat.Stop()
-	defer poll.Stop()
 	server.signal()
-	var running chan error
-	var next time.Time
 	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
-			if running != nil {
-				<-running
-			}
 			return nil
+		case <-server.denied:
+			station.update(func(state *status) {
+				state.Connection = connection{state: unauthorized}
+				state.Activity = notice{}
+			})
+			return errUnauthorized
 		case <-heartbeat.C:
-			devices, err = station.advertise(ctx, server, profile)
-			if errors.Is(err, errUnauthorized) {
-				cancel()
-				if running != nil {
-					<-running
-				}
-				return err
-			}
-			server.signal()
-		case <-poll.C:
-			server.signal()
-		case <-server.wake:
-			if running == nil && time.Now().After(next) && ctx.Err() == nil {
-				running = make(chan error, 1)
-				go func(done chan error, ready []printer) {
-					done <- station.pull(ctx, server, ready)
-				}(running, devices)
-			}
-		case err := <-running:
-			running = nil
-			if ctx.Err() != nil {
-				return nil
-			}
-			if errors.Is(err, errUnauthorized) {
-				station.update(func(state *status) {
-					state.Connection = connection{state: unauthorized}
-					state.Activity = notice{}
-				})
-				return err
-			}
+			_, err = station.advertise(ctx, server, profile)
+			delay := 10 * time.Second
 			if err != nil {
-				failures = min(5, failures+1)
-				next = time.Now().Add(time.Second << failures)
-				log.Printf("Processing the print queue: %v", err)
-				station.update(func(state *status) { state.Activity = notice{key: "Queue error"} })
+				failures++
+				delay = backoff(failures, err)
 			} else {
-				if failures > 0 {
-					station.update(func(state *status) { state.Activity = notice{} })
-				}
 				failures = 0
 			}
+			heartbeat.Reset(delay)
+			server.signal()
+		}
+	}
+}
+
+func (station *station) process(ctx context.Context, server *api, profile config) {
+	type outcome struct {
+		printer string
+		err     error
+	}
+	done := make(chan outcome, 128)
+	busy := make(map[string]bool)
+	retryAt := make(map[string]time.Time)
+	printerFailures := make(map[string]int)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	poll := time.NewTicker(5 * time.Second)
+	defer poll.Stop()
+	var next time.Time
+	failures := 0
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+			server.signal()
+		case result := <-done:
+			delete(busy, result.printer)
+			if server.storageFailed.Load() {
+				station.update(func(state *status) { state.StorageFailed = true })
+			}
+			if result.err != nil {
+				printerFailures[result.printer]++
+				retryAt[result.printer] = time.Now().Add(backoff(printerFailures[result.printer], result.err))
+				log.Printf("Job processing: %v", result.err)
+				station.update(func(state *status) { state.Activity = notice{key: "Queue error"} })
+			} else {
+				delete(printerFailures, result.printer)
+				delete(retryAt, result.printer)
+			}
+			server.signal()
+		case <-server.wake:
+			if time.Now().Before(next) || station.snapshot().Connection.state != connected {
+				continue
+			}
+			var devices []printer
+			if profile.Enabled {
+				devices = station.selected(profile)
+				devices = slices.DeleteFunc(devices, func(device printer) bool {
+					return time.Now().Before(retryAt[device.Name])
+				})
+			}
+			item, err := station.nextJob(ctx, server, devices, busy)
+			if err != nil {
+				failures++
+				next = time.Now().Add(backoff(failures, err))
+				log.Printf("Processing the print queue: %v", err)
+				station.update(func(state *status) {
+					state.StorageFailed = server.storageFailed.Load()
+					state.Activity = notice{key: "Queue error"}
+				})
+				continue
+			}
+			if failures > 0 {
+				station.update(func(state *status) { state.Activity = notice{} })
+			}
+			failures = 0
+			if item == nil {
+				continue
+			}
+			busy[item.Printer] = true
+			workers.Go(func() {
+				defer func() {
+					if failure := recover(); failure != nil {
+						server.note("panic", item.ID, nil)
+						panic(failure)
+					}
+				}()
+				err := station.execute(ctx, server, item, devices)
+				select {
+				case done <- outcome{item.Printer, err}:
+				case <-ctx.Done():
+				}
+			})
+			server.signal()
 		}
 	}
 }
@@ -420,6 +606,7 @@ func (station *station) restart(profile config) {
 			state.Connection = connection{state: connecting}
 		}
 		state.Warning, state.Activity = "", notice{}
+		state.StorageFailed = false
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	previous := station.done
