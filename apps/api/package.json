@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "bun --env-file=../../.env server.ts",
+    "dev": "cd ../.. && NODE_ENV=development bun --env-file=.env --watch apps/api/server.ts",
     "db:generate": "drizzle-kit generate",
     "db:check": "drizzle-kit check",
     "db:migrate": "bun --env-file=../../.env src/migrate.ts",

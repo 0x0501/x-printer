@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createRootRoute, HeadContent, Outlet, ScriptOnce, Scripts } from "@tanstack/react-router"
 import { useState } from "react"
-import style from "@/styles/index.css?url"
+import "@/styles/index.css"
 import { Shell } from "@/components/shell"
 import { themeScript } from "@/components/preferences"
 
@@ -13,7 +13,6 @@ export const Route = createRootRoute({
       { title: "X Printer" }
     ],
     links: [
-      { rel: "stylesheet", href: style },
       { rel: "icon", type: "image/png", href: "/favicon.png" },
       { rel: "apple-touch-icon", href: "/app-icon.png" }
     ],

@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev": "bun run --cwd ../.. dev",
     "build": "vite build",
     "build:runtime": "bun build server.ts dist/server/server.js --target=bun --production --outdir=dist/runtime",
     "start": "bun --env-file=../../.env server.ts",

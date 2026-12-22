@@ -11,6 +11,7 @@
   "scripts": {
     "setup": "bun scripts/setup.ts",
     "icons": "bun apps/web/scripts/icons.tsx",
+    "dev": "NODE_ENV=development bun --env-file=.env --watch apps/web/server.ts",
     "build": "bun run --cwd apps/web build",
     "start": "bun run --cwd apps/web start",
     "db:generate": "bun run --cwd apps/api db:generate",
