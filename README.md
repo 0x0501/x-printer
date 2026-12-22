@@ -30,7 +30,9 @@ The [deployment guide](deploy/README.md) covers configuration, updates, backups,
 | `apps/web/src/features` | Print workspace and administrator forms |
 | `apps/web/src/document` | Document import, editing, preview and PDF export |
 | `apps/web/src/styles` | Theme tokens, layout and page styles |
-| `apps/web/server` | Authentication, API, scheduling, database and verification |
+| `apps/web/server.ts` | Starts Vite in development or serves the built pages and assets in production |
+| `apps/api` | Hono routes, Better Auth, Cap, device WebSockets, the print queue and Drizzle migrations |
+| `packages/shared` | Print settings, validation, API response types and TrueType helpers shared by Web and API |
 | `apps/web/e2e` | Agent Browser and MyGo Automation scenarios |
 | `apps/edge` | Standalone Cloudflare Worker and `wrangler.jsonc` for the private VPC origin |
 | `apps/native` | Windows controller, view, worker, printer adapter, storage and startup |
@@ -58,7 +60,7 @@ Windows uses the ICO for the executable. For the running app, Go resamples the 2
 
 - The Windows x64 download is `x-printer.exe`. One Go application runs the frameless MyGo window, tray, goprint worker and SQLite outbox. Windows DPAPI protects the saved settings. The app connects outbound and listens on no local HTTP port.
 - The Web application uses TanStack Start, React, TanStack Query, Zustand, Tailwind CSS, shadcn components and Paraglide. The default locale is Simplified Chinese. English is available from the header. Both clients use Lucide icons.
-- `apps/web/server.ts` uses the [TanStack Start Bun runtime](https://tanstack.com/start/latest/docs/framework/react/guide/hosting) with `Bun.serve`, the built server entry and static client files. The same listener handles Better Auth, Cap, WebSockets and in-memory rate limits. PostgreSQL and Drizzle hold the authoritative queue. RustFS holds private PDFs.
+- The Web image runs one Bun process. `apps/api/index.ts` sends all `/api/` requests to Hono. The device router handles `/api/device/ws` through `@hono/bun`. It verifies the device token before upgrading and again when the socket opens. The API tracks each connection by device and token version so it can wake a specific device or disconnect revoked sessions. `apps/web/server.ts` supplies the static files and [TanStack Start server](https://tanstack.com/start/latest/docs/framework/react/guide/hosting) for other paths. PostgreSQL holds the queue and RustFS holds private PDFs. Device connections, Cap challenges, tracking grants and rate limits live in the API process.
 
 | Input | Browser processing | Available settings |
 | --- | --- | --- |
@@ -96,11 +98,16 @@ Use a separate checkout for development. The development and production environm
 bun install --frozen-lockfile
 bun run setup
 docker compose -f docker-compose.dev.yaml up -d --wait
-bun run build
-bun run start
+bun run dev
 ```
 
-`bun run setup` creates `.env` from [`.env.dev.example`](.env.dev.example) with random secrets. It will not overwrite an existing file. The `x-printer-dev` project starts PostgreSQL and RustFS on loopback. Open `http://localhost:3000/admin` and use the generated credentials. Rebuild and restart the server after changing the frontend. For a separate phone or Windows machine, use a reachable origin and signed download endpoint. The production Compose stack handles both from one domain.
+`bun run setup` creates `.env` from [`.env.dev.example`](.env.dev.example) with random secrets. It will not overwrite an existing file. The `x-printer-dev` project starts PostgreSQL and RustFS on loopback. Open `http://localhost:3000/admin` and use the generated credentials.
+
+Run `bun run dev` from the repository root or `apps/web`. Vite updates React components and styles as you edit them. It forwards `/api/` requests and device WebSockets to Bun. Bun restarts the development server when backend code changes. Keep `APP_URL` and `PORT` in `.env` consistent with the browser address.
+
+For API-only development, run `bun run --cwd apps/api dev` from the repository root with PostgreSQL and RustFS running. This starts the same API on `PORT` without Vite or a Web build. Stop the combined server first if it uses the same port. Check `http://localhost:3000/api/health` with the default configuration.
+
+To test the production build locally, stop the development server with Ctrl+C, then run `bun run build` and `bun run start`. For a separate phone or Windows machine, use a reachable origin and signed download endpoint. The production Compose stack handles both from one domain.
 
 ### Code quality
 
@@ -108,7 +115,7 @@ Run `bun run fmt` to format authored TypeScript, React, CSS and configuration fi
 
 ### PostgreSQL migrations
 
-Edit `apps/web/server/schema.ts` for printing and `apps/web/server/auth-schema.ts` for Better Auth. Both files are inputs to `apps/web/drizzle.config.ts`. Keep authentication fields and plugins in sync with the adapter in `apps/web/server/auth.ts`.
+Edit `apps/api/src/schema.ts` for printing and `apps/api/src/auth-schema.ts` for Better Auth. Both files are inputs to `apps/api/drizzle.config.ts`. Keep authentication fields and plugins in sync with the adapter in `apps/api/src/auth.ts`.
 
 Run these commands from the repository root after a schema change.
 
@@ -118,9 +125,9 @@ bun run db:check
 bun run db:migrate
 ```
 
-Review the generated SQL before applying it. Commit the schema, SQL, snapshots and journal in `apps/web/drizzle` together. For a data-only change, run `bun run db:generate --custom --name=describe_the_backfill` and fill in the new SQL file. Add a new migration for each subsequent change. Keep applied files immutable.
+Review the generated SQL before applying it. Commit the schema, SQL, snapshots and journal in `apps/api/drizzle` together. For a data-only change, run `bun run db:generate --custom --name=describe_the_backfill` and fill in the new SQL file. Add a new migration for each subsequent change. Keep applied files immutable.
 
-Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. Web startup runs the same Drizzle migrator before creating the first administrator or serving requests. A new database runs the full migration chain. For upgrades, back up the database and keep its `drizzle.__drizzle_migrations` journal intact. Replacing an applied migration with a newer baseline can cause Drizzle to recreate existing tables.
+Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. API startup runs the same Drizzle migrator before creating the first administrator or serving requests. A new database runs the full migration chain. For upgrades, back up the database and keep its `drizzle.__drizzle_migrations` journal intact. Replacing an applied migration with a newer baseline can cause Drizzle to recreate existing tables.
 
 ### Windows development
 
