@@ -22,7 +22,8 @@ import type { Access, JobHistory, JobRecord } from "@x-printer/shared"
 import zh from "@/web/messages/zh.json"
 import en from "@/web/messages/en.json"
 import { buildDesktop, desktop, folder, nativeExecutable } from "@/web/e2e/desktop"
-import { bucket as storage } from "@/api/storage"
+import { databaseUrl } from "@/api/db"
+import { bucket as storage, storageEndpoint } from "@/api/storage"
 import { fontTables, type FontInfo } from "@x-printer/shared/trueType"
 import { fontCatalogue } from "@x-printer/api/fonts"
 
@@ -30,8 +31,8 @@ const windowsQueues = process.argv.includes("--native")
 const setupOnly = process.argv.includes("--setup")
 await mkdir(folder, { recursive: true })
 const unique = `xp_test_${crypto.randomUUID().replaceAll("-", "")}`
-const dbUrl = new URL(process.env.DATABASE_URL!)
-const endpoint = new URL(process.env.S3_ENDPOINT!)
+const dbUrl = new URL(databaseUrl)
+const endpoint = new URL(storageEndpoint)
 for (const host of [dbUrl.hostname, endpoint.hostname])
   assert(["127.0.0.1", "localhost"].includes(host), "Use the local development services")
 const admin = postgres(dbUrl.href, { max: 1 })
@@ -44,6 +45,7 @@ const credentials = { username: "Tester", password: crypto.randomUUID() }
 const env = {
   ...process.env,
   APP_URL: origin,
+  DATABASE_PASSWORD: "",
   DATABASE_URL: dbUrl.href,
   S3_PUBLIC_ENDPOINT: endpoint.origin,
   BETTER_AUTH_SECRET: crypto.randomUUID(),

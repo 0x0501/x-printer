@@ -8,10 +8,10 @@ Start with empty volumes, configure the [production environment](../.env.example
 | --- | --- | --- |
 | `caddy` | Caddy Alpine terminates HTTPS, forwards WebSockets and routes signed downloads | `certificates`, `config` |
 | `x-printer` | Bun Alpine runs TanStack Start, authentication, print scheduling and Cap as the unprivileged `bun` user | Optional read-only `./fonts` |
-| `postgres` | PostgreSQL 17 Alpine stores user accounts, device grants, links and jobs | `database` |
+| `postgres` | Bundled PostgreSQL 17 Alpine stores user accounts, device grants, links and jobs when `DATABASE_PASSWORD` is set | `database` |
 | `rustfs` | RustFS on Alpine serves private PDF objects | `objects` |
 
-Only Caddy publishes host ports. Its network has no route to PostgreSQL. The Web service reaches PostgreSQL over the internal database network. Caddy and Web reach RustFS on the internal storage network. Cap uses an in-memory single-use challenge store inside Web. Run one Web replica to keep challenges, rate limits and device notifications consistent.
+Only Caddy publishes host ports. The Web service reaches bundled PostgreSQL over a private network or joins a network with outbound access for an external database. Caddy and Web reach RustFS on the internal storage network. Cap uses an in-memory single-use challenge store inside Web. Run one Web replica to keep challenges, rate limits and device notifications consistent.
 
 ## 1. Prepare the VPS
 
@@ -37,41 +37,42 @@ chmod 600 .env
 
 ## 2. Configure `.env`
 
-Generate four independent secrets. Run `openssl rand -hex 32` four times in a private terminal or use a password manager. Replace `REPLACE_PASSWORD` in `DATABASE_URL` with one secret and fill the three empty secret fields with the others. Hex avoids interpolation and quoting problems in Compose. Store the values in a protected password manager. Never paste `.env`, expanded Compose configuration, QR links, signed object URLs or live tokens into issue reports.
+Set the public origin and choose one database option. For bundled PostgreSQL, generate three independent secrets with `openssl rand -hex 32` or a password manager. For an external database, supply its connection string and generate the two remaining secrets. Store them privately. Never paste `.env`, expanded Compose configuration, setup codes, QR links, signed object URLs or live tokens into issue reports.
 
 | Setting | Production value |
 | --- | --- |
-| `DOMAIN` | A hostname such as `print.example.org`, without a scheme, path, port or trailing slash. |
-| `DATABASE_URL` | `postgres://xprinter:REPLACE_PASSWORD@postgres:5432/xprinter` for the bundled database. URL-encode reserved characters in the password. |
-| `ADMIN_PASSWORD` | First administrator password, at least 8 characters. Use the full random value. |
+| `APP_URL` | Public HTTPS origin such as `https://print.example.org` without a path or trailing slash. |
+| `DATABASE_PASSWORD` | A nonempty password starts bundled PostgreSQL and takes precedence over `DATABASE_URL`. Supply the raw password. |
+| `DATABASE_URL` | For external PostgreSQL, leave `DATABASE_PASSWORD` empty and supply a full URL such as `postgres://user:password@db.example.org:5432/xprinter?sslmode=require`. URL-encode reserved characters in credentials. |
 | `BETTER_AUTH_SECRET` | At least 32 characters for Better Auth. Keep this stable across restarts. |
 | `S3_SECRET_ACCESS_KEY` | Internal RustFS signing secret. Keep this on the server. |
 
-Compose derives `APP_URL` and `S3_PUBLIC_ENDPOINT` from `DOMAIN`, sets `BEHIND_CADDY=true`, and supplies the internal RustFS address `http://rustfs:9000`. The API and PostgreSQL share `DATABASE_URL`. The application listens on port 3000 inside the Compose network.
+Both options use `docker-compose.yaml`. For external PostgreSQL, create a dedicated database reachable from the Web container, grant the application role permission to run migrations and configure TLS per your provider. Compose starts no local PostgreSQL container in that mode. Switching database settings does not migrate data.
+
+Compose uses `APP_URL` for Caddy and signed downloads, sets `BEHIND_CADDY=true`, and supplies the internal RustFS address `http://rustfs:9000`. The application listens on port 3000 inside the Compose network.
 
 The following settings are optional. Add only the ones you need to override.
 
 | Setting | Default and usage |
 | --- | --- |
-| `ADMIN_USERNAME` | Initial administrator login. The default is `admin`. Use a simple username. |
 | `S3_ACCESS_KEY_ID` | Internal RustFS access key name. The default is `xprinter`. |
 | `S3_BUCKET` | Private bucket. Keep `x-printer` unless there is a reason to change it. Use a unique lowercase name that does not overlap a site route. |
 | `S3_REGION` | Signing region shared by Web and RustFS. Default `us-east-1`. |
-| `GATEWAY_SCHEME` | `https` for direct public access. Use `http` only for the private connector below. |
+| `GATEWAY_ADDRESS` | Caddy site address. Defaults to `APP_URL`. Use a private HTTP address only for the connector below. |
 | `HTTP_BIND`, `HTTPS_BIND` | Host ports `80` and `443` by default. Use `IP:port` to restrict the listener to a host interface. |
 | `X_PRINTER_IMAGE` | `x-printer:local` for a local build or a published GHCR image reference. |
 | `PULL_POLICY` | `build` for the default source deployment or `always` for a published image. |
 
-Better Auth creates the first administrator only when the database has no administrator. Changing the bootstrap username or password on an initialized volume leaves the existing login unchanged. Public registration is disabled. Preserve access to the initial credentials. PostgreSQL likewise creates its role only on first initialization. When rotating its password, update the role and `DATABASE_URL` together during maintenance.
+The administrator is created at `/setup`. Public registration is disabled. Bundled PostgreSQL creates its role on first initialization. When rotating its password, update the role and `DATABASE_PASSWORD` together during maintenance.
 
 Issue station tokens in the administrator dashboard after startup. Keep them out of the server environment. Rotating `BETTER_AUTH_SECRET` can invalidate existing administrator sessions.
 
 ### Optional Cloudflare Worker and Tunnel
 
-The server uses the same `docker-compose.yaml`, public `DOMAIN` and application credentials with either ingress. Configure the tunnel and HTTP VPC Service in Cloudflare. If `cloudflared` runs directly on the VPS and HTTPS terminates upstream, add these three Caddy settings to `.env` for a private HTTP listener.
+Keep `APP_URL` set to your public HTTPS origin. Configure the tunnel and HTTP VPC Service in Cloudflare. If `cloudflared` runs directly on the VPS and HTTPS terminates upstream, add these three Caddy settings to `.env` for a private HTTP listener. Use the hostname from `APP_URL`.
 
 ```dotenv
-GATEWAY_SCHEME=http
+GATEWAY_ADDRESS=http://print.example.org
 HTTP_BIND=127.0.0.1:8080
 HTTPS_BIND=127.0.0.1:8443
 ```
@@ -122,25 +123,29 @@ Once `.env` is complete, deployment takes one command.
 docker compose up -d --wait
 ```
 
-`deploy/postgres.sh` reads the password from `DATABASE_URL` for the bundled PostgreSQL image. On an empty database, PostgreSQL runs `deploy/init.sql` to create the `xprinter` login, transfer database ownership to it and disable password login for the `postgres` superuser. Local administration uses the PostgreSQL container's Unix socket. RustFS creates the configured bucket. Web waits for a successful database query and a signed bucket check, then runs Drizzle migrations and provisions the administrator. Compose restarts individual containers if they exit. A failing health check alone does not restart a running container.
+On an empty volume, bundled PostgreSQL runs `deploy/init.sql` to create the `xprinter` login, transfer database ownership to it and disable password login for the `postgres` superuser. Local administration uses the PostgreSQL container's Unix socket. RustFS creates the configured bucket. Web runs Drizzle migrations and prints a private setup code for a fresh installation. Compose restarts individual containers if they exit. A failing health check alone does not restart a running container.
 
 The `caddy` service starts after `x-printer` passes its health check. In direct mode Caddy obtains and renews the public certificate, redirects HTTP to HTTPS and forwards WebSocket upgrades. Leave database port 5432, application port 3000 and object store port 9000 private. Keep the RustFS console disabled.
 
 ```sh
 docker compose ps
-docker compose logs --tail=80 x-printer caddy postgres rustfs
+docker compose logs --tail=80 x-printer
 bash deploy/verify.sh
 ```
 
 Allow time for initial certificate issuance. The verification script reads the running origin, checks the public pages, Cap assets, challenge generation and database health, and expects anonymous admin and device access to be denied. It writes a temporary marker under the PDF path in RustFS, checks that its unsigned URL returns 404, verifies its contents over signed HTTPS and removes it. It sends no print job. If certificate issuance is still pending, check the Caddy logs, resolve DNS or firewall issues and run verification again.
 
-Open `https://print.example.org/admin` directly using your own domain. The public header omits the administrator link. Enter the bootstrap username and password and complete Cap. A failed sign-in requires a fresh challenge. The server accepts up to five sign-in attempts per client IP in a rolling 60-second window, including attempts without a valid Cap token. HTTP 429 includes a `Retry-After` delay in seconds. Clients sharing a public IP share this limit. Signing out remains available.
+Open `https://print.example.org/setup` on your domain and copy **Setup code** from `docker compose logs x-printer`. Keep this code private. Anyone with the code can claim the first account until setup succeeds. Choose a username of 3–30 letters, digits, periods or underscores, then enter and confirm a password of 8–128 characters. Save these credentials in a password manager.
+
+Once the account is created, the code is invalidated and `/setup` redirects to `/admin`. Restarting the server, recreating containers or deleting the account cannot reopen setup on the same database. Existing deployments with an administrator skip setup.
+
+Sign in at `/admin` and complete Cap. The public header omits the administrator link. A failed sign-in requires a fresh challenge. The server accepts up to five sign-in attempts per client IP in a rolling 60-second window, including attempts without a valid Cap token. Setup attempts have a separate limit of five per minute. HTTP 429 includes a `Retry-After` delay in seconds. Clients sharing a public IP share this limit. Signing out remains available.
 
 Test from a separate network as well. The site defaults to Simplified Chinese and offers English in the header.
 
 ### Optional prebuilt image
 
-The image workflow tests the complete stack before publishing the Web image on pushes to the default branch or version tags. Keep the matching release checkout on the host, including `docker-compose.yaml`, `deploy/postgres.sh`, `deploy/init.sql`, `deploy/Caddyfile` and the verification scripts. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Add these two lines to `.env`, substituting the published owner, repository and immutable commit tag.
+The image workflow tests the complete stack before publishing the Web image on pushes to the default branch or version tags. Keep the matching release checkout on the host, including `docker-compose.yaml`, `deploy/init.sql`, `deploy/Caddyfile` and the verification scripts. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Add these two lines to `.env`, substituting the published owner, repository and immutable commit tag.
 
 ```dotenv
 X_PRINTER_IMAGE=ghcr.io/owner/x-printer:commit-sha
@@ -161,7 +166,7 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 
 Use a supported Windows x64 desktop session with the Print Spooler running. Install each manufacturer's driver and print a Windows test page under the same Windows account that will run X Printer. Disable driver prompts for filenames, PINs and per-job confirmation. Use a dedicated, least-privileged Windows account where practical.
 
-Build one `x-printer.exe` per server. In GitHub, create the repository variable `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables**. Use your public origin, for example `https://print.example.org` for `DOMAIN=print.example.org`. Use the same public HTTPS address behind Cloudflare. Run **Actions → Windows x86_64 → Run workflow** and download the artifact. For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
+Build one `x-printer.exe` per server. In GitHub, create the repository variable `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables**. Set it to the same public origin as `APP_URL`, for example `https://print.example.org`. Use the same public HTTPS address behind Cloudflare. Run **Actions → Windows x86_64 → Run workflow** and download the artifact. For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
 
 The Windows build embeds this public address. It ignores runtime URL overrides, including in background and headless modes. If the server origin changes, rebuild and distribute the new executable. A profile from a different origin requires pairing again before it can print. Device tokens belong only on the stations. The VPS and Docker Compose do not require `X_PRINTER_URL`.
 
@@ -273,6 +278,8 @@ SQLite stores the job and lease, PDF digest, spooler ID when available, submissi
 
 The production project name is `x-printer`. Keep it stable across upgrades. The four named volumes are `database`, `objects`, `certificates` and `config`. `docker compose down -v` can destroy the entire deployment. Store backups away from the checkout. Protect `.env`, TLS keys and documents as sensitive data.
 
+The database commands below assume bundled PostgreSQL. For external PostgreSQL, substitute your provider's backup and restore commands and keep the database snapshot consistent with the object backup. Restore the installation record along with the accounts.
+
 ### Backup during maintenance
 
 Disable print links, drain the queues and pause all stations. Stop ingress and Web before taking the logical database dump so that the object store and the job records stay in sync. Copy any optional `fonts/` files separately.
@@ -282,7 +289,7 @@ set -eu
 umask 077
 backup="$HOME/x-printer-backups/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$backup"
-cp .env docker-compose.yaml deploy/Caddyfile deploy/postgres.sh deploy/init.sql "$backup/"
+cp .env docker-compose.yaml deploy/Caddyfile deploy/init.sql "$backup/"
 docker compose images > "$backup/images.txt"
 docker compose stop caddy x-printer
 docker compose exec -T postgres pg_dump -U xprinter -d xprinter -Fc > "$backup/database.dump"
@@ -331,9 +338,9 @@ Use the same revision for Web, API and Windows clients. The API initializes Post
 
 | Symptom | Check |
 | --- | --- |
-| Web restarts or fails to start | Run `docker compose ps` and `docker compose logs --tail=100 x-printer postgres rustfs`. Check disk space, `DATABASE_URL` and S3 access. Verify that the database container can read `deploy/postgres.sh` and `deploy/init.sql`. |
+| Web restarts or fails to start | Run `docker compose ps` and `docker compose logs --tail=100 x-printer rustfs`. Check disk space, database credentials and S3 access. For bundled PostgreSQL, check `docker compose logs postgres` and `deploy/init.sql`. |
 | HTTPS unavailable | Inspect `docker compose logs --tail=100 caddy`, DNS, both firewalls, port conflicts and system time. Check that IPv6 reaches the same host. |
-| Admin login fails after editing `.env` | Use the original account created on the first boot. Check the configured HTTPS origin. Preserve the existing volume. |
+| Admin login fails after editing `.env` | Use the account created during setup. Check the configured HTTPS origin and database selection. Preserve the existing volume. |
 | No printer in the dashboard | Check the station's origin, authorization, local selection and Windows spooler. Check that a compatible driver is installed for that account. |
 | Device authorization failed | Check the original local name and key. If needed, regenerate the key in **Printer setup**, update the Windows client and click **Save and enable**. |
 | Printer appears only in admin | Choose **Enable** on its row, check the print link permissions and verify the last heartbeat. Inspect offline, paused, out-of-paper or user-intervention flags. |

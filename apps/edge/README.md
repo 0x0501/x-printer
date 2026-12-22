@@ -6,7 +6,7 @@ This Cloudflare Worker forwards the public hostname to one private HTTP [VPC Ser
 
 1. Run `cloudflared` on the VPS and connect it to your tunnel using QUIC. Allow outbound UDP 7844. Follow the [private origin instructions](../../deploy/README.md#optional-cloudflare-worker-and-tunnel) to restrict the gateway to loopback.
 2. In Connectivity Directory, create an HTTP VPC Service through that tunnel. Use the local gateway's address and HTTP port, for example `127.0.0.1:8080`. Copy the **service UUID**. The tunnel has its own separate UUID.
-3. Choose a hostname in an active Cloudflare zone, remove any conflicting CNAME and enable HTTPS redirection. Use the same hostname as the server's `DOMAIN`. Keep the origin private and do not publish a second route to it.
+3. Choose a hostname in an active Cloudflare zone, remove any conflicting CNAME and enable HTTPS redirection. Use the hostname from the server's `APP_URL`. Keep the origin private and do not publish a second route to it.
 
 Edit only these two fields in [`wrangler.jsonc`](wrangler.jsonc).
 

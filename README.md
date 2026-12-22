@@ -4,15 +4,20 @@ Scan a QR code, choose a destination, preview a document, and send it to a Windo
 
 ## Deploy on a VPS
 
-Use a clean checkout with Docker Engine and Docker Compose 2.23.1 or newer. Point a DNS hostname at the VPS and allow inbound TCP 80 and 443. Copy [`.env.example`](.env.example) to `.env` and set `DOMAIN`. Generate four independent secrets with `openssl rand -hex 32`. Replace `REPLACE_PASSWORD` in `DATABASE_URL` with one secret and fill the three empty secret fields with the others. From the repository root, run
+Use a clean checkout with Docker Engine and Docker Compose 2.23.1 or newer. Point a DNS hostname at the VPS and allow inbound TCP 80 and 443. Copy [`.env.example`](.env.example) to `.env`. Set `APP_URL` to the public origin, such as `https://print.example.org`, and generate separate values for `DATABASE_PASSWORD`, `BETTER_AUTH_SECRET` and `S3_SECRET_ACCESS_KEY` with `openssl rand -hex 32`.
+
+For external PostgreSQL, leave `DATABASE_PASSWORD` empty and set `DATABASE_URL` to the full connection string. A nonempty `DATABASE_PASSWORD` takes precedence and starts the bundled PostgreSQL service. Both configurations use the same Compose file.
 
 ```sh
 docker compose up -d --wait
+docker compose logs x-printer
 ```
 
-[`docker-compose.yaml`](docker-compose.yaml) starts the `x-printer` project. Caddy handles HTTPS and WebSockets. The Bun Web container serves TanStack Start, the print API and self-hosted Cap. PostgreSQL and RustFS run in separate containers with separate persistent volumes. Only Caddy publishes ports. Docker builds the Web image by default. No Bun installation is required on the VPS.
+Open `/setup` on your domain. Copy **Setup code** from the startup logs and choose an administrator username and password. Keep the code private until setup finishes. The server accepts it once per database, then redirects `/setup` to `/admin`. Sign in with the new credentials and complete Cap.
 
-Open `https://YOUR_DOMAIN/admin`. In **Printer setup**, choose **Add device**, enter a label and click **Add**. Open the [Windows client built for this server](#build-windows-x64) and paste the pairing key into **Device token**. Keep the default device name, confirm the local printer selection and click **Save and enable**. Once it appears online, choose **… → Enable** in Printer setup. Users see the same printer label as administrators. Change the label and health timeout in **Printer settings**. If the station has several printers, configure and enable each on its own row. Under **Print links**, create a QR code for one printer or all enabled printers, choose a color mode and run a test job.
+[`docker-compose.yaml`](docker-compose.yaml) starts the `x-printer` project. Caddy handles HTTPS and WebSockets. The Bun Web container serves TanStack Start, the print API and self-hosted Cap. RustFS and the bundled PostgreSQL service use separate persistent volumes. Only Caddy publishes ports. Docker builds the Web image by default. No Bun installation is required on the VPS.
+
+In **Printer setup**, choose **Add device**, enter a label and click **Add**. Open the [Windows client built for this server](#build-windows-x64) and paste the pairing key into **Device token**. Keep the default device name, confirm the local printer selection and click **Save and enable**. Once it appears online, choose **… → Enable** in Printer setup. Users see the same printer label as administrators. Change the label and health timeout in **Printer settings**. If the station has several printers, configure and enable each on its own row. Under **Print links**, create a QR code for one printer or all enabled printers, choose a color mode and run a test job.
 
 Each station has an independent key. Use its **…** menu to disable printing, regenerate the key, revoke access or delete the printer. Disabling preserves the key. Deletion retires the station and all its queues after outstanding jobs are resolved. Historical jobs remain accessible.
 
@@ -105,7 +110,7 @@ docker compose -f docker-compose.dev.yaml up -d --wait
 bun run dev
 ```
 
-`bun run setup` creates `.env` from [`.env.dev.example`](.env.dev.example) with random secrets and preserves an existing file. The `x-printer-dev` project starts PostgreSQL and RustFS on loopback. The API and PostgreSQL container share one `DATABASE_URL`. Open `http://localhost:3000/admin` and sign in as `admin` with the generated `ADMIN_PASSWORD`.
+`bun run setup` creates `.env` from [`.env.dev.example`](.env.dev.example) with random secrets and preserves an existing file. The `x-printer-dev` project starts PostgreSQL and RustFS on loopback. Open `http://localhost:3000/setup`, enter the setup code printed by Bun and create the administrator. Subsequent visits go to `/admin`. To use an external PostgreSQL database, clear `DATABASE_PASSWORD` and provide `DATABASE_URL` before starting Compose.
 
 Run `bun run dev` from the repository root or `apps/web`. Vite listens on port 3000, updates React components and styles as you edit them, and forwards `/api/` requests and device WebSockets to Bun. Bun restarts the development server when backend code changes. Set `APP_URL` to the origin you open in the browser.
 
@@ -113,7 +118,7 @@ For API-only development, stop the combined server and run `bun run --cwd apps/a
 
 To test the production build locally, stop the development server with Ctrl+C, then run `bun run build` and `bun run start`. Signed downloads use `S3_ENDPOINT` by default. If a Windows station needs a different reachable address, add `S3_PUBLIC_ENDPOINT`. The production Compose stack serves the site and downloads from one domain.
 
-Optional overrides include `ADMIN_USERNAME` (default `admin`), `S3_BUCKET` (`x-printer`), `S3_ACCESS_KEY_ID` (`xprinter`) and `S3_REGION` (`us-east-1`).
+Optional overrides include `S3_BUCKET` (`x-printer`), `S3_ACCESS_KEY_ID` (`xprinter`), `S3_REGION` (`us-east-1`) and the local `S3_ENDPOINT` (`http://127.0.0.1:9000`).
 
 ### Code quality
 
@@ -133,7 +138,7 @@ bun run db:check
 bun run db:migrate
 ```
 
-Review the generated SQL and commit the schema, SQL, snapshot and journal in `apps/api/drizzle` together. Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. API startup runs the same Drizzle migrator before creating the first administrator or serving requests.
+Review the generated SQL and commit the schema, SQL, snapshot and journal in `apps/api/drizzle` together. Generation and snapshot checks work offline. `db:migrate` and API startup select the same database using `DATABASE_PASSWORD` or `DATABASE_URL`. API startup runs the Drizzle migrator before serving requests.
 
 The project is in active development. Use a fresh PostgreSQL database and a new SQLite file for incompatible schema changes. Keep the API, Web and Native client on the same revision.
 

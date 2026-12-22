@@ -19,16 +19,16 @@ services:
         condition: service_healthy
       rustfs:
         condition: service_healthy
-    networks: [database, storage, web]
+    networks: ["database${DATABASE_PASSWORD:+-private}", storage, web]
     environment:
-      APP_URL: https://${DOMAIN:?Set DOMAIN in .env}
+      APP_URL: ${APP_URL:?Set APP_URL in .env}
       BEHIND_CADDY: "true"
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      DATABASE_HOST: postgres
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:-}
+      DATABASE_URL: ${DATABASE_URL:-}
       S3_ENDPOINT: http://rustfs:9000
-      S3_PUBLIC_ENDPOINT: https://${DOMAIN}
+      S3_PUBLIC_ENDPOINT: ${APP_URL}
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-x-printer}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-xprinter}
@@ -42,19 +42,19 @@ services:
   postgres:
     <<: *service
     image: postgres:17-alpine
-    entrypoint: ["bash", "/postgres.sh"]
-    networks: [database]
+    scale: 0${DATABASE_PASSWORD:+1}
+    networks: [database-private]
     stop_grace_period: 45s
     environment:
       POSTGRES_DB: xprinter
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-}
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
     volumes:
       - database:/var/lib/postgresql/data
-      - ./deploy/postgres.sh:/postgres.sh:ro
       - ./deploy/init.sql:/docker-entrypoint-initdb.d/01-role.sql:ro
     healthcheck:
-      test: ["CMD", "bash", "/postgres.sh", "check"]
+      test:
+        ["CMD-SHELL", 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -Xqw -h 127.0.0.1 -U xprinter -d xprinter -c "SELECT 1"']
       interval: 5s
       timeout: 3s
       retries: 12
@@ -99,8 +99,7 @@ services:
       x-printer:
         condition: service_healthy
     environment:
-      DOMAIN: ${DOMAIN}
-      GATEWAY_SCHEME: ${GATEWAY_SCHEME:-https}
+      SITE_ADDRESS: ${GATEWAY_ADDRESS:-${APP_URL}}
       S3_BUCKET: ${S3_BUCKET:-x-printer}
     ports:
       - "${HTTP_BIND:-80}:80"
@@ -125,6 +124,7 @@ networks:
   web:
     internal: true
   database:
+  database-private:
     internal: true
   storage:
     internal: true

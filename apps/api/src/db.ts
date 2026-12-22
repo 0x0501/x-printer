@@ -1,5 +1,6 @@
 import { drizzle } from "drizzle-orm/postgres-js"
 import postgres from "postgres"
+import { resolveDatabaseUrl } from "@/api/database-url"
 
 export { codes, devices, diagnostics, jobs, printers } from "@/api/schema"
 
@@ -9,6 +10,6 @@ export function required(key: string) {
   return value
 }
 
-export const databaseUrl = required("DATABASE_URL")
+export const databaseUrl = resolveDatabaseUrl(process.env)
 
 export const db = drizzle(postgres(databaseUrl, { onnotice: () => {} }))

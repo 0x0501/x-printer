@@ -1,13 +1,15 @@
 import { expect, test } from "bun:test"
+import { resolveDatabaseUrl } from "@/api/database-url"
 import { fontCatalogue } from "@/api/fonts"
 import { visitor } from "@/api/visitor"
 
 const origin = "http://localhost:3000"
 Object.assign(process.env, {
   APP_URL: origin,
+  DATABASE_PASSWORD: "",
   DATABASE_URL: "postgres://localhost:1/unused",
   BETTER_AUTH_SECRET: crypto.randomUUID(),
-  S3_ENDPOINT: "http://localhost:1",
+  S3_ENDPOINT: "",
   S3_SECRET_ACCESS_KEY: "unused"
 })
 const { createApi } = await import("@/api/app")
@@ -18,6 +20,18 @@ const source = visitor(new Headers(), "127.0.0.1")
 function request(path: string, init?: RequestInit) {
   return api.request(`/api${path}`, init, { source })
 }
+
+test("prefer the bundled database password and preserve external connection options", () => {
+  const DATABASE_URL = "postgresql://app:secret@db.example.org/app?sslmode=require"
+  const DATABASE_PASSWORD = "pw:@/%?#$!"
+  const local = new URL(resolveDatabaseUrl({ DATABASE_URL, DATABASE_PASSWORD }))
+  expect(local.hostname).toBe("127.0.0.1")
+  expect(decodeURIComponent(local.password)).toBe(DATABASE_PASSWORD)
+  expect(local.pathname).toBe("/xprinter")
+  expect(new URL(resolveDatabaseUrl({ DATABASE_PASSWORD, DATABASE_HOST: "postgres" })).hostname).toBe("postgres")
+  expect(resolveDatabaseUrl({ DATABASE_PASSWORD: "", DATABASE_URL })).toBe(DATABASE_URL)
+  expect(() => resolveDatabaseUrl({})).toThrow("DATABASE_PASSWORD")
+})
 
 test("setup requires a small same-origin JSON request and valid credentials", async () => {
   const send = (body: string, headers: Record<string, string>) => request("/setup", { method: "POST", headers, body })

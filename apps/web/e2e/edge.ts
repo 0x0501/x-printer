@@ -1,10 +1,10 @@
 import { get } from "node:http"
 import worker from "@/edge"
 import { startWeb } from "@/web/server"
-import { bucketName } from "@/api/storage"
+import { bucketName, storageEndpoint } from "@/api/storage"
 
 const publicUrl = new URL(process.env.APP_URL!)
-const storage = new URL(process.env.S3_ENDPOINT!)
+const storage = new URL(storageEndpoint)
 const domain = "print.example.org"
 const port = Number(process.argv[2])
 const upstream = `http://127.0.0.1:${port}`

@@ -4,14 +4,14 @@ set -euo pipefail
 export X_PRINTER_IMAGE=${1:?Pass the local Web image name}
 export COMPOSE_PROJECT_NAME="xp-smoke-$(openssl rand -hex 6)"
 export COMPOSE_FILE="docker-compose.yaml${2:+,$2}" COMPOSE_PATH_SEPARATOR=, COMPOSE_DISABLE_ENV_FILE=1
-export PULL_POLICY=never DOMAIN=localhost GATEWAY_SCHEME=https
+export PULL_POLICY=never APP_URL=https://localhost
 export HTTP_BIND=127.0.0.1: HTTPS_BIND=127.0.0.1:
-export ADMIN_USERNAME=smoke S3_ACCESS_KEY_ID=xprinter S3_BUCKET=smoke S3_REGION=us-east-1
-ADMIN_PASSWORD=$(openssl rand -hex 24)
+export S3_BUCKET=smoke
 BETTER_AUTH_SECRET=$(openssl rand -hex 32)
-DATABASE_URL="postgres://xprinter:test%40%3A%2F%25$(openssl rand -hex 24)@postgres:5432/xprinter"
+DATABASE_PASSWORD="test@:/%#$(openssl rand -hex 24)"
+DATABASE_URL="postgres://unused.invalid/ignored"
 S3_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
-export ADMIN_PASSWORD BETTER_AUTH_SECRET DATABASE_URL S3_SECRET_ACCESS_KEY
+export BETTER_AUTH_SECRET DATABASE_PASSWORD DATABASE_URL S3_SECRET_ACCESS_KEY
 
 cleanup() {
     if [[ $1 != 0 ]]; then docker compose logs --tail=30 | grep -v 'Setup code:' || true; fi

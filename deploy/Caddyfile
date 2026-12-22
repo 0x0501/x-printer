@@ -1,4 +1,4 @@
-{$GATEWAY_SCHEME:https}://{$DOMAIN} {
+{$SITE_ADDRESS} {
 	header {
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
