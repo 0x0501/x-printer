@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid
 } from "drizzle-orm/pg-core"
-import type { ColorMode, JobClient, JobState, Settings } from "@x-printer/shared"
+import type { ColorMode, Diagnostic, JobClient, JobState, Settings, printerFaults } from "@x-printer/shared"
 
 const instant = (name: string) => timestamp(name, { withTimezone: true })
 
@@ -46,6 +46,7 @@ export const printers = pgTable(
     name: text().notNull(),
     enabled: boolean().notNull().default(false),
     ready: boolean().notNull(),
+    fault: text().$type<(typeof printerFaults)[number]>(),
     color: boolean().notNull(),
     duplex: boolean().notNull(),
     seen: instant("seen").notNull(),
@@ -98,6 +99,8 @@ export const jobs = pgTable(
     pages: integer().notNull(),
     state: text().$type<JobState>().notNull(),
     attempt: integer().notNull().default(0),
+    failures: integer().notNull().default(0),
+    reprint: integer().notNull().default(0),
     lease: uuid(),
     deadline: instant("deadline"),
     leaseLimit: instant("lease_limit"),
@@ -125,8 +128,31 @@ export const jobs = pgTable(
     index("device_fifo")
       .on(table.deviceId, table.seq)
       .where(sql`${table.state} in ('queued','leased','printing','review')`),
-    uniqueIndex("one_active_per_client")
-      .on(table.deviceId)
+    index("printer_fifo")
+      .on(table.target, table.seq)
+      .where(sql`${table.state} in ('queued','leased','printing','review')`),
+    uniqueIndex("one_active_per_printer")
+      .on(table.target)
       .where(sql`${table.state} in ('leased','printing','review')`)
+  ]
+)
+
+export const diagnostics = pgTable(
+  "device_diagnostics",
+  {
+    deviceId: uuid("device_id")
+      .notNull()
+      .references(() => devices.id),
+    eventId: text("event_id").notNull(),
+    code: text().$type<Diagnostic["code"]>().notNull(),
+    job: text(),
+    status: integer(),
+    occurredAt: instant("occurred_at").notNull(),
+    receivedAt: instant("received_at").notNull().defaultNow()
+  },
+  table => [
+    unique("device_event_key").on(table.deviceId, table.eventId),
+    index("diagnostic_received").on(table.receivedAt),
+    index("device_received").on(table.deviceId, table.receivedAt)
   ]
 )

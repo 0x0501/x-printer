@@ -1,7 +1,7 @@
 import { drizzle } from "drizzle-orm/postgres-js"
 import postgres from "postgres"
 
-export { codes, devices, jobs, printers } from "./schema"
+export { codes, devices, diagnostics, jobs, printers } from "./schema"
 
 export function required(key: string) {
   const value = process.env[key]

@@ -1,5 +1,5 @@
 {
-  "id": "5c3c1afb-1cca-4910-ac11-2b5d3e971a82",
+  "id": "26ba89b5-5eb3-41f5-bf9b-ea81977c45b2",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -95,7 +95,7 @@
       "columns": {
         "id": {
           "name": "id",
-          "type": "text",
+          "type": "uuid",
           "primaryKey": true,
           "notNull": true
         },
@@ -128,19 +128,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": 0
-        },
-        "enabled": {
-          "name": "enabled",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "printers": {
-          "name": "printers",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
+          "default": 1
         },
         "seen": {
           "name": "seen",
@@ -185,6 +173,122 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.device_diagnostics": {
+      "name": "device_diagnostics",
+      "schema": "",
+      "columns": {
+        "device_id": {
+          "name": "device_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "job": {
+          "name": "job",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "received_at": {
+          "name": "received_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "diagnostic_received": {
+          "name": "diagnostic_received",
+          "columns": [
+            {
+              "expression": "received_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "device_received": {
+          "name": "device_received",
+          "columns": [
+            {
+              "expression": "device_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "received_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "device_diagnostics_device_id_devices_id_fk": {
+          "name": "device_diagnostics_device_id_devices_id_fk",
+          "tableFrom": "device_diagnostics",
+          "tableTo": "devices",
+          "columnsFrom": [
+            "device_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "device_event_key": {
+          "name": "device_event_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "device_id",
+            "event_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -254,6 +358,20 @@
           "notNull": true,
           "default": 0
         },
+        "failures": {
+          "name": "failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "reprint": {
+          "name": "reprint",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "lease": {
           "name": "lease",
           "type": "uuid",
@@ -274,27 +392,27 @@
         },
         "device_id": {
           "name": "device_id",
-          "type": "text",
+          "type": "uuid",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "printer": {
           "name": "printer",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "target": {
           "name": "target",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "destination": {
           "name": "destination",
           "type": "text",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "detail": {
           "name": "detail",
@@ -306,7 +424,7 @@
           "name": "client",
           "type": "jsonb",
           "primaryKey": false,
-          "notNull": false
+          "notNull": true
         },
         "finished_at": {
           "name": "finished_at",
@@ -361,11 +479,33 @@
           "method": "btree",
           "with": {}
         },
-        "one_active_per_client": {
-          "name": "one_active_per_client",
+        "printer_fifo": {
+          "name": "printer_fifo",
           "columns": [
             {
-              "expression": "device_id",
+              "expression": "target",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "seq",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"print_jobs\".\"state\" in ('queued','leased','printing','review')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "one_active_per_printer": {
+          "name": "one_active_per_printer",
+          "columns": [
+            {
+              "expression": "target",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -385,6 +525,19 @@
           "tableTo": "access_codes",
           "columnsFrom": [
             "access"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "print_jobs_device_fkey": {
+          "name": "print_jobs_device_fkey",
+          "tableFrom": "print_jobs",
+          "tableTo": "devices",
+          "columnsFrom": [
+            "device_id"
           ],
           "columnsTo": [
             "id"
@@ -448,7 +601,7 @@
         },
         "device_id": {
           "name": "device_id",
-          "type": "text",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         },
@@ -462,8 +615,7 @@
           "name": "name",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "''"
+          "notNull": true
         },
         "enabled": {
           "name": "enabled",
@@ -477,6 +629,12 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": true
+        },
+        "fault": {
+          "name": "fault",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "color": {
           "name": "color",
@@ -554,9 +712,9 @@
           "name": "printers_timeout_seconds_check",
           "value": "\"printers\".\"timeout_seconds\" between 20 and 3600"
         },
-        "printers_check": {
-          "name": "printers_check",
-          "value": "not \"printers\".\"enabled\" or length(trim(\"printers\".\"name\")) > 0"
+        "printer_name_required": {
+          "name": "printer_name_required",
+          "value": "length(trim(\"printers\".\"name\")) > 0"
         }
       },
       "isRLSEnabled": false

@@ -27,6 +27,31 @@ export function pageMargins(margin: Settings["margin"]): Margins {
 }
 
 export type Printer = { name: string; color: boolean; duplex: boolean }
+export const printerFaults = ["paper_out", "paper_jam", "offline", "attention"] as const
+export const diagnosticCodes = [
+  "crash",
+  "panic",
+  "storage",
+  "discovery",
+  "heartbeat",
+  "websocket",
+  "claim",
+  "download",
+  "invalid_pdf",
+  "approval",
+  "lease",
+  "printing",
+  "report",
+  "reconciliation"
+] as const
+export type Diagnostic = {
+  device: string
+  code: (typeof diagnosticCodes)[number]
+  job: string | null
+  status: number | null
+  occurredAt: string
+  receivedAt: string
+}
 export type Destination = Printer & { id: string }
 export type Access = {
   submissionScope: string
@@ -92,6 +117,7 @@ export type Dashboard = {
     deviceId: string
     enabled: boolean
     online: boolean
+    fault: (typeof printerFaults)[number] | null
     seen: string
     timeoutSeconds: number
   })[]
