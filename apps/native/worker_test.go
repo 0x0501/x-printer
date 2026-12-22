@@ -35,6 +35,7 @@ func testAPI(test *testing.T, profile config) *api {
 		test.Fatal(err)
 	}
 	test.Cleanup(server.files.CloseIdleConnections)
+	test.Cleanup(server.parts.CloseIdleConnections)
 	return server
 }
 

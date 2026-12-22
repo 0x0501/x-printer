@@ -450,6 +450,7 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 	}
 	defer server.client.CloseIdleConnections()
 	defer server.files.CloseIdleConnections()
+	defer server.parts.CloseIdleConnections()
 	if err := server.startSession(station.local); err != nil {
 		station.update(func(state *status) { state.StorageFailed = true })
 		return err

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,6 +72,7 @@ type api struct {
 	device, auth  string
 	client        http.Client
 	files         http.Client
+	parts         http.Client
 	wake          chan struct{}
 	notifications chan []byte
 	denied        chan struct{}
@@ -117,12 +117,25 @@ func newAPI(profile config) (*api, error) {
 	// A stalled HTTP/2 connection carrying a PDF must not block lease renewals.
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	files := http.Client{CheckRedirect: noRedirect}
+	parts := http.Client{CheckRedirect: noRedirect}
 	if transport, ok := http.DefaultTransport.(*http.Transport); ok {
 		files.Transport = transport.Clone()
+		// HTTP/2 streams on one TCP connection share the same loss and congestion.
+		// Keep the range pool separate from the initial GET and lease traffic.
+		ranges := transport.Clone()
+		ranges.Protocols = new(http.Protocols)
+		ranges.Protocols.SetHTTP1(true)
+		if ranges.TLSClientConfig != nil {
+			// Clone can inherit an already initialized HTTP/2 ALPN list.
+			ranges.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+		ranges.MaxConnsPerHost = parallelParts
+		ranges.MaxIdleConnsPerHost = parallelParts
+		parts.Transport = ranges
 	}
 	return &api{
 		base: base, device: strings.TrimSpace(profile.Device), auth: "Bearer " + strings.TrimSpace(profile.Token),
-		client: http.Client{CheckRedirect: noRedirect}, files: files,
+		client: http.Client{CheckRedirect: noRedirect}, files: files, parts: parts,
 		wake: make(chan struct{}, 1), notifications: make(chan []byte, 8),
 		denied: make(chan struct{}), resume: make(map[string]time.Time), lastIncident: make(map[string]time.Time),
 	}, nil
@@ -261,150 +274,6 @@ func (server *api) report(ctx context.Context, message event) error {
 		case server.notifications <- payload:
 		default:
 		}
-	}
-	return nil
-}
-
-func (server *api) download(ctx context.Context, item *job) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
-	defer cancel()
-	var pdf pdfDownload
-	for attempt := 0; ; attempt++ {
-		started := time.Now()
-		offset := pdf.data.Len()
-		err := server.fetchPDF(ctx, item, &pdf, attempt)
-		log.Printf("%s · PDF attempt %d · offset %d · buffered %d · %v", item.ID, attempt+1, offset, pdf.data.Len(), time.Since(started))
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if err == nil {
-			return pdf.data.Bytes(), nil
-		}
-		if errors.Is(err, errInvalidPDF) || errors.Is(err, errUnauthorized) {
-			return nil, err
-		}
-		var failure *responseError
-		if errors.As(err, &failure) && failure.status < 500 && failure.status != http.StatusTooManyRequests {
-			return nil, err
-		}
-		server.files.CloseIdleConnections()
-		// Preserve an incomplete transfer through two more reconnects before
-		// giving up the lease and losing the bytes already downloaded.
-		if attempt >= 4 || (attempt >= 2 && (!pdf.canResume() || failure != nil)) {
-			return nil, err
-		}
-		select {
-		case <-time.After(backoff(min(attempt, 1), err)):
-			server.note("download", item.ID, err)
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-
-const (
-	maxPDF       = 30 << 20
-	downloadIdle = 10 * time.Second
-)
-
-type pdfDownload struct {
-	data  bytes.Buffer
-	total int64
-}
-
-func (pdf *pdfDownload) canResume() bool {
-	return pdf.data.Len() > 0 && int64(pdf.data.Len()) < pdf.total
-}
-
-func (server *api) fetchPDF(ctx context.Context, item *job, pdf *pdfDownload, attempt int) error {
-	address, err := server.base.Parse(item.URL)
-	if err != nil || address.User != nil || address.Host == "" || (address.Scheme != "https" && (address.Scheme != "http" || server.base.Scheme == "https")) {
-		return errors.New("invalid PDF URL")
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
-	if err != nil {
-		return errors.New("invalid download request")
-	}
-	if address.Scheme == server.base.Scheme && address.Host == server.base.Host && address.RawQuery == "" {
-		req.Header.Set("Authorization", server.auth)
-	}
-	// Keep offsets in bytes of the original, SHA-256 pinned PDF.
-	req.Header.Set("Accept-Encoding", "identity")
-	offset := int64(pdf.data.Len())
-	resuming := pdf.canResume()
-	if resuming {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-	}
-	idle := time.AfterFunc(downloadIdle, cancel)
-	defer idle.Stop()
-	response, err := server.files.Do(req)
-	if err != nil {
-		return errors.New("PDF download failed")
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusUnauthorized && req.Header.Get("Authorization") != "" {
-		return server.revoke()
-	}
-	switch response.StatusCode {
-	case http.StatusOK:
-		// Some object stores ignore Range and send the whole object.
-		pdf.data.Reset()
-		pdf.total = response.ContentLength
-		if pdf.total > maxPDF {
-			return errInvalidPDF
-		}
-		if pdf.total > 0 {
-			pdf.data.Grow(int(pdf.total))
-		}
-	case http.StatusPartialContent:
-		expected := fmt.Sprintf("bytes %d-%d/%d", offset, pdf.total-1, pdf.total)
-		if !resuming || response.Header.Get("Content-Range") != expected ||
-			(response.ContentLength >= 0 && response.ContentLength != pdf.total-offset) {
-			pdf.data.Reset()
-			return errors.New("invalid PDF range")
-		}
-	case http.StatusRequestedRangeNotSatisfiable:
-		if resuming {
-			pdf.data.Reset()
-			return errors.New("PDF range rejected")
-		}
-		return responseFailure(response)
-	default:
-		return responseFailure(response)
-	}
-	idle.Reset(downloadIdle)
-	checkpoint := pdf.data.Len()
-	var chunk [32 << 10]byte
-	for {
-		n, err := response.Body.Read(chunk[:])
-		if n > 0 {
-			if pdf.data.Len()+n > maxPDF || (pdf.total >= 0 && int64(pdf.data.Len()+n) > pdf.total) {
-				return errInvalidPDF
-			}
-			pdf.data.Write(chunk[:n])
-			// On large, resumable files a trickle of bytes can consume the entire
-			// signed URL lifetime. Later attempts tolerate slow but steady links.
-			const progress = 256 << 10
-			if attempt >= 2 || pdf.total-int64(pdf.data.Len()) < progress || pdf.data.Len()-checkpoint >= progress {
-				idle.Reset(downloadIdle)
-				checkpoint = pdf.data.Len()
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return errors.New("PDF download interrupted")
-		}
-	}
-	data := pdf.data.Bytes()
-	if pdf.total >= 0 && int64(len(data)) != pdf.total {
-		return errors.New("PDF download interrupted")
-	}
-	if !bytes.HasPrefix(data, []byte("%PDF-")) || !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(data)), item.SHA256) {
-		return errInvalidPDF
 	}
 	return nil
 }
