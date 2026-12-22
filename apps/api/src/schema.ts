@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid
 } from "drizzle-orm/pg-core"
-import type { ColorMode, Diagnostic, JobClient, JobState, Settings, printerFaults } from "@x-printer/shared"
+import type { ApiKey, ColorMode, Diagnostic, JobClient, JobState, Settings, printerFaults } from "@x-printer/shared"
 
 const instant = (name: string) => timestamp(name, { withTimezone: true })
 
@@ -95,12 +95,49 @@ export const codes = pgTable(
   ]
 )
 
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: uuid().primaryKey(),
+    protocol: text().$type<ApiKey["protocol"]>().notNull(),
+    name: text().notNull(),
+    tokenHash: text("token_hash").unique(),
+    suffix: text().notNull(),
+    enabled: boolean().notNull(),
+    printerIds: uuid("printer_ids").array(),
+    startsAt: instant("starts_at").notNull(),
+    expiresAt: instant("expires_at")
+  },
+  table => [
+    check("api_key_protocol", sql`${table.protocol} in ('http', 'mcp')`),
+    check("api_key_validity", sql`${table.expiresAt} > ${table.startsAt}`),
+    check("api_key_printers", sql`cardinality(${table.printerIds}) > 0`)
+  ]
+)
+
+export const uploads = pgTable(
+  "api_uploads",
+  {
+    id: uuid().primaryKey(),
+    apiKeyId: uuid("api_key_id")
+      .notNull()
+      .references(() => apiKeys.id),
+    bytes: integer().notNull(),
+    pages: integer().notNull(),
+    expiresAt: instant("expires_at")
+      .notNull()
+      .default(sql`now() + interval '24 hours'`)
+  },
+  table => [index("upload_expiry").on(table.expiresAt)]
+)
+
 export const jobs = pgTable(
   "print_jobs",
   {
     seq: bigserial({ mode: "number" }).primaryKey(),
     id: text().notNull().unique("print_jobs_id_key"),
-    access: uuid().notNull(),
+    access: uuid(),
+    apiKeyId: uuid("api_key_id").references(() => apiKeys.id),
     submission: uuid().notNull().unique("print_jobs_submission_key"),
     objectKey: text("object_key").notNull(),
     sha256: text().notNull(),
@@ -124,12 +161,13 @@ export const jobs = pgTable(
   },
   table => [
     foreignKey({ name: "print_jobs_access_fkey", columns: [table.access], foreignColumns: [codes.id] }),
+    check("print_jobs_owner", sql`num_nonnulls(${table.access}, ${table.apiKeyId}) = 1`),
     foreignKey({ name: "print_jobs_device_fkey", columns: [table.deviceId], foreignColumns: [devices.id] }),
     foreignKey({ name: "print_jobs_target_fkey", columns: [table.target], foreignColumns: [printers.id] }),
     check("print_jobs_pages_check", sql`${table.pages} between 1 and 200`),
     check(
       "print_jobs_state_check",
-      sql`${table.state} in ('queued','leased','printing','review','completed','failed')`
+      sql`${table.state} in ('queued','leased','printing','review','completed','failed','cancelled')`
     ),
     index("print_fifo")
       .on(table.seq)

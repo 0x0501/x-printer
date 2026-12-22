@@ -96,12 +96,45 @@ export function Login({ done }: { done: () => Promise<unknown> }) {
   )
 }
 
-function printerLabel({ name, enabled, online }: Dashboard["printers"][number]) {
+export function printerLabel({ name, enabled, online }: Dashboard["printers"][number]) {
   if (!enabled) return `${name} · ${m.paused()}`
   return online ? name : `${name} · ${m.unavailable()}`
 }
 
 export type Change = (path: string, value: object, method?: string) => Promise<void>
+
+export function useValidity(entry: Pick<Code, "startsAt" | "expiresAt"> | null) {
+  const [startsAt, setStartsAt] = useState(() => new Date(entry?.startsAt ?? Math.floor(Date.now() / 60_000) * 60_000))
+  const [expiresAt, setExpiresAt] = useState(() => (entry?.expiresAt ? new Date(entry.expiresAt) : undefined))
+  return {
+    values: { startsAt: startsAt.toISOString(), expiresAt: expiresAt?.toISOString() ?? null },
+    invalid: expiresAt && expiresAt <= startsAt,
+    fields: (
+      <div className="field-pair">
+        <DateTimePicker id="startsAt" label={m.starts()} value={startsAt} onChange={setStartsAt} />
+        <DateTimePicker
+          id="expiresAt"
+          label={m.expires()}
+          value={expiresAt}
+          defaultDate={startsAt}
+          onChange={setExpiresAt}
+          onClear={() => setExpiresAt(undefined)}
+        />
+      </div>
+    )
+  }
+}
+
+export function AccessStatus({ entry, now }: { entry: Pick<Code, "enabled" | "startsAt" | "expiresAt">; now: number }) {
+  const state = !entry.enabled
+    ? "paused"
+    : Date.parse(entry.startsAt) > now
+      ? "scheduled"
+      : entry.expiresAt && Date.parse(entry.expiresAt) <= now
+        ? "ended"
+        : "enabled"
+  return <span className={`status ${state === "enabled" ? "good" : ""}`}>{m[state]()}</span>
+}
 
 export function CodeForm({
   code,
@@ -118,9 +151,7 @@ export function CodeForm({
   const [waiting, setWaiting] = useState(false)
   const [printerId, setPrinterId] = useState(code?.printerId ?? "all")
   const [colorMode, setColorMode] = useState<ColorMode>(code?.colorMode ?? "both")
-  const [startsAt, setStartsAt] = useState(() => new Date(code?.startsAt ?? Math.floor(Date.now() / 60_000) * 60_000))
-  const [expiresAt, setExpiresAt] = useState(() => (code?.expiresAt ? new Date(code.expiresAt) : undefined))
-  const invalidExpiry = expiresAt && expiresAt <= startsAt
+  const { values, fields, invalid: invalidExpiry } = useValidity(code)
   const selected = printers.find(printer => printer.id === printerId)
   const choices = printers
     .filter(printer => printer.enabled || printer.id === code?.printerId || printer.id === printerId)
@@ -136,8 +167,7 @@ export function CodeForm({
         {
           name: data.get("name"),
           enabled: code?.enabled ?? true,
-          startsAt: startsAt.toISOString(),
-          expiresAt: expiresAt?.toISOString() ?? null,
+          ...values,
           printerId: printerId === "all" ? null : printerId,
           colorMode
         },
@@ -205,17 +235,7 @@ export function CodeForm({
           </Select>
         </div>
       </div>
-      <div className="field-pair">
-        <DateTimePicker id="startsAt" label={m.starts()} value={startsAt} onChange={setStartsAt} />
-        <DateTimePicker
-          id="expiresAt"
-          label={m.expires()}
-          value={expiresAt}
-          defaultDate={startsAt}
-          onChange={setExpiresAt}
-          onClear={() => setExpiresAt(undefined)}
-        />
-      </div>
+      {fields}
       <ErrorText text={invalidExpiry ? m.invalid_expiry() : error} />
       <DialogFooter>
         <Button
@@ -255,14 +275,7 @@ export function CodeRow({
     queryFn: () => QRCode.toDataURL(code.url, { width: 640, margin: 4 }),
     staleTime: Infinity
   })
-  const state = !code.enabled
-    ? "paused"
-    : Date.parse(code.startsAt) > now
-      ? "scheduled"
-      : code.expiresAt && Date.parse(code.expiresAt) <= now
-        ? "ended"
-        : "enabled"
-  const status = <span className={`status ${state === "enabled" ? "good" : ""}`}>{m[state]()}</span>
+  const status = <AccessStatus entry={code} now={now} />
   return (
     <div className="code-row">
       {fallback}

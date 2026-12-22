@@ -1,5 +1,5 @@
 import { degrees, PDFDocument } from "pdf-lib"
-import { fit, type Sheet } from "@/document/paper"
+import { fitPage, type Sheet } from "@x-printer/shared/paper"
 import { renderPage, type FixedSource, type Source } from "@/document/source"
 
 export type Selection = {
@@ -55,15 +55,7 @@ async function vectorPdf(source: Extract<Source, { kind: "pdf" }>, selection: Se
     const target = output.addPage([sheet.width, sheet.height])
     if (!page.node.Contents()) continue
     const content = embedded[index++]
-    const sideways = angle % 180 !== 0
-    const box = sideways ? fit(sheet, content.height, content.width) : fit(sheet, content.width, content.height)
-    target.drawPage(content, {
-      x: box.x + (angle === 180 || angle === 270 ? box.width : 0),
-      y: box.y + (angle === 90 || angle === 180 ? box.height : 0),
-      width: sideways ? box.height : box.width,
-      height: sideways ? box.width : box.height,
-      rotate: degrees(-angle)
-    })
+    target.drawPage(content, { ...fitPage(sheet, content, angle), rotate: degrees(-angle) })
   }
   return output.save()
 }

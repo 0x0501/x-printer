@@ -14,3 +14,4 @@ const storage = {
 export const bucket = new S3Client(storage)
 export const downloads = new S3Client({ ...storage, endpoint: process.env.S3_PUBLIC_ENDPOINT || storage.endpoint })
 export const maxPdf = 30 * 1024 * 1024
+export const maxUploadBody = Math.ceil(maxPdf / 3) * 4 + 1024 * 1024

@@ -8,6 +8,7 @@ import { type ApiEnv, failure, HttpError, ok } from "@/api/http"
 import { adminRoutes } from "@/api/routes/admin"
 import { authRoutes, setupRoutes } from "@/api/routes/auth"
 import { deviceRoutes } from "@/api/routes/device"
+import { externalRoutes } from "@/api/routes/external"
 import { jobRoutes } from "@/api/routes/jobs"
 
 export function createApi(fonts: Awaited<ReturnType<typeof fontCatalogue>>) {
@@ -36,7 +37,11 @@ export function createApi(fonts: Awaited<ReturnType<typeof fontCatalogue>>) {
 
   api.use("*", async (context, next) => {
     const requestOrigin = context.req.header("origin")
-    if (requestOrigin !== undefined && requestOrigin !== origin && context.req.method !== "GET") {
+    if (
+      requestOrigin !== undefined &&
+      requestOrigin !== origin &&
+      (context.req.method !== "GET" || context.req.path === "/api/mcp")
+    ) {
       throw new HttpError(403, "origin")
     }
     await next()
@@ -51,6 +56,7 @@ export function createApi(fonts: Awaited<ReturnType<typeof fontCatalogue>>) {
   api.route("/cap", capRoutes)
   api.route("/admin", adminRoutes)
   api.route("/device", deviceRoutes)
+  api.route("/", externalRoutes)
   api.route("/", jobRoutes)
   return api
 }

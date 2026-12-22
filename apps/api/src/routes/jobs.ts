@@ -1,17 +1,16 @@
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { permitsJob, settingsSchema } from "@x-printer/shared"
 import { and, eq, gt, isNull, lte, or, sql } from "drizzle-orm"
 import { Hono } from "hono"
-import { PDFDocument } from "pdf-lib"
 import { z } from "zod"
 import { allowTracking, canTrack, verifyCap } from "@/api/cap"
 import { codes, db, jobs } from "@/api/db"
 import { type ApiEnv, getOnly, HttpError, idSchema, json } from "@/api/http"
 import { destination, onlinePrinters, status } from "@/api/queue"
-import { bucket, maxPdf } from "@/api/storage"
+import { maxPdf } from "@/api/storage"
+import { checksum, enqueue, readPdf } from "@/api/submission"
 import { jobClient } from "@/api/visitor"
-import { wake } from "@/api/websocket"
 
 async function access(request: Request, executor: Pick<typeof db, "select"> = db) {
   const id = z.uuid().safeParse(request.headers.get("x-print-access"))
@@ -80,7 +79,7 @@ jobRoutes.post("/jobs", async context => {
   const target = z.uuid().parse(request.headers.get("x-printer-id")).toLowerCase()
   const data = new Uint8Array(await request.arrayBuffer())
   if (data.length > maxPdf) throw new HttpError(413, "large")
-  const sha256 = createHash("sha256").update(data).digest("hex")
+  const sha256 = checksum(data)
   function replay(prior: typeof known | undefined) {
     if (
       !prior ||
@@ -98,59 +97,23 @@ jobRoutes.post("/jobs", async context => {
   }
   if (!permitsJob(code, target, settings)) throw new HttpError(403, "restricted")
   const selected = await db.transaction(tx => destination(tx, target, settings))
-  if (
-    request.headers.get("content-type") !== "application/pdf" ||
-    Buffer.from(data.subarray(0, 5)).toString() !== "%PDF-" ||
-    !/%%EOF\s*$/.test(Buffer.from(data.subarray(-1024)).toString("latin1"))
-  ) {
-    throw new HttpError(400, "pdf")
-  }
-  let pages: number
-  try {
-    const pdf = await PDFDocument.load(data, { throwOnInvalidObject: true, updateMetadata: false })
-    pages = pdf.getPages().length
-  } catch {
-    throw new HttpError(400, "pdf")
-  }
-  if (!pages || pages > 200 || pages * settings.copies > 500) throw new HttpError(400, "pages")
-  const id = randomBytes(8).toString("hex").toUpperCase()
-  const objectKey = `jobs/${crypto.randomUUID()}.pdf`
-  const file = bucket.file(objectKey)
-  await file.write(data, { type: "application/pdf" })
-  try {
-    const result = await db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${selected.deviceId}))`)
+  if (request.headers.get("content-type") !== "application/pdf") throw new HttpError(400, "pdf")
+  const pdf = await readPdf(data)
+  const result = await enqueue({
+    selected,
+    data,
+    sha256,
+    submission,
+    settings,
+    pages: pdf.getPageCount(),
+    client: jobClient(request.headers, context.env.source),
+    async authorize(tx) {
       const current = await access(request, tx)
       if (!permitsJob(current, target, settings)) throw new HttpError(403, "restricted")
-      const printer = await destination(tx, target, settings)
-      const [inserted] = await tx
-        .insert(jobs)
-        .values({
-          id,
-          submission,
-          access: code.id,
-          objectKey,
-          sha256,
-          settings,
-          pages,
-          state: "queued",
-          target,
-          destination: printer.name,
-          deviceId: printer.deviceId,
-          printer: printer.localName,
-          client: jobClient(request.headers, context.env.source)
-        })
-        .onConflictDoNothing({ target: jobs.submission })
-        .returning({ id: jobs.id })
-      if (inserted) return inserted
-      const [prior] = await tx.select(fields).from(jobs).where(eq(jobs.submission, submission))
-      return replay(prior)
-    })
-    if (result.id !== id) await file.delete()
-    else wake(selected.deviceId)
-    return json(await allowTracking(result.id))
-  } catch (error) {
-    if (error instanceof HttpError) await file.delete()
-    throw error
-  }
+      return { access: code.id }
+    }
+  })
+  if (result) return json(await allowTracking(result.id))
+  const [prior] = await db.select(fields).from(jobs).where(eq(jobs.submission, submission))
+  return json(await allowTracking(replay(prior).id))
 })

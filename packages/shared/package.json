@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./domain.ts",
+    "./paper": "./paper.ts",
     "./trueType": "./trueType.ts"
   },
   "dependencies": {

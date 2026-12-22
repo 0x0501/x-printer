@@ -29,6 +29,64 @@ If a submission loses its response, reopen the same print link in the same brows
 
 The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery. For a private origin behind Cloudflare, see [Worker and Tunnel setup](deploy/README.md#optional-cloudflare-worker-and-tunnel).
 
+## MCP and REST API
+
+Open **Admin → API keys** (`/admin?section=keys`) and select the **MCP** or **HTTP** tab. Each tab shows its own endpoint and keys. Choose **Create MCP key** or **Create HTTP key** and name the integration. Select individual printers to limit access to those printers, or check **Allow all printers** to include current and future printers automatically. Printing still requires an enabled, online printer.
+
+Set the start time and an optional expiration in local time. Leaving the expiration blank allows ongoing access. The menu on each key lets you edit permissions, disable, re-enable or permanently revoke it. Revoking a key leaves submitted jobs in the queue.
+
+Copy the token when it is issued. The server keeps its hash and the last six characters for identification. Use HTTPS and send `Authorization: Bearer <token>` on **every** request, including MCP discovery, initialization and notifications. HTTP and MCP keys are separate. A device token, print link or admin session cannot authorize these operations. A file or job belongs to the key that created it. Job lookup and cancellation also require current permission for the printer.
+
+Configure an MCP client with the Streamable HTTP URL `https://print.example.org/api/mcp` and the MCP bearer token. The same endpoint handles SDK v2 requests (`2026-07-28`, `server/discover`) and SDK v1 Streamable HTTP clients (`initialize`, including `2025-11-25`). Use the HTTP token with the REST base URL `https://print.example.org/api/v1`.
+
+| MCP tool | REST request relative to `/api/v1` | Input and result |
+| --- | --- | --- |
+| `list_printers` | `GET /printers` | Returns `printers` with the configured `name`, `id`, `color` and `duplex` for each authorized, enabled and online printer. |
+| `get_printer_status` | `GET /printers/{printer}` | Use the exact `printer` name, URL-encoded in the path. Returns `online`, `fault`, `seen` and capabilities. |
+| `upload_files` | `POST /files` | Send `{"files":[{"name":"report.pdf","data":"<base64>"}]}`. Returns `files` in order with `name`, `key`, `pages` and `expiresAt`. REST also accepts repeated multipart `files` fields. |
+| `print_files` | `POST /jobs` | Supply the chosen `printer`, ordered `fileKeys` and optional print settings. Returns one `id` for the merged job. |
+| `get_print_progress` | `GET /jobs/{id}` | Pass `id` to see `state`, `ahead`, `destination`, `pages`, `copies` and `createdAt`. |
+| `cancel_print` | `DELETE /jobs/{id}` | Pass `id`. Returns `cancelled` and `state`. Cancellation can stop `queued` and `leased` jobs until the server approves printing. |
+
+Always ask the user which printer to use if they have not chosen one, even when only one is available. An MCP client supporting form elicitation can present this choice directly. Other clients receive a prompt to ask and retry with the selected name. REST requires `printer`. Never automatically retry a job submission after losing its response. Check **Print history** first to prevent duplicate output.
+
+Uploads accept unencrypted PDFs, PNG, JPEG and WebP. The server decodes images up to 25 megapixels, converts them to PDF and stores the PDFs in private RustFS storage. Use raw Base64 without a data URL prefix. Upload keys expire after 24 hours. The server periodically deletes expired source files. Queued jobs use their own PDF. The input batch, converted batch and final job PDF are each limited to 30 MiB. Each input document and the combined document can contain up to 200 pages, with at most 500 printed pages including copies.
+
+### Example REST workflow
+
+Set `BASE` to the HTTP base URL and `HTTP_KEY` to the HTTP token. Check the available labels, then upload the files.
+
+```sh
+curl -fsS -H "Authorization: Bearer $HTTP_KEY" "$BASE/printers"
+curl -fsS -H "Authorization: Bearer $HTTP_KEY" "$BASE/files" \
+  -F 'files=@report.pdf' -F 'files=@photo.png'
+```
+
+Use the returned keys in the desired order. The same JSON object works as the MCP `print_files` arguments. The next request submits a real print job.
+
+```sh
+curl -fsS -H "Authorization: Bearer $HTTP_KEY" -H 'Content-Type: application/json' \
+  "$BASE/jobs" -d '{
+    "printer": "前台打印机",
+    "fileKeys": ["<report-key>", "<photo-key>"],
+    "range": "all",
+    "orientation": "landscape",
+    "copies": 1,
+    "paper": "A4"
+  }'
+```
+
+The four settings shown are the defaults. Page numbers run across the combined files starting at 1. `range` also accepts selections such as `1-3,5`. Use `portrait` for vertical printing, `1`–`99` copies, and `A3`, `A4`, `A5` or `Letter` paper. `color` and `duplex` default to `false` and require printer support when enabled. `margin` defaults to `0` and accepts 0–50 mm uniformly or `{ "top": 5, "right": 5, "bottom": 5, "left": 5 }`.
+
+Set `JOB_ID` to the returned `id` and check progress. Use the second command only when cancellation is intended.
+
+```sh
+curl -fsS -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs/$JOB_ID"
+curl -fsS -X DELETE -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs/$JOB_ID"
+```
+
+`printing`, `review`, `completed` and `failed` jobs cannot be cancelled by the caller. A `review` job needs administrator confirmation. An already cancelled job returns `cancelled: true`. REST errors include an `error` code. Check `401` for a missing or inactive key, `404` for unavailable resources, `409` for incompatible or changed printers, `413` for size limits and `415` for unsupported files. MCP tools report execution failures with `isError`.
+
 ## Project layout
 
 | Path | Contents |
@@ -190,6 +248,7 @@ bun run check
 bun run fmt:check
 bun run lint
 bun run e2e
+bun run e2e --external
 bun run e2e --access
 bun run e2e --edge
 bun run e2e:native
@@ -202,7 +261,7 @@ go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
 
-Run `bun run e2e --access` to verify Cap, administrator sign-in limits, job lookup and automatic tracking with the simulator. Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-language runs, selected-page subsetting, PDF-only uploads and simulator output.
+Run `bun run e2e --external` to verify API key management, both MCP revisions, REST, RustFS, printer isolation, cancellation and simulator output. Run `bun run e2e --access` to verify Cap, administrator sign-in limits, job lookup and automatic tracking with the simulator. Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-language runs, selected-page subsetting, PDF-only uploads and simulator output.
 
 `apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks device registration, token rotation and revocation, HTTP and WebSocket isolation, keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
 

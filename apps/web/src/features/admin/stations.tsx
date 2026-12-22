@@ -232,16 +232,28 @@ export function Stations({
 
 type Credential = { id: string; token: string }
 
-function IssuedKey({ credential, close }: { credential: Credential; close: () => void }) {
+export function IssuedKey({
+  credential,
+  close,
+  title = m.device_key(),
+  description = m.key_once(),
+  url = location.origin
+}: {
+  credential: Credential
+  close: () => void
+  title?: string
+  description?: string
+  url?: string
+}) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{m.device_key()}</DialogTitle>
-        <DialogDescription>{m.key_once()}</DialogDescription>
+        <DialogTitle>{title}</DialogTitle>
+        <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       {[
-        [m.server_url(), location.origin],
-        [m.device_key(), credential.token]
+        [m.server_url(), url],
+        [title, credential.token]
       ].map(([label, value]) => (
         <div key={label} className="grid min-w-0 gap-2">
           <span className="text-[13px] font-medium">{label}</span>

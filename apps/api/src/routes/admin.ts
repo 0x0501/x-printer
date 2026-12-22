@@ -2,6 +2,7 @@ import { colorModes } from "@x-printer/shared"
 import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import { z } from "zod"
+import { createApiKey, listApiKeys, updateApiKey } from "@/api/api-keys"
 import { isAdmin, origin } from "@/api/auth"
 import { searchDiagnostics } from "@/api/diagnostics"
 import { codes, db, devices, jobs, printers as registry } from "@/api/db"
@@ -60,19 +61,30 @@ adminRoutes.use("*", async (context, next) => {
 })
 
 adminRoutes.get("/", async () => {
-  const [allCodes, allStations, printers, queue] = await Promise.all([
+  const [allCodes, allStations, printers, queue, apiKeys] = await Promise.all([
     db.select().from(codes).where(isNull(codes.deletedAt)).orderBy(desc(codes.startsAt)),
     stations(),
     catalog(),
-    printQueue()
+    printQueue(),
+    listApiKeys()
   ])
   return json({
     codes: allCodes.map(code => ({ ...code, url: `${origin}/#access=${code.id}` })),
+    apiKeys,
     stations: allStations,
     printers,
     jobs: queue
   })
 })
+
+adminRoutes.post("/keys", async context => json(await createApiKey(await context.req.raw.json()), 201))
+
+for (const method of ["PUT", "PATCH", "DELETE"] as const) {
+  adminRoutes.on(method, "/keys/:id", async context => {
+    await updateApiKey(context.req.param("id"), method, method === "DELETE" ? undefined : await context.req.raw.json())
+    return ok()
+  })
+}
 
 adminRoutes.get("/diagnostics", async context => json(await searchDiagnostics(context.req.query("q") ?? "")))
 

@@ -22,13 +22,15 @@ import type { Access, JobHistory, JobRecord } from "@x-printer/shared"
 import zh from "@/web/messages/zh.json"
 import en from "@/web/messages/en.json"
 import { buildDesktop, desktop, folder, nativeExecutable } from "@/web/e2e/desktop"
+import { checkExternalPrinting } from "@/web/e2e/external"
 import { databaseUrl } from "@/api/db"
 import { bucket as storage, storageEndpoint } from "@/api/storage"
 import { fontTables, type FontInfo } from "@x-printer/shared/trueType"
 import { fontCatalogue } from "@x-printer/api/fonts"
 
 const windowsQueues = process.argv.includes("--native")
-const setupOnly = process.argv.includes("--setup")
+const externalOnly = process.argv.includes("--external")
+const setupOnly = process.argv.includes("--setup") || externalOnly
 await mkdir(folder, { recursive: true })
 const unique = `xp_test_${crypto.randomUUID().replaceAll("-", "")}`
 const dbUrl = new URL(databaseUrl)
@@ -52,7 +54,7 @@ const env = {
   AGENT_BROWSER_SESSION: unique,
   BEHIND_CADDY: "false"
 }
-if (!setupOnly && !process.argv.includes("--editor")) await buildDesktop()
+if (externalOnly || (!setupOnly && !process.argv.includes("--editor"))) await buildDesktop()
 const executable = resolve("../../node_modules/.bin/agent-browser" + (process.platform === "win32" ? ".exe" : ""))
 function browser(...args: string[]) {
   const child = Bun.spawnSync([executable, "--json", ...args], { env, stderr: "pipe" })
@@ -165,7 +167,12 @@ function checkLayout(name: string) {
       const mobile = innerWidth <= 680
       const target = mobile ? 44 : 32
       const minimum = 32
-      if (node.matches('[role=radio]')) {
+      if (node.matches('[role=tab]')) {
+        const title = node.innerText.trim()
+        return title && width >= target && height >= target && node.scrollWidth <= width && node.scrollHeight <= height
+          ? [] : [{ title, width, height }]
+      }
+      if (node.matches('[role=radio], [role=checkbox]')) {
         return label && width === 16 && height === 16 && node.labels[0].offsetHeight >= target ? [] : [{ label, width, height }]
       }
       if (node.matches('[role=combobox], [data-slot=date-trigger]')) {
@@ -1146,7 +1153,7 @@ async function checkDeviceAccess() {
   await text(zh.no_stations)
   assert.deepEqual(
     evaluate("Array.from(document.querySelectorAll('.admin-nav nav a'), item => item.dataset.section)"),
-    ["codes", "printers", "queue", "history", "logs"]
+    ["codes", "printers", "keys", "queue", "history", "logs"]
   )
   assert.equal(evaluate("location.search"), "?section=printers")
   const dialog = "[role=dialog]"
@@ -3022,6 +3029,193 @@ async function checkApplication() {
   console.log("PASS admin access, QR revocation, job lookup, polling, language and mobile layout")
 }
 
+function checkKeyTab(protocol: "MCP" | "HTTP") {
+  const action = zh.create_api_key.replace("{protocol}", protocol)
+  waitAction(action)
+  assert.deepEqual(
+    evaluate(`({
+      selected: Array.from(document.querySelectorAll('[role=tab][aria-selected=true]'), tab => tab.innerText),
+      panels: Array.from(document.querySelectorAll('[role=tabpanel]')).filter(panel => panel.getClientRects().length).length,
+      endpoints: Array.from(document.querySelectorAll('[role=tabpanel] .admin-title code'), code => code.innerText),
+      actions: Array.from(document.querySelectorAll('[role=tabpanel] .admin-title button[data-size=sm]'), button => button.ariaLabel),
+      keys: Array.from(document.querySelectorAll('.key-row strong'), key => key.innerText).sort()
+    })`),
+    {
+      selected: [protocol],
+      panels: 1,
+      endpoints: [`${origin}/api/${protocol === "MCP" ? "mcp" : "v1"}`],
+      actions: [action],
+      keys: protocol === "MCP" ? ["Front desk"] : ["HTTP", "HTTP", "HTTP", "Other"]
+    }
+  )
+}
+
+async function checkApiKeys() {
+  const create = (path: string, data: object) =>
+    evaluate(`fetch('/api/admin/${path}', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(${JSON.stringify(data)}) }).then(response => response.json())`)
+  const allowAll = "fieldset > div > label [role=checkbox]"
+  const firstPrinter = "fieldset [data-slot=scroll-area] label:first-child [role=checkbox]"
+  const secondPrinter = "fieldset [data-slot=scroll-area] label:nth-child(2) [role=checkbox]"
+  const checkPrinterRows = (height: number) => {
+    assert.deepEqual(evaluate("Array.from(document.querySelectorAll('fieldset label'), row => row.offsetHeight)"), [
+      height,
+      height,
+      height
+    ])
+    assert.equal(
+      evaluate("document.querySelector('fieldset [data-slot=scroll-area-viewport]').offsetHeight"),
+      height * 2
+    )
+  }
+  const issue = async (protocol: "HTTP" | "MCP", name: string) => {
+    const newKey = zh.create_api_key.replace("{protocol}", protocol)
+    waitAction(newKey)
+    click(newKey)
+    browser("wait", "input[name=name]")
+    browser("fill", "input[name=name]", name)
+    assert(evaluate("document.querySelector('button[type=submit]').disabled"))
+    if (protocol === "HTTP") await text(zh.api_key_no_printers)
+    browser("click", protocol === "HTTP" ? allowAll : firstPrinter)
+    checkLayout(protocol === "HTTP" ? "key-form-all-empty" : "key-form")
+    if (protocol === "MCP") {
+      checkPrinterRows(36)
+      browser("set", "viewport", "360", "780")
+      checkLayout("key-form-mobile")
+      checkPrinterRows(44)
+      browser("set", "viewport", "1280", "800")
+    }
+    click(zh.issue_key)
+    await text(zh.api_key_once)
+    const [url, token] = evaluate("Array.from(document.querySelectorAll('[role=dialog] input'), input => input.value)")
+    assert.equal(url, `${origin}/api/${protocol === "HTTP" ? "v1" : "mcp"}`)
+    assert.match(token, new RegExp(`^xp_${protocol.toLowerCase()}_[A-Za-z0-9_-]{43}$`))
+    click(zh.step_done)
+    await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Key did not close")
+    return token as string
+  }
+  section("keys")
+  browser("wait", "[role=tab][aria-selected=false]")
+  browser("click", "[role=tab][aria-selected=false]")
+  const other = await issue("HTTP", "Other")
+  await text(zh.all_printers)
+  const station = create("devices", { remark: "Office" })
+  const printer = "前台打印机"
+  tokens.set(unique, station.token)
+  stationIds.set(unique, station.id)
+  assert(
+    (
+      await device("heartbeat", {
+        deviceId: unique,
+        enabled: true,
+        printers: [
+          { name: simulatorName, color: true, duplex: true },
+          { name: "Z", color: false, duplex: false }
+        ]
+      })
+    ).ok
+  )
+  await database`UPDATE printers SET enabled=true, timeout_seconds=3600,
+    name=CASE WHEN local_name=${simulatorName} THEN ${printer} ELSE 'Private' END`
+  const [{ id: printerId }] = await database`SELECT id FROM printers WHERE name=${printer}`
+  browser("reload")
+  const token = await issue("MCP", "Front desk")
+  const [{ id, token_hash: hash }] = await database`SELECT id, token_hash FROM api_keys WHERE protocol='mcp'`
+  const summary = evaluate("fetch('/api/admin').then(response => response.text())")
+  assert(!summary.includes(token) && !summary.includes(hash))
+  assert.equal(hash, new Bun.CryptoHasher("sha256").update(token).digest("hex"))
+  const settings = {
+    protocol: "http",
+    name: "HTTP",
+    enabled: true,
+    printerIds: [printerId],
+    expiresAt: null,
+    startsAt: new Date(Date.now() - 60_000).toISOString()
+  }
+  for (const printerIds of [[], undefined, [printerId, printerId]]) {
+    assert.equal(create("keys", { ...settings, printerIds }).error, "invalid")
+  }
+  const http = create("keys", settings)
+  const expired = create("keys", { ...settings, expiresAt: new Date(Date.now() - 1000).toISOString() })
+  const future = create("keys", { ...settings, startsAt: new Date(Date.now() + 3600_000).toISOString() })
+  for (const denied of [expired, future]) {
+    assert(denied.token)
+    assert.equal(
+      (await fetch(`${origin}/api/v1/printers`, { headers: { authorization: `Bearer ${denied.token}` } })).status,
+      401
+    )
+  }
+  const printId = await checkExternalPrinting(origin, database, printer, {
+    mcp: token,
+    http: http.token,
+    other,
+    device: station.token,
+    deviceId: unique,
+    simulatorName
+  })
+  await printNext(unique, printId)
+  browser("reload")
+  await text("Front desk")
+  checkKeyTab("MCP")
+  checkLayout("api-keys")
+  browser("focus", "[role=tab][aria-selected=true]")
+  browser("press", "ArrowRight")
+  checkKeyTab("HTTP")
+  checkLayout("api-keys-http")
+  browser("set", "viewport", "360", "780")
+  checkLayout("api-keys-http-mobile")
+  browser("click", "[role=tab][aria-selected=false]")
+  checkKeyTab("MCP")
+  checkLayout("api-keys-mobile")
+  await changeLanguage("en")
+  browser("set", "viewport", "320", "640")
+  checkLayout("api-keys-en-small")
+  await changeLanguage("zh")
+  browser("set", "viewport", "1280", "800")
+  const actions = "[role=tabpanel] .key-row [aria-haspopup=menu]"
+  const probe = () => fetch(`${origin}/api/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}` } })
+  for (const enabled of [false, true]) {
+    browser("click", actions)
+    click(enabled ? zh.enable : zh.disable)
+    await menuClosed()
+    await until(
+      () =>
+        evaluate(`document.querySelector('[role=tabpanel] .status').textContent`) ===
+        (enabled ? zh.enabled : zh.paused),
+      "Key toggle failed"
+    )
+    assert.equal((await probe()).status === 401, !enabled)
+  }
+  browser("click", actions)
+  click(zh.edit)
+  browser("wait", secondPrinter)
+  browser("click", allowAll)
+  browser("wait", `${secondPrinter}:disabled[aria-checked=true]`)
+  checkLayout("key-form-all")
+  click(zh.save)
+  await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Edit did not close")
+  await text(zh.all_printers)
+  assert.equal((await database`SELECT printer_ids FROM api_keys WHERE id=${id}`)[0].printer_ids, null)
+  browser("click", actions)
+  click(zh.edit)
+  browser("wait", `${allowAll}[aria-checked=true]`)
+  browser("click", allowAll)
+  assert(evaluate("document.querySelector('button[type=submit]').disabled"))
+  browser("click", firstPrinter)
+  browser("click", secondPrinter)
+  click(zh.save)
+  await text("Private")
+  await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Edit did not close")
+  assert.equal((await database`SELECT cardinality(printer_ids) AS count FROM api_keys WHERE id=${id}`)[0].count, 2)
+  browser("click", actions)
+  click(zh.api_key_delete)
+  await text(zh.api_key_delete_warning)
+  browser("click", "[role=dialog] button[type=submit]")
+  await text(zh.api_key_empty.replace("{protocol}", "MCP"))
+  assert.equal((await probe()).status, 401)
+  console.log("PASS MCP and HTTP tabs, admin key creation, isolation, time windows, editing, revocation and deletion")
+}
+
 function launchTestServer() {
   return Bun.spawn([process.execPath, "e2e/server.ts"], {
     env,
@@ -3051,6 +3245,7 @@ try {
     await submitLogin()
     waitAction(zh.new_code)
     console.log("PASS login after setup")
+    if (externalOnly) await checkApiKeys()
   } else if (process.argv.includes("--edge") || process.argv.includes("--access")) {
     await checkEdge()
   } else if (process.argv.includes("--editor")) {
@@ -3086,6 +3281,7 @@ try {
   await server.exited
   try {
     for (const row of await database`SELECT object_key FROM print_jobs`) await storage.file(row.object_key).delete()
+    for (const row of await database`SELECT id FROM api_uploads`) await storage.file(`uploads/${row.id}.pdf`).delete()
   } finally {
     await database.end()
     await admin`DROP DATABASE ${admin(unique)} WITH (FORCE)`

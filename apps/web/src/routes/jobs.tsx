@@ -23,6 +23,7 @@ const icons = {
   leased: Download,
   printing: Printer,
   completed: CircleCheck,
+  cancelled: CircleAlert,
   failed: CircleAlert,
   review: CircleAlert
 }
@@ -33,13 +34,15 @@ function Receipt({ job, locale }: { job: Status; locale: Locale }) {
   const note =
     job.state === "completed"
       ? m.done()
-      : job.state === "failed"
-        ? m.job_failed()
-        : job.state === "review"
-          ? m.job_review()
-          : job.state === "queued"
-            ? m.ahead({ count: job.ahead })
-            : m.keep()
+      : job.state === "cancelled"
+        ? m.job_cancelled()
+        : job.state === "failed"
+          ? m.job_failed()
+          : job.state === "review"
+            ? m.job_review()
+            : job.state === "queued"
+              ? m.ahead({ count: job.ahead })
+              : m.keep()
   return (
     <section className="result" data-state={job.state} role="status" aria-live="polite">
       <div className="receipt-title" key={job.state}>
@@ -129,7 +132,7 @@ function JobLookup({ id }: { id: string }) {
     staleTime: query => (query.state.data && "state" in query.state.data ? 2500 : 0),
     refetchInterval: query => {
       const result = query.state.data
-      return result && "state" in result && ["completed", "failed"].includes(result.state) ? false : 2500
+      return result && "state" in result && ["completed", "failed", "cancelled"].includes(result.state) ? false : 2500
     },
     gcTime: 0
   })

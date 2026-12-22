@@ -68,6 +68,8 @@ export function explain(error: unknown) {
         return m.no_job()
       case "code_missing":
         return m.code_missing()
+      case "key_missing":
+        return m.key_missing()
       case "stale":
         return m.stale()
       case "invalid":

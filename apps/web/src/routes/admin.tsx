@@ -4,6 +4,7 @@ import {
   Activity,
   Check,
   History,
+  KeyRound,
   ListChecks,
   LogOut,
   Plus,
@@ -21,6 +22,7 @@ import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
 import { CodeForm, CodeRow, Login, type Change } from "@/features/admin/forms"
+import { ApiKeyForm, ApiKeys, type KeyEdit } from "@/features/admin/api-keys"
 import { Diagnostics } from "@/features/admin/diagnostics"
 import { JobList, PrintHistory } from "@/features/admin/jobs"
 import type { RowAction } from "@/features/admin/row-actions"
@@ -28,10 +30,11 @@ import { StationForm, Stations, type StationEdit } from "@/features/admin/statio
 import { ApiError, explain, post, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 
-type Section = "codes" | "printers" | "queue" | "history" | "logs"
+type Section = "codes" | "printers" | "queue" | "history" | "logs" | "keys"
 export const Route = createFileRoute("/admin")({
   validateSearch: (search): { section?: Section } =>
     search.section === "printers" ||
+    search.section === "keys" ||
     search.section === "queue" ||
     search.section === "history" ||
     search.section === "logs"
@@ -42,6 +45,7 @@ export const Route = createFileRoute("/admin")({
 
 type Edit =
   | StationEdit
+  | KeyEdit
   | { kind: "code"; code: Code | null }
   | { kind: "delete-code"; code: Code }
   | { kind: "job"; job: Dashboard["jobs"][number]; state: "queued" | "completed" | "failed"; label: string }
@@ -132,6 +136,7 @@ function Admin() {
   const sections = [
     { name: "codes", title: m.codes(), short: m.links_nav(), icon: QrCode },
     { name: "printers", title: m.devices(), short: m.device_nav(), icon: Printer },
+    { name: "keys", title: m.api_keys(), short: m.keys_nav(), icon: KeyRound },
     { name: "queue", title: m.queue(), short: m.queue_nav(), icon: ListChecks },
     { name: "history", title: m.history(), short: m.history_nav(), icon: History },
     { name: "logs", title: m.diagnostics(), short: m.logs_nav(), icon: Activity }
@@ -184,6 +189,16 @@ function Admin() {
           )}
         </div>
         <ErrorText text={error && !open ? explain(error) : undefined} />
+        {section === "keys" && (
+          <ApiKeys
+            apiKeys={dashboard.data.apiKeys}
+            printers={printers}
+            now={dashboard.dataUpdatedAt}
+            edit={setEditing}
+            saving={saving}
+            change={(path, values, method) => change(path, values, method).catch(setError)}
+          />
+        )}
         {section === "printers" && (
           <Stations
             stations={stations}
@@ -224,7 +239,7 @@ function Admin() {
       <Dialog
         open={open}
         onOpenChange={next => {
-          if (editing?.kind === "delete-code") {
+          if (editing?.kind === "delete-code" || editing?.kind === "key") {
             if (saving) return
             setError(undefined)
           }
@@ -233,7 +248,9 @@ function Admin() {
       >
         <DialogContent
           showCloseButton={
-            editing?.kind !== "delete-code" && !(editing?.kind === "station" && editing.action === "delete")
+            editing?.kind !== "delete-code" &&
+            !(editing?.kind === "station" && editing.action === "delete") &&
+            !(editing?.kind === "key" && editing.remove)
           }
           onCloseAutoFocus={event => {
             const target = returnFocus.current?.isConnected ? returnFocus.current : createButton.current
@@ -277,6 +294,16 @@ function Admin() {
             </>
           )}
           {editing?.kind === "station" && <StationForm edit={editing} close={close} refresh={refresh} />}
+          {editing?.kind === "key" && (
+            <ApiKeyForm
+              edit={editing}
+              printers={printers}
+              close={close}
+              refresh={refresh}
+              saving={saving}
+              setSaving={setSaving}
+            />
+          )}
           {editing?.kind === "job" && (
             <>
               <DialogTitle>

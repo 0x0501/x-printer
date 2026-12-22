@@ -6,8 +6,9 @@ import { purgeDiagnostics } from "@/api/diagnostics"
 import { fontCatalogue } from "@/api/fonts"
 import { failure } from "@/api/http"
 import { migrateDatabase } from "@/api/migrate"
+import { purgeUploads } from "@/api/print-files"
 import { reap } from "@/api/queue"
-import { maxPdf } from "@/api/storage"
+import { maxUploadBody } from "@/api/storage"
 import { visitor } from "@/api/visitor"
 import { wake } from "@/api/websocket"
 
@@ -23,13 +24,13 @@ export async function serve({ port, hostname, fallback }: ServerOptions) {
   const code = await setupCode()
   if (code) console.log(`X Printer setup: ${origin}/setup\nSetup code: ${code}`)
   const api = createApi(fonts)
-  const purge = () => void purgeDiagnostics().catch(failure)
+  const purge = () => void Promise.all([purgeDiagnostics(), purgeUploads()]).catch(failure)
   purge()
   setInterval(purge, 3600_000).unref()
   const server = Bun.serve<BunWebSocketData>({
     port,
     hostname,
-    maxRequestBodySize: maxPdf,
+    maxRequestBodySize: maxUploadBody,
     websocket: { ...websocket, maxPayloadLength: 8192 },
     async fetch(request, server) {
       try {

@@ -7,17 +7,18 @@ export type PrintPolicy = { printerId: string | null; colorMode: ColorMode }
 export const maxMargin = 50
 const distance = z.int().min(0).max(maxMargin)
 const margins = z.strictObject({ top: distance, right: distance, bottom: distance, left: distance })
-export const settingsSchema = z
-  .strictObject({
-    kind: z.enum(["docx", "image", "pdf"]),
-    paper: z.enum(papers),
-    orientation: z.enum(["portrait", "landscape"]),
-    color: z.boolean(),
-    copies: z.int().min(1).max(99),
-    duplex: z.boolean(),
-    margin: z.union([distance, margins])
-  })
-  .refine(value => value.kind === "docx" || (!value.duplex && value.copies === 1 && value.margin === 0))
+export const printSettings = z.strictObject({
+  kind: z.enum(["docx", "image", "pdf"]),
+  paper: z.enum(papers),
+  orientation: z.enum(["portrait", "landscape"]),
+  color: z.boolean(),
+  copies: z.int().min(1).max(99),
+  duplex: z.boolean(),
+  margin: z.union([distance, margins])
+})
+export const settingsSchema = printSettings.refine(
+  value => value.kind === "docx" || (!value.duplex && value.copies === 1 && value.margin === 0)
+)
 
 export type Settings = z.infer<typeof settingsSchema>
 export type Margins = z.infer<typeof margins>
@@ -69,7 +70,12 @@ export type Code = PrintPolicy & {
   expiresAt: string | null
   url: string
 }
-export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed"
+export type ApiKey = Pick<Code, "id" | "name" | "enabled" | "startsAt" | "expiresAt"> & {
+  protocol: "http" | "mcp"
+  printerIds: string[] | null
+  suffix: string
+}
+export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed" | "cancelled"
 export type JobTracking = { id: string; trackingToken: string }
 export type Status = {
   id: string
@@ -111,6 +117,7 @@ export type JobRecord = {
 }
 export type JobHistory = { jobs: JobRecord[]; next: number | null }
 export type Dashboard = {
+  apiKeys: ApiKey[]
   codes: Code[]
   stations: Station[]
   printers: (Destination & {

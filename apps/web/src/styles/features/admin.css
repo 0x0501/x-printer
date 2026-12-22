@@ -257,6 +257,10 @@
 .code-row .row-actions {
   grid-area: actions;
 }
+.code-row.key-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name actions";
+}
 
 .device,
 .code-form {
@@ -436,7 +440,15 @@
     line-height: 16px;
   }
 }
-@media (max-width: 480px) {
+@media (max-width: 850px) {
+  .admin-nav .nav-title {
+    display: none;
+  }
+  .admin-nav .nav-short {
+    display: inline;
+  }
+}
+@media (max-width: 520px) {
   .admin-nav {
     padding-inline: var(--field-gap);
   }
@@ -448,16 +460,14 @@
     white-space: nowrap;
     min-width: var(--button-target);
   }
-  .admin-nav .nav-title {
-    display: none;
-  }
-  .admin-nav .nav-short {
-    display: inline;
-  }
 }
 @media (max-width: 379px) {
   .admin-nav a {
-    padding-inline: var(--spacing);
+    min-width: 0;
+    padding-inline: 2px;
     font-size: 12px;
+  }
+  .admin-nav nav {
+    margin-right: 0;
   }
 }

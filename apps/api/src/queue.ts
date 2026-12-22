@@ -1,4 +1,5 @@
 import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm"
+import type { Grant } from "@/api/api-keys"
 import { z } from "zod"
 import { compatible, printerFaults, type JobState, type PrintPolicy } from "@x-printer/shared"
 import { db, devices, jobs, printers } from "@/api/db"
@@ -38,7 +39,7 @@ export const eventSchema = claimSchema.extend({
 })
 type Job = typeof jobs.$inferSelect
 type Event = z.infer<typeof eventSchema>
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
+export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
 const recent = sql<boolean>`${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
 const live = sql<boolean>`${printers.ready} AND ${recent}`
@@ -163,7 +164,11 @@ export function catalog() {
     .orderBy(printers.deviceId, printers.localName)
 }
 
-export function onlinePrinters({ printerId, colorMode }: PrintPolicy) {
+function allowedPrinter(column: typeof printers.id | typeof jobs.target, ids: Grant["printerIds"]) {
+  return ids === null ? undefined : inArray(column, ids)
+}
+
+export function onlinePrinters({ printerId, colorMode }: PrintPolicy, allowed: Grant["printerIds"] = null) {
   return db
     .select({
       id: printers.id,
@@ -176,11 +181,30 @@ export function onlinePrinters({ printerId, colorMode }: PrintPolicy) {
     .where(
       and(
         available,
+        allowedPrinter(printers.id, allowed),
         printerId === null ? undefined : eq(printers.id, printerId),
         colorMode === "color" ? eq(printers.color, true) : undefined
       )
     )
     .orderBy(printers.name)
+}
+
+export async function printerStatus(key: Grant, name: string) {
+  const [printer] = await db
+    .select({
+      id: printers.id,
+      name: printers.name,
+      online: live,
+      fault: sql<string | null>`case when ${recent} then ${printers.fault} end`,
+      color: printers.color,
+      duplex: printers.duplex,
+      seen: printers.seen
+    })
+    .from(printers)
+    .innerJoin(devices, owner)
+    .where(and(allowedPrinter(printers.id, key.printerIds), eq(printers.name, name), eq(printers.enabled, true)))
+  if (!printer) throw new HttpError(404, "printer_missing")
+  return printer
 }
 
 export async function destination(tx: Transaction, id: string, settings: Job["settings"]) {
@@ -356,8 +380,28 @@ export async function resolve(id: string, attempt: number, state: "completed" | 
   if (!rows.length) throw new HttpError(409, "stale")
 }
 
-export async function status(id: string) {
-  const [job] = await db.select().from(jobs).where(eq(jobs.id, id))
+function ownedJob(id: string, key?: Grant) {
+  return and(
+    eq(jobs.id, id),
+    key ? and(eq(jobs.apiKeyId, key.id), allowedPrinter(jobs.target, key.printerIds)) : isNull(jobs.apiKeyId)
+  )
+}
+
+export async function cancelJob(tx: Transaction, id: string, key: Grant) {
+  const owned = ownedJob(id, key)
+  const [cancelled] = await tx
+    .update(jobs)
+    .set({ state: "cancelled", finishedAt: sql`clock_timestamp()`, lease: null, deadline: null, leaseLimit: null })
+    .where(and(owned, inArray(jobs.state, ["queued", "leased"])))
+    .returning({ deviceId: jobs.deviceId, state: jobs.state })
+  if (cancelled) return cancelled
+  const [current] = await tx.select({ state: jobs.state }).from(jobs).where(owned)
+  if (!current) throw new HttpError(404, "missing")
+  return { deviceId: null, state: current.state }
+}
+
+export async function status(id: string, key?: Grant) {
+  const [job] = await db.select().from(jobs).where(ownedJob(id, key))
   if (!job) throw new HttpError(404, "missing")
   const [{ ahead }] = await db
     .select({ ahead: count() })

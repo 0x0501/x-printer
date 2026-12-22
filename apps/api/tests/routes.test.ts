@@ -53,12 +53,95 @@ test("admin middleware protects the dashboard, nested PDFs and mutations", async
     ["/admin/diagnostics", "GET"],
     ["/admin/jobs/0123456789ABCDEF/pdf", "GET"],
     ["/admin/devices", "PATCH"],
+    ["/admin/keys", "POST"],
+    ["/admin/keys/invalid", "DELETE"],
     ["/admin/codes", "POST"]
   ]) {
     const response = await request(path, { method })
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ error: "unauthorized" })
   }
+})
+
+test("all external routes require a protocol-specific Bearer key before parsing", async () => {
+  for (const [path, method] of [
+    ["/mcp", "POST"],
+    ["/mcp", "GET"],
+    ["/mcp", "DELETE"],
+    ["/v1/printers", "GET"],
+    ["/v1/printers/foo", "GET"],
+    ["/v1/files", "POST"],
+    ["/v1/jobs", "POST"],
+    ["/v1/jobs/bad", "GET"],
+    ["/v1/jobs/bad", "DELETE"]
+  ]) {
+    const wrong = path === "/mcp" ? "http" : "mcp"
+    for (const authorization of ["", "Bearer invalid", `Bearer xp_${wrong}_${"a".repeat(43)}`]) {
+      const response = await request(path, {
+        method,
+        headers: { authorization },
+        body: method === "POST" ? "{" : undefined
+      })
+      expect(response.status).toBe(401)
+      expect(response.headers.get("www-authenticate")).toContain("Bearer")
+    }
+  }
+  expect((await request("/mcp", { headers: { origin: "https://other.example.org" } })).status).toBe(403)
+})
+
+test("external print defaults and ranges work across files without loosening the web settings", async () => {
+  const { printInput } = await import("@/api/printing")
+  const { selectPages } = await import("@/api/print-files")
+  const { settingsSchema } = await import("@x-printer/shared")
+  const fileKeys = [crypto.randomUUID()]
+  const input = { printer: "前台打印机", fileKeys }
+  expect(printInput.parse(input)).toEqual({
+    ...input,
+    paper: "A4",
+    orientation: "landscape",
+    copies: 1,
+    range: "all",
+    color: false,
+    duplex: false,
+    margin: 0
+  })
+  expect(printInput.safeParse({ fileKeys }).success).toBe(false)
+  expect(printInput.safeParse({ ...input, copies: 0 }).success).toBe(false)
+  expect(printInput.safeParse({ ...input, fileKeys: [] }).success).toBe(false)
+  expect(printInput.safeParse({ ...input, fileKeys: ["jobs/path.pdf"] }).success).toBe(false)
+  expect(
+    settingsSchema.safeParse({
+      kind: "pdf",
+      paper: "A4",
+      orientation: "portrait",
+      copies: 2,
+      color: false,
+      duplex: false,
+      margin: 0
+    }).success
+  ).toBe(false)
+  expect(selectPages([2, 3], "all", 1)).toEqual([
+    [0, 1],
+    [0, 1, 2]
+  ])
+  expect(selectPages([2, 3], "2-3，5", 2)).toEqual([[1], [0, 2]])
+  expect(() => selectPages([2], "1-3", 1)).toThrow("range")
+  expect(() => selectPages([100, 100], "all", 3)).toThrow("pages")
+})
+
+test("server converts image bytes to printable PDFs and rejects disguised documents", async () => {
+  const { normalizeFile } = await import("@/api/print-files")
+  const { readPdf } = await import("@/api/submission")
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64"
+  )
+  for (const bytes of [png, await new Bun.Image(png).webp().bytes(), await new Bun.Image(png).jpeg().bytes()]) {
+    const { data } = await normalizeFile(bytes)
+    expect((await readPdf(data)).getPageCount()).toBe(1)
+  }
+  await expect(normalizeFile(Buffer.from("PK invalid"))).rejects.toThrow("file_type")
+  await expect(normalizeFile(Buffer.from("%PDF-broken"))).rejects.toThrow("pdf")
 })
 
 test("separate retryable preflight errors from existing Windows jobs", () => {

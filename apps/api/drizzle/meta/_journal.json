@@ -15,6 +15,20 @@
       "when": 1797918128274,
       "tag": "0001_one_time_setup",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797920652300,
+      "tag": "0002_external_printing",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797923226398,
+      "tag": "0003_allow_all_printers",
+      "breakpoints": true
     }
   ]
 }

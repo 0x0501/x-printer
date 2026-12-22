@@ -69,7 +69,10 @@ function Details({ id, current }: { id: string; current?: JobRecord }) {
   const rows = [
     [m.printer(), job.printer],
     [m.submitted(), timestamp(job.createdAt)],
-    [job.state === "failed" ? m.job_ended() : m.job_finished(), job.finishedAt ? timestamp(job.finishedAt) : "—"],
+    [
+      job.state === "failed" || job.state === "cancelled" ? m.job_ended() : m.job_finished(),
+      job.finishedAt ? timestamp(job.finishedAt) : "—"
+    ],
     [
       m.settings(),
       [

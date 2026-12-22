@@ -1,0 +1,205 @@
+import assert from "node:assert/strict"
+import { PDFDocument } from "pdf-lib"
+import type postgres from "postgres"
+import { bucket } from "@/api/storage"
+
+export async function checkExternalPrinting(
+  origin: string,
+  database: postgres.Sql,
+  printer: string,
+  tokens: { mcp: string; http: string; other: string; device: string; deviceId: string; simulatorName: string }
+) {
+  const post = (path: string, token: string, data: object, headers?: Record<string, string>) =>
+    fetch(`${origin}/api/${path}`, {
+      method: "POST",
+      body: JSON.stringify(data),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...headers }
+    })
+  const rest = (path: string, token = tokens.http, method = "GET") =>
+    fetch(`${origin}/api/v1/${path}`, { method, headers: { Authorization: `Bearer ${token}` } })
+  const rpc = async (method: string, params: { name?: string; [key: string]: unknown }, legacy = false) => {
+    const version = legacy ? "2025-11-25" : "2026-07-28"
+    const request = {
+      ...params,
+      _meta: legacy
+        ? undefined
+        : {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
+            "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } }
+          }
+    }
+    const response = await post(
+      "mcp",
+      tokens.mcp,
+      { id: 1, jsonrpc: "2.0", method, params: request },
+      {
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": version,
+        ...(!legacy && { "Mcp-Method": method }),
+        ...(!legacy && params.name && { "Mcp-Name": params.name })
+      }
+    )
+    const text = await response.text()
+    assert.equal(response.status, 200, text)
+    const payload = JSON.parse(/^data: (.*)$/m.exec(text)?.[1] ?? text)
+    assert(!payload.error, JSON.stringify(payload.error))
+    return payload.result
+  }
+  const call = (name: string, args: object, legacy = false) => rpc("tools/call", { name, arguments: args }, legacy)
+  assert.equal((await post("mcp", tokens.http, {})).status, 401)
+  assert.equal((await rest("printers", tokens.mcp)).status, 401)
+  assert((await rpc("server/discover", {})).supportedVersions.includes("2026-07-28"))
+  const handshake = await rpc(
+    "initialize",
+    {
+      clientInfo: { name: "test", version: "1" },
+      protocolVersion: "2025-11-25",
+      capabilities: {}
+    },
+    true
+  )
+  assert.equal(handshake.protocolVersion, "2025-11-25")
+  const tools = (await rpc("tools/list", {})).tools
+  assert.equal(tools.length, 6)
+  assert.deepEqual(
+    (await rpc("tools/list", {}, true)).tools.map((tool: { name: string }) => tool.name),
+    tools.map((tool: { name: string }) => tool.name)
+  )
+  const available = await (await rest("printers")).json()
+  assert.deepEqual(
+    available.printers.map((item: { name: string }) => item.name),
+    [printer]
+  )
+  assert.deepEqual((await call("list_printers", {}, true)).structuredContent, available)
+  const all = await (await rest("printers", tokens.other)).json()
+  assert.deepEqual(all.printers.map((item: { name: string }) => item.name).sort(), ["Private", printer].sort())
+  assert.equal((await rest("printers/Private", tokens.other)).status, 200)
+  await database`UPDATE printers SET enabled=false WHERE name='Private'`
+  assert.deepEqual(await (await rest("printers", tokens.other)).json(), available)
+  assert.equal((await rest("printers/Private", tokens.other)).status, 404)
+  await database`UPDATE printers SET enabled=true WHERE name='Private'`
+  assert.equal((await rest("printers/Private")).status, 404)
+  assert.equal((await call("get_printer_status", { printer: "Private" })).isError, true)
+  const status = await (await rest(`printers/${encodeURIComponent(printer)}`)).json()
+  assert(status.online)
+  assert.deepEqual((await call("get_printer_status", { printer })).structuredContent, status)
+  await database`UPDATE printers SET ready=false, fault='paper_out' WHERE name=${printer}`
+  assert.deepEqual((await (await rest("printers")).json()).printers, [])
+  const offline = (await call("get_printer_status", { printer })).structuredContent
+  assert.equal(offline.online, false)
+  assert.equal(offline.fault, "paper_out")
+  await database`UPDATE printers SET ready=true, fault=null WHERE name=${printer}`
+  const pdf = await PDFDocument.create()
+  pdf.addPage().drawText("First")
+  pdf.addPage().drawText("Second")
+  const bytes = await pdf.save()
+  const files = [new File([new Uint8Array(bytes)], "test.pdf"), Bun.file("public/favicon.png")]
+  const form = new FormData()
+  for (const file of files) form.append("files", file, file.name)
+  const upload = await fetch(`${origin}/api/v1/files`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${tokens.http}` },
+    body: form
+  })
+  assert.equal(upload.status, 201)
+  const uploaded = (await upload.json()).files
+  const fileKeys = uploaded.map((file: { key: string }) => file.key)
+  assert.deepEqual(
+    uploaded.map((file: { pages: number }) => file.pages),
+    [2, 1]
+  )
+  const image = await PDFDocument.load(await bucket.file(`uploads/${fileKeys[1]}.pdf`).arrayBuffer())
+  assert.equal(image.getPageCount(), 1)
+  assert.equal((await post("v1/jobs", tokens.other, { fileKeys, printer })).status, 404)
+  const ownUpload = await post("v1/files", tokens.other, {
+    files: [{ name: "test.pdf", data: Buffer.from(bytes).toString("base64") }]
+  })
+  assert.equal(ownUpload.status, 201)
+  const ownJob = await post("v1/jobs", tokens.other, {
+    printer: "Private",
+    fileKeys: [(await ownUpload.json()).files[0].key]
+  })
+  assert.equal(ownJob.status, 201)
+  const ownPath = `jobs/${(await ownJob.json()).id}`
+  assert.equal((await (await rest(ownPath, tokens.other)).json()).destination, "Private")
+  assert.equal((await (await rest(ownPath, tokens.other, "DELETE")).json()).cancelled, true)
+  assert.equal((await post("v1/jobs", tokens.http, { fileKeys })).status, 400)
+  assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer: "Private" })).status, 404)
+  assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer, range: "4" })).status, 400)
+  const created = await post("v1/jobs", tokens.http, {
+    fileKeys,
+    printer,
+    copies: 3,
+    range: "2-3",
+    paper: "A5",
+    orientation: "portrait"
+  })
+  assert.equal(created.status, 201)
+  const { id } = await created.json()
+  const path = `jobs/${id}`
+  const job = await (await rest(path)).json()
+  assert.equal(job.pages, 2)
+  assert.equal(job.copies, 3)
+  assert.equal(job.destination, printer)
+  assert.equal((await rest(path, tokens.other)).status, 404)
+  assert.equal((await rest(path, tokens.other, "DELETE")).status, 404)
+  assert.equal((await call("get_print_progress", { id })).isError, true)
+  const [{ api_key_id: keyId, target }] = await database`SELECT api_key_id, target FROM print_jobs WHERE id=${id}`
+  await database`UPDATE api_keys SET printer_ids=ARRAY(SELECT id FROM printers WHERE name='Private') WHERE id=${keyId}`
+  assert.equal((await rest(path)).status, 404)
+  assert.equal((await rest(path, tokens.http, "DELETE")).status, 404)
+  await database`UPDATE api_keys SET printer_ids=ARRAY[${target}::uuid] WHERE id=${keyId}`
+  const [row] = await database`SELECT object_key FROM print_jobs WHERE id=${id}`
+  const output = await PDFDocument.load(await bucket.file(row.object_key).arrayBuffer())
+  assert.equal(output.getPageCount(), 2)
+  assert.equal(Math.round(output.getPage(0).getWidth()), 420)
+  const device = (method: string, data: object) =>
+    post(`device/${method}`, tokens.device, { deviceId: tokens.deviceId, ...data })
+  const claim = async () => (await (await device("claim", { printers: [tokens.simulatorName] })).json()).job
+  const leased = await claim()
+  assert.equal(leased.id, id)
+  assert.equal((await (await rest(path, tokens.http, "DELETE")).json()).cancelled, true)
+  assert.equal((await device("event", { id, lease: leased.lease, state: "printing" })).status, 409)
+  const saved = await call("upload_files", {
+    files: [{ name: "test.pdf", data: Buffer.from(bytes).toString("base64") }]
+  })
+  const args = { fileKeys: [saved.structuredContent.files[0].key] }
+  assert.equal((await call("print_files", args, true)).isError, true)
+  const prompt = await call("print_files", args)
+  assert.equal(prompt.resultType, "input_required")
+  assert.deepEqual(prompt.inputRequests.choice.params.requestedSchema.properties.printer.enum, [printer])
+  assert.equal(await claim(), null)
+  const accepted = await rpc("tools/call", {
+    name: "print_files",
+    arguments: args,
+    inputResponses: { choice: { action: "accept", content: { printer } } }
+  })
+  const ticket = accepted.structuredContent
+  assert.equal((await call("get_print_progress", ticket)).structuredContent.state, "queued")
+  assert.equal((await call("cancel_print", ticket)).structuredContent.cancelled, true)
+  const next = (await call("print_files", { ...args, printer }, true)).structuredContent
+  const printing = await claim()
+  assert.equal(printing.id, next.id)
+  assert.equal(printing.settings.paper, "A4")
+  assert.equal(printing.settings.copies, 1)
+  assert.equal(printing.settings.orientation, "landscape")
+  const event = { id: next.id, lease: printing.lease }
+  assert((await device("event", { ...event, state: "printing" })).ok)
+  assert.equal((await call("cancel_print", next)).structuredContent.cancelled, false)
+  assert((await device("event", { ...event, state: "completed" })).ok)
+  assert.equal((await call("get_print_progress", next)).structuredContent.state, "completed")
+  console.log("PASS REST, MCP discovery and handshake, private files, printer selection, printing and cancellation")
+  const simulated = await post("v1/jobs", tokens.http, {
+    printer,
+    fileKeys,
+    range: "1,3",
+    copies: 2,
+    color: true,
+    duplex: true
+  })
+  assert.equal(simulated.status, 201)
+  await database`UPDATE api_uploads SET expires_at=now() WHERE api_key_id=${keyId}`
+  assert.equal((await post("v1/jobs", tokens.http, { printer, fileKeys })).status, 404)
+  return (await simulated.json()).id as string
+}

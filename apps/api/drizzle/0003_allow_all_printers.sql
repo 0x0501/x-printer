@@ -1,0 +1,1 @@
+ALTER TABLE "api_keys" ALTER COLUMN "printer_ids" DROP NOT NULL;
