@@ -24,15 +24,20 @@
 .entry .subtitle svg {
   margin-top: 2px;
 }
+.entry .unavailable {
+  color: var(--color-destructive);
+}
 .entry-form .error {
   margin-top: calc(-1 * var(--control-pad));
 }
+
 .entry.login {
   width: min(100%, 400px);
 }
 .login label + label {
   margin-top: calc(-1 * var(--field-gap));
 }
+
 .setup .entry-form {
   gap: var(--group-gap);
 }
@@ -48,6 +53,7 @@
     gap: var(--control-pad);
   }
 }
+
 .link-input {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -57,6 +63,7 @@
 .query .error {
   margin-top: 0;
 }
+
 .entry .panel-footer,
 .entry .panel-footer > span,
 .continue,
@@ -87,6 +94,7 @@
     text-underline-offset: var(--spacing);
   }
 }
+
 .result {
   --progress: var(--color-primary);
 }
@@ -137,6 +145,7 @@
   overflow-wrap: anywhere;
   text-align: right;
 }
+
 .stages {
   display: flex;
   margin: var(--section-gap) var(--group-gap) 0;
@@ -179,6 +188,7 @@
 .stages [aria-current] span {
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--progress) 12%, transparent);
 }
+
 @media (max-width: 540px) {
   .entry {
     --panel-pad: calc(5 * var(--spacing));

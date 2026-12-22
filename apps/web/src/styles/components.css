@@ -1,0 +1,184 @@
+[data-slot="button"][data-size="sm"] svg {
+  width: 14px;
+  height: 14px;
+}
+[data-slot="button"][data-variant="default"]:disabled {
+  opacity: 1;
+  color: var(--color-muted-foreground);
+  background: var(--color-accent);
+}
+:is(.tools, .row-actions) [aria-expanded="true"] {
+  color: var(--color-foreground);
+  background: var(--color-muted);
+}
+[data-slot="dropdown-menu-content"] {
+  box-shadow: var(--menu-shadow);
+}
+.action-tip {
+  z-index: 100;
+  color: var(--color-primary-foreground);
+  background: var(--color-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  padding: var(--spacing) var(--field-gap);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-tile);
+}
+
+.icon-input {
+  position: relative;
+  min-width: 0;
+}
+.icon-input > svg {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  left: var(--control-pad);
+  width: 16px;
+  color: var(--color-muted-foreground);
+  pointer-events: none;
+}
+.icon-input input {
+  padding-left: calc(9 * var(--spacing));
+}
+cap-widget {
+  display: block;
+  width: 100%;
+  --cap-widget-width: 100%;
+  --cap-widget-padding: 12px;
+  --cap-gap: 12px;
+  --cap-widget-height: 48px;
+  --cap-border-radius: var(--radius-md);
+  --cap-color: var(--color-foreground);
+  --cap-font: var(--font-sans);
+  --cap-font-size: 13px;
+  --cap-background: var(--color-background);
+  --cap-checkbox-background: var(--color-secondary);
+  --cap-spinner-background-color: var(--color-muted);
+  --cap-spinner-color: var(--color-foreground);
+  --cap-border-color: var(--color-input);
+  --cap-checkbox-border: 1px solid var(--color-muted-foreground);
+}
+
+.error {
+  display: flex;
+  gap: var(--field-gap);
+  color: var(--color-destructive);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.error svg {
+  margin-top: 2px;
+}
+.caption,
+.subtitle {
+  color: var(--color-muted-foreground);
+}
+.caption {
+  font-size: 12px;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--field-gap);
+  font-size: 13px;
+  color: var(--color-muted-foreground);
+  white-space: nowrap;
+}
+.status::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-input-hover);
+}
+.status.good {
+  color: var(--color-foreground);
+}
+.status.good::before {
+  background: #00a66a;
+}
+.status.warning {
+  color: var(--color-warning);
+}
+.status.warning::before {
+  background: #f5a623;
+}
+.status.failed {
+  color: var(--color-destructive);
+}
+.status.failed::before {
+  background: currentColor;
+}
+
+.panel {
+  background: var(--color-background);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-tile);
+}
+.panel-footer {
+  background: var(--color-secondary);
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  padding: var(--control-pad) var(--panel-pad);
+}
+
+[data-slot="dialog-overlay"] {
+  background: var(--scrim);
+}
+[data-slot="dialog-content"] {
+  box-shadow: var(--shadow-modal);
+}
+[data-slot="dialog-header"] {
+  margin: 0 var(--control-height) var(--field-gap) 0;
+  text-align: left;
+}
+[data-slot="dialog-title"] {
+  font-size: 20px;
+  line-height: 28px;
+}
+[data-slot="scroll-area-content"] > [data-slot="dialog-title"] {
+  margin-right: var(--control-height);
+  overflow-wrap: anywhere;
+}
+[data-slot="dialog-footer"] {
+  margin: var(--field-gap) calc(-1 * var(--panel-pad)) calc(-1 * var(--panel-pad));
+  padding: var(--group-gap) var(--panel-pad);
+  background: var(--color-secondary);
+  border-top: 1px solid var(--color-border);
+}
+
+@media (max-width: 680px) {
+  [data-slot="button"][data-size="icon"] {
+    --button-inset: var(--spacing);
+  }
+  [data-slot="button"]:not(.qr) {
+    position: relative;
+    margin-block: var(--button-inset);
+  }
+  [data-slot="button"]:not(.qr):not([data-size="sm"]) {
+    margin-inline: var(--button-inset);
+  }
+  :is([data-slot="button"]:not(.qr), [data-slot="dialog-close"])::after {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--button-inset));
+  }
+  [data-slot="button"][data-size="sm"]:not(.admin-nav button)::after {
+    inset-inline: 0;
+  }
+  :is([data-slot="select-trigger"], [data-slot="date-trigger"]) {
+    position: relative;
+  }
+  :is([data-slot="select-trigger"], [data-slot="date-trigger"])::after {
+    content: "";
+    position: absolute;
+    inset: -3px 0;
+  }
+  [data-slot="input"] {
+    min-height: var(--control-height);
+  }
+}

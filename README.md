@@ -38,7 +38,8 @@ The [deployment guide](deploy/README.md) covers configuration, updates, backups,
 | `apps/web/src/components` | Application shell, shared controls and shadcn React components in `ui` |
 | `apps/web/src/features` | Print workspace and administrator forms |
 | `apps/web/src/document` | Document import, editing, preview and PDF export |
-| `apps/web/src/styles` | Theme tokens, layout and page styles |
+| `apps/web/src/styles` | Theme tokens, base rules, app shell, shared controls and motion |
+| `apps/web/src/styles/features` | Entry and tracking pages, print workspace, document editor and admin styles |
 | `apps/web/server.ts` | Starts Vite in development or serves the built pages and assets in production |
 | `apps/api` | Hono routes, Better Auth, Cap, device WebSockets, the print queue and Drizzle migrations |
 | `packages/shared` | Print settings, validation, API response types and TrueType helpers shared by Web and API |
@@ -56,6 +57,8 @@ On the web and Windows, the language menu marks the current language with a chec
 Each browser stores its choices locally and shares them across tabs. Each Windows station saves preferences separately from the encrypted printer profile in SQLite. Changing either preference leaves pending edits and the print queue intact.
 
 Web and Windows use a 4-unit spacing scale. Use 4 for closely associated text, 8 between a label and control, 12 inside controls, 16 between fields and 24 between sections. The desktop header and sidebar share a 196-unit boundary. See `apps/web/src/styles/tokens.css` and `apps/native/internal/controls/theme.go`.
+
+Keep Web stylesheets in `apps/web/src/styles`. The root route imports `index.css`, which lists shared styles before feature styles. Put reusable controls in `components.css` and keep each feature's responsive rules in its own file under `features/`. The document preview imports `features/document.css` on demand so pages without a preview skip that download.
 
 Captioned actions use shadcn New York small button spacing on both platforms. The button is 32 units tall with 10 units of horizontal padding and a 6-unit gap between icon and label. Mobile Web extends the button hit area to 44 pixels and uses 40-pixel form controls. Keep the icon and label inside one clickable button. Show one or two row actions directly and group three or more in a single menu.
 

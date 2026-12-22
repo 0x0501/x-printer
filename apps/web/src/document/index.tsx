@@ -27,7 +27,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tool } from "@/document/tool"
 import { useWheelZoom, type Zoom } from "@/document/zoom"
-import "@/document/document.css"
+import "@/styles/features/document.css"
 
 export type { DocumentPreviewProps } from "@/document/paper"
 

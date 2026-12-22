@@ -1,0 +1,73 @@
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@custom-variant hover {
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      @slot;
+    }
+  }
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+  body {
+    min-height: 100dvh;
+    font: 14px/20px var(--font-sans);
+    color: var(--color-foreground);
+    background: var(--color-secondary);
+  }
+  button,
+  a {
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  input[type="number"] {
+    appearance: textfield;
+  }
+  input[type="number"]::-webkit-inner-spin-button {
+    appearance: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+  h1,
+  h2,
+  h3,
+  strong {
+    font-weight: 600;
+  }
+  h1 {
+    font-size: 24px;
+    letter-spacing: -0.04em;
+    line-height: 32px;
+  }
+  h2 {
+    font-size: 16px;
+    letter-spacing: -0.02em;
+    line-height: 24px;
+  }
+  :lang(zh) :is(h1, h2) {
+    letter-spacing: 0;
+  }
+  label,
+  legend {
+    font-size: 13px;
+    font-weight: 500;
+  }
+  label:has([data-slot="input"]) {
+    display: grid;
+    gap: var(--field-gap);
+    min-width: 0;
+  }
+  .lucide {
+    stroke-width: 1.75;
+    flex-shrink: 0;
+  }
+}

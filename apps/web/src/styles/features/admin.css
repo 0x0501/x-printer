@@ -20,6 +20,7 @@
     height: 16px;
   }
 }
+
 .admin-nav {
   position: sticky;
   top: 0;
@@ -70,6 +71,7 @@
   justify-content: start;
   margin-top: var(--section-gap);
 }
+
 .admin-content {
   padding: var(--gutter) clamp(24px, 4vw, 64px);
   background: var(--color-background);
@@ -107,6 +109,7 @@
 .admin-bar .status {
   flex: none;
 }
+
 .directory {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -170,6 +173,7 @@
   font-variant-numeric: tabular-nums;
   margin-top: var(--spacing);
 }
+
 .jobs th:first-child {
   width: 24%;
 }
@@ -202,17 +206,16 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
 }
+
 .directory .status {
   white-space: normal;
-}
-.status::before {
-  flex: none;
 }
 .row-actions {
   justify-content: end;
   gap: var(--spacing);
   color: var(--color-muted-foreground);
 }
+
 .code-row {
   display: grid;
   align-items: center;
@@ -254,6 +257,7 @@
 .code-row .row-actions {
   grid-area: actions;
 }
+
 .device,
 .code-form {
   display: grid;
@@ -273,30 +277,7 @@
   gap: var(--field-gap);
   min-width: 0;
 }
-[data-slot="dialog-overlay"] {
-  background: var(--scrim);
-}
-[data-slot="dialog-content"] {
-  box-shadow: var(--shadow-modal);
-}
-[data-slot="dialog-header"] {
-  margin: 0 var(--control-height) var(--field-gap) 0;
-  text-align: left;
-}
-[data-slot="dialog-title"] {
-  font-size: 20px;
-  line-height: 28px;
-}
-[data-slot="scroll-area-content"] > [data-slot="dialog-title"] {
-  margin-right: var(--control-height);
-  overflow-wrap: anywhere;
-}
-[data-slot="dialog-footer"] {
-  margin: var(--field-gap) calc(-1 * var(--panel-pad)) calc(-1 * var(--panel-pad));
-  padding: var(--group-gap) var(--panel-pad);
-  background: var(--color-secondary);
-  border-top: 1px solid var(--color-border);
-}
+
 @media (max-width: 1080px) {
   .admin {
     display: block;
@@ -397,6 +378,9 @@
     justify-content: center;
     width: var(--button-height);
   }
+  .admin-nav [data-slot="button"] {
+    margin-inline: var(--button-inset);
+  }
   .admin-nav nav {
     flex: 1;
     gap: 0;
@@ -475,13 +459,5 @@
   .admin-nav a {
     padding-inline: var(--spacing);
     font-size: 12px;
-  }
-}
-@media (max-width: 339px) {
-  .admin-nav .nav-title {
-    display: none;
-  }
-  .admin-nav .nav-short {
-    display: inline;
   }
 }

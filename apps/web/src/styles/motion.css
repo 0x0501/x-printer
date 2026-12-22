@@ -52,9 +52,6 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .tab-indicator {
-    transition: translate 200ms var(--ease-in-out);
-  }
   @starting-style {
     :root[data-input="pointer"] [data-slot="dropdown-menu-content"][data-state="open"] {
       scale: 0.97;
