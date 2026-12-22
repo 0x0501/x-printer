@@ -3,7 +3,9 @@ import type { PDFDocumentProxy } from "pdfjs-dist"
 import { fit, pixelsPerPoint, type Sheet } from "@/document/paper"
 import type { DocumentFonts } from "@/document/fonts"
 
-export type FixedSource = { kind: "image"; bitmap: ImageBitmap } | { kind: "pdf"; pdf: PDFDocumentProxy; file: File }
+export type FixedSource =
+  | { kind: "image"; bitmap: ImageBitmap; jpeg: boolean }
+  | { kind: "pdf"; pdf: PDFDocumentProxy; file: File }
 
 export type Source = FixedSource | { kind: "docx"; editor: Editor; fonts: DocumentFonts }
 
@@ -106,11 +108,15 @@ export async function openFile(
     return { kind: "pdf", pdf, file }
   }
 
+  // The browser infers file.type from the extension. Preserve alpha on mislabeled PNGs.
+  const header = new Uint8Array(await file.slice(0, 3).arrayBuffer())
+  const jpeg = header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff
+  signal.throwIfAborted()
   const bitmap = await createImageBitmap(file)
   if (signal.aborted) bitmap.close()
   signal.throwIfAborted()
   signal.addEventListener("abort", () => bitmap.close(), { once: true })
-  return { kind: "image", bitmap }
+  return { kind: "image", bitmap, jpeg }
 }
 
 export function configureEditor(editor: Editor, sheet: Sheet) {

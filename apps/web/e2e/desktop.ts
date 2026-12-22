@@ -7,10 +7,18 @@ export const folder = resolve(
   process.argv.includes("--edge") ? "edge" : process.argv.includes("--native") ? "windows" : "."
 )
 const automation = resolve(folder, "mygo-automation.exe")
-export const nativeExecutable = resolve(folder, "x-printer-test.exe")
+const macSimulator =
+  process.platform === "darwin" && process.argv.some(arg => ["--external", "--edge", "--access"].includes(arg))
+export const nativeExecutable = macSimulator
+  ? resolve(`../native/dist/darwin-${process.arch}/X Printer Simulator.app/Contents/MacOS/X Printer Simulator`)
+  : resolve(folder, "x-printer-test.exe")
 const ghostIconInset = 12
 
 export async function buildDesktop() {
+  if (macSimulator) {
+    assert(await Bun.file(nativeExecutable).exists(), `Missing simulator at ${nativeExecutable}`)
+    return
+  }
   assert.equal(process.platform, "win32")
   for (const [binary, source] of [
     [automation, "github.com/egoist/mygo/plugins/automation/cmd/mygo-automation"],

@@ -508,15 +508,15 @@ function section(name: string) {
     [name]
   )
 }
-async function until(condition: () => unknown, message: string) {
-  for (let tries = 0; tries < 60; tries++) {
+async function until(condition: () => unknown, message: string, attempts = 60) {
+  for (let tries = 0; tries < attempts; tries++) {
     if (condition()) return
     await Bun.sleep(200)
   }
   throw new Error(`${message}\n${evaluate("document.body.innerText")}\n${JSON.stringify(browser("errors").errors)}`)
 }
-const text = (value: string) =>
-  until(() => evaluate(`document.body.innerText.includes(${JSON.stringify(value)})`), value)
+const text = (value: string, attempts?: number) =>
+  until(() => evaluate(`document.body.innerText.includes(${JSON.stringify(value)})`), value, attempts)
 const menuClosed = () => until(() => evaluate("!document.querySelector('[role=menu]')"), "Menu did not close")
 const codeMenu = ".code-row:first-child [aria-haspopup=menu]"
 function openMenu(trigger: string, labels: string[]) {
@@ -605,6 +605,14 @@ const nativeSites = ["North", "South"]
 const stationFolder = (site: string) => resolve(folder, unique, site)
 const simulationOutput = (site: string, id: string) => resolve(stationFolder(site), "output", `${id}.pdf`)
 
+function readStationDatabase(path: string) {
+  if (process.platform !== "darwin") return new Database(path, { readonly: true })
+  // macOS SQLite needs to recreate the WAL sidecars after a headless worker exits.
+  const database = new Database(path, { readwrite: true, create: false })
+  database.run("PRAGMA query_only=ON")
+  return database
+}
+
 async function verifySimulation(site: string, id: string) {
   const [row] =
     await database`SELECT state, finished_at, printer, device_id, sha256, lease FROM print_jobs WHERE id=${id}`
@@ -614,7 +622,7 @@ async function verifySimulation(site: string, id: string) {
   assert.equal(row.printer, simulatorName)
   const pdf = await Bun.file(simulationOutput(site, id)).arrayBuffer()
   assert.equal(new Bun.CryptoHasher("sha256").update(pdf).digest("hex"), row.sha256)
-  const outbox = new Database(resolve(stationFolder(site), "queue.sqlite3"), { readonly: true })
+  const outbox = readStationDatabase(resolve(stationFolder(site), "queue.sqlite3"))
   try {
     const receipts = outbox.query("SELECT printer, lease, receipt FROM outbox WHERE job=? ORDER BY rowid DESC").all(id)
     assert(receipts.length > 0)
@@ -666,7 +674,7 @@ async function printNext(site: string, id: string, address = origin) {
 async function checkPrinterFaults(access: string) {
   browser("open", `${origin}/#access=${access}`)
   waitAction(zh.choose)
-  const held = await send(resolve(folder, "pages.pdf"), "pdf", east)
+  const held = await send(resolve(folder, "pages.pdf"), "pdf", east, "stalled")
   const heldRun = await startSimulator(east, held, origin, "hold")
   await waitForJobState(held, "printing")
   assert(heldRun.release)
@@ -684,7 +692,7 @@ async function checkPrinterFaults(access: string) {
   await waitForJobState(failed, "review")
   assert.equal(await Bun.file(simulationOutput(east, failed)).exists(), false)
   const [review] = await database`SELECT lease FROM print_jobs WHERE id=${failed}`
-  const outbox = new Database(resolve(stationFolder(east), "queue.sqlite3"), { readonly: true })
+  const outbox = readStationDatabase(resolve(stationFolder(east), "queue.sqlite3"))
   try {
     const receipts = outbox
       .query("SELECT printer, lease, receipt FROM outbox WHERE job=? ORDER BY rowid DESC")
@@ -1764,8 +1772,7 @@ async function signIn() {
   browser("wait", ".admin-bar input")
   browser("fill", ".admin-bar input", "missing-printer")
   await text(zh.no_matches)
-  browser("press", "Control+a")
-  browser("press", "Backspace")
+  browser("press", "Escape")
   await until(
     () => evaluate("document.querySelectorAll('[data-device]').length") === targets.size,
     "Printer search reset failed"
@@ -2280,7 +2287,12 @@ async function checkRateLimit(id: string) {
   assert.fail("Submission rate limit did not activate")
 }
 
-async function send(file: string, kind: string, deviceId = kind === "docx" ? west : east, loseResponse = false) {
+async function send(
+  file: string,
+  kind: string,
+  deviceId = kind === "docx" ? west : east,
+  interruption?: "lost" | "stalled"
+) {
   const select = (client: string) => chooseOption("#destination", targets.get(client)!)
   if (nativeSites.includes(deviceId)) {
     const mode = deviceId === "South" ? zh.color : zh.mono
@@ -2381,14 +2393,19 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     browser("set", "media")
   }
   if (!nativeSites.includes(deviceId)) assert((await publish(deviceId, deviceId === west)).ok)
-  if (loseResponse) {
+  if (interruption) {
     evaluate(`(() => {
       const send = window.fetch
+      const stalled = ${interruption === "stalled"}
       window.fetch = async (url, init) => {
-        if (url === "/api/submission") throw new TypeError("offline")
+        if (!stalled && url === "/api/submission") throw new TypeError("offline")
         const response = await send(url, init)
         if (url === "/api/jobs" && init?.method === "POST" && response.ok) {
           window.interruptedKey = init.headers["Idempotency-Key"]
+          if (stalled) {
+            window.fetch = send
+            return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)))
+          }
           throw new TypeError("connection lost")
         }
         return response
@@ -2396,19 +2413,20 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     })()`)
   }
   browser("click", ".send button")
-  if (loseResponse) {
-    await text(zh.network)
+  if (interruption) {
+    if (interruption === "lost") await text(zh.network)
+    else await until(() => evaluate("!!window.interruptedKey"), "Missing POST response")
     const key = evaluate("window.interruptedKey")
     assert(key && evaluate("Object.values(localStorage).includes(window.interruptedKey)"))
     const rows = await database`SELECT id FROM print_jobs WHERE submission=${key}`
     assert.equal(rows.length, 1)
-    browser("reload")
-    await text(zh.submission_found)
+    if (interruption === "lost") browser("reload")
+    await text(zh.submission_found, 100)
     assert(!evaluate("!!document.querySelector('#file')"))
     click(`${zh.track} · ${rows[0].id}`)
     await lookupJob(rows[0].id)
     assert.equal((await database`SELECT id FROM print_jobs WHERE submission=${key}`).length, 1)
-    console.log("PASS lost POST response, refresh and recovery of the original job")
+    console.log(`PASS ${interruption} POST response and recovery of the original job`)
   }
   await until(() => evaluate("!!document.querySelector('.result strong')"), "Missing job number")
   const id = evaluate("document.querySelector('.result strong').innerText")
@@ -2541,7 +2559,7 @@ async function desktopPrint() {
         false
       )
     }
-    const result = new Database(client.sqlite, { readonly: true })
+    const result = readStationDatabase(client.sqlite)
     try {
       assert.deepEqual(
         result.query("SELECT language, theme FROM preferences").all(),
@@ -2585,7 +2603,7 @@ async function desktopPrint() {
   assert.equal(await replay.exited, 0)
   assert.equal(await Bun.file(duplicate).exists(), false)
   assert.equal(Bun.file(path).lastModified, modified)
-  const recovered = new Database(sqlite, { readonly: true })
+  const recovered = readStationDatabase(sqlite)
   try {
     assert.deepEqual(recovered.query("SELECT receipt FROM outbox").all(), [{ receipt: "accepted" }])
   } finally {
@@ -3021,7 +3039,7 @@ async function checkApplication() {
     if (message.data === "wake") otherWakes++
   }
   await until(() => wakes > 0 && otherWakes > 0, "Missing WS connection")
-  const ids = [await send(resolve(folder, "pages.pdf"), "pdf", east, true)]
+  const ids = [await send(resolve(folder, "pages.pdf"), "pdf", east, "lost")]
   assert(wakes >= 2, "No WebSocket notification after submission")
   await checkReplay(access, ids[0], false)
   assert.equal(other.readyState, WebSocket.OPEN)

@@ -110,6 +110,8 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     )
       .then(result => {
         if (signal.aborted) return
+        // Fetch the exporter while the user reviews the preview and print options.
+        void import("@/document/export").catch(() => null)
         setLoadingFonts(false)
         if (result.kind === "docx") {
           result.editor.listener.rangeStyleChange = setStyle

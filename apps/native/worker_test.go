@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +34,7 @@ func testAPI(test *testing.T, profile config) *api {
 	if err != nil {
 		test.Fatal(err)
 	}
+	test.Cleanup(server.files.CloseIdleConnections)
 	return server
 }
 
@@ -171,6 +174,124 @@ func TestSignedDownload(t *testing.T) {
 	item.SHA256 = "mismatch"
 	if _, err := server.download(t.Context(), item); err == nil {
 		t.Fatal("invalid digest accepted")
+	}
+}
+
+func TestResumeSignedPDF(t *testing.T) {
+	pdf := samplePDF()
+	cut := len(pdf) / 2
+	var requests atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Accept-Encoding") != "identity" {
+			t.Error("unexpected credentials or encoding on signed download")
+		}
+		switch requests.Add(1) {
+		case 1:
+			w.Header().Set("Content-Length", fmt.Sprint(len(pdf)))
+			w.Write(pdf[:cut])
+		case 2:
+			if r.Header.Get("Range") != fmt.Sprintf("bytes=%d-", cut) {
+				t.Error("did not resume at the interrupted byte")
+			}
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", cut, len(pdf)-1, len(pdf)))
+			w.WriteHeader(http.StatusPartialContent)
+			w.Write(pdf[cut:])
+		default:
+			t.Error("unexpected retry")
+		}
+	}))
+	defer endpoint.Close()
+	profile := testProfile()
+	profile.URL = endpoint.URL
+	server := testAPI(t, profile)
+	item := &job{URL: "/test.pdf?signature=private", SHA256: fmt.Sprintf("%x", sha256.Sum256(pdf))}
+	data, err := server.download(t.Context(), item)
+	if err != nil || !bytes.Equal(data, pdf) || requests.Load() != 2 {
+		t.Fatalf("resumed download: %v, %d requests", err, requests.Load())
+	}
+}
+
+func TestRejectInvalidPDFRange(t *testing.T) {
+	pdf := samplePDF()
+	cut := len(pdf) / 2
+	for _, tc := range []struct {
+		name, header string
+		body         []byte
+	}{
+		{"missing", "", pdf[cut:]},
+		{"offset", fmt.Sprintf("bytes %d-%d/%d", cut+1, len(pdf)-1, len(pdf)), pdf[cut:]},
+		{"total", fmt.Sprintf("bytes %d-%d/%d", cut, len(pdf)-1, len(pdf)+1), pdf[cut:]},
+		{"length", fmt.Sprintf("bytes %d-%d/%d", cut, len(pdf)-1, len(pdf)), pdf[cut : len(pdf)-1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Range", tc.header)
+				w.Header().Set("Content-Length", fmt.Sprint(len(tc.body)))
+				w.WriteHeader(http.StatusPartialContent)
+				w.Write(tc.body)
+			}))
+			defer endpoint.Close()
+			profile := testProfile()
+			profile.URL = endpoint.URL
+			server := testAPI(t, profile)
+			item := &job{URL: "/test.pdf", SHA256: fmt.Sprintf("%x", sha256.Sum256(pdf))}
+			partial := pdfDownload{total: int64(len(pdf))}
+			partial.data.Write(pdf[:cut])
+			if err := server.fetchPDF(t.Context(), item, &partial, 1); err == nil || partial.data.Len() != 0 {
+				t.Fatal("invalid range accepted or retained for next request")
+			}
+		})
+	}
+}
+
+func TestResumeFallsBackToFullDownload(t *testing.T) {
+	pdf := samplePDF()
+	cut := len(pdf) / 2
+	for _, status := range []int{http.StatusOK, http.StatusRequestedRangeNotSatisfiable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") != "" && status == http.StatusRequestedRangeNotSatisfiable {
+					w.WriteHeader(status)
+					return
+				}
+				w.Write(pdf)
+			}))
+			defer endpoint.Close()
+			profile := testProfile()
+			profile.URL = endpoint.URL
+			server := testAPI(t, profile)
+			item := &job{URL: "/test.pdf", SHA256: fmt.Sprintf("%x", sha256.Sum256(pdf))}
+			partial := pdfDownload{total: int64(len(pdf))}
+			partial.data.Write(pdf[:cut])
+			err := server.fetchPDF(t.Context(), item, &partial, 1)
+			if status == http.StatusRequestedRangeNotSatisfiable {
+				if err == nil || partial.data.Len() != 0 {
+					t.Fatal("rejected range retained for retry")
+				}
+				err = server.fetchPDF(t.Context(), item, &partial, 2)
+			}
+			if err != nil || !bytes.Equal(partial.data.Bytes(), pdf) {
+				t.Fatalf("full download after range request: %v", err)
+			}
+		})
+	}
+}
+
+func TestCancelDownloadStopsRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		cancel()
+		<-r.Context().Done()
+	}))
+	defer endpoint.Close()
+	profile := testProfile()
+	profile.URL = endpoint.URL
+	server := testAPI(t, profile)
+	if _, err := server.download(ctx, &job{URL: "/test.pdf"}); !errors.Is(err, context.Canceled) || calls.Load() != 1 {
+		t.Fatalf("download after cancellation: %v, %d requests", err, calls.Load())
 	}
 }
 

@@ -12,11 +12,15 @@ export type Selection = {
 async function addBitmap(output: PDFDocument, source: FixedSource, number: number, selection: Selection) {
   const { sheet, rotations, signal } = selection
   const { canvas, box } = await renderPage(source, number, rotations[number] ?? 0, sheet, 3, signal)
+  const format = source.kind === "image" && source.jpeg ? "image/jpeg" : "image/png"
   const data = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error("Image encoding failed"))))
+    canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error("Image encoding failed"))), format, 0.95)
+  }).finally(() => {
+    canvas.width = 0
   })
-  canvas.width = 0
-  const image = await output.embedPng(await data.arrayBuffer())
+  signal.throwIfAborted()
+  const bytes = await data.arrayBuffer()
+  const image = data.type === "image/jpeg" ? await output.embedJpg(bytes) : await output.embedPng(bytes)
   output.addPage([sheet.width, sheet.height]).drawImage(image, box)
 }
 

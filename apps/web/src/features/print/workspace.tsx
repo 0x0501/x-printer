@@ -76,6 +76,7 @@ function reserve(scope: string) {
 
 function lookup(access: string, key: string) {
   return request<{ id: string | null }>("submission", {
+    signal: AbortSignal.timeout(15_000),
     headers: { "X-Print-Access": access, "Idempotency-Key": key }
   })
 }
@@ -207,7 +208,9 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
   const [token, setToken] = useState("")
   const [challenge, setChallenge] = useState(0)
   const [sending, setSending] = useState(false)
+  const [slowUpload, setSlowUpload] = useState<{ key: string; controller: AbortController }>()
   const [target, setTarget] = useState("")
+  const lastPrinter = useRef<string | undefined>(undefined)
   const [failure, setError] = useState<PrintFailure | "">("")
   const error = failure instanceof Error ? explain(failure) : failure && m[failure]()
   const [drag, setDrag] = useState(false)
@@ -216,11 +219,15 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
   const previous = useQuery({
     queryKey: ["submission", scope, pending],
     queryFn: () => lookup(accessKey, pending!),
-    enabled: !!pending && !sending,
+    enabled: !!pending && (!sending || slowUpload?.key === pending),
     refetchInterval: query => (query.state.data?.id ? false : 5000),
     gcTime: 0
   })
   const recovered = pending && previous.data?.id
+  useEffect(() => {
+    // The server may have committed the job even if the POST response never arrives.
+    if (recovered && slowUpload?.key === pending) slowUpload.controller.abort()
+  }, [pending, recovered, slowUpload])
   const picker = useRef<HTMLInputElement>(null)
   const [compact, setCompact] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -262,6 +269,10 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
 
   useEffect(() => {
     if (access.fixedPrinter) setTarget("")
+    // Polling may temporarily omit an offline printer. Keep the user's settings
+    // when that same queue comes back.
+    if (!printer?.id || printer.id === lastPrinter.current) return
+    lastPrinter.current = printer.id
     update({ color: false, duplex: false })
   }, [access.fixedPrinter, printer?.id, update])
 
@@ -332,8 +343,13 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
         }
         if (pendingKey(scope) !== key) throw new ApiError("submission_conflict", 409)
       }
+      const controller = new AbortController()
+      const check = window.setTimeout(() => setSlowUpload({ key, controller }), 12_000)
+      // Allow a slow uplink (16 KiB/s) plus time for connection and server processing.
+      const limit = window.setTimeout(() => controller.abort(), 90_000 + Math.ceil(pdf.size / 16_384) * 1000)
       const result = await request<JobTracking | { id: string }>("jobs", {
         method: "POST",
+        signal: controller.signal,
         body: pdf,
         headers: {
           "Content-Type": "application/pdf",
@@ -344,6 +360,10 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
           "X-Print-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
           "Idempotency-Key": key
         }
+      }).finally(() => {
+        window.clearTimeout(check)
+        window.clearTimeout(limit)
+        setSlowUpload(undefined)
       })
       if ("trackingToken" in result) client.setQueryData(["status", result.id], result)
       await openJob(key, result.id)
@@ -351,7 +371,9 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
       setError(
         error instanceof MissingGlyphError
           ? "doc_font_missing"
-          : error instanceof ApiError || error instanceof TypeError
+          : error instanceof ApiError ||
+              error instanceof TypeError ||
+              (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"))
             ? error
             : "doc_export"
       )
