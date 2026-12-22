@@ -537,6 +537,8 @@ function stationAction(client: string, label: string) {
   click(label)
 }
 const simulatorName = "X Printer Simulator"
+const requestClaim = (deviceId: string, token?: string) =>
+  device("claim", { deviceId, printers: [simulatorName] }, token)
 const drivers = (color: boolean) => [{ name: simulatorName, color, duplex: !color }]
 const publish = (deviceId: string, color: boolean) =>
   device("heartbeat", { deviceId, enabled: true, printers: drivers(color) })
@@ -1107,7 +1109,10 @@ async function submitDevice(id: string) {
 async function checkDeviceAccess() {
   section("printers")
   await text(zh.no_stations)
-  assert.equal(evaluate("document.querySelectorAll('.admin-nav nav a').length"), 4)
+  assert.deepEqual(
+    evaluate("Array.from(document.querySelectorAll('.admin-nav nav a'), item => item.dataset.section)"),
+    ["codes", "printers", "queue", "history", "logs"]
+  )
   assert.equal(evaluate("location.search"), "?section=printers")
   const dialog = "[role=dialog]"
   for (const id of [east, west, ...nativeSites]) {
@@ -1130,15 +1135,49 @@ async function checkDeviceAccess() {
   }).then(response => response.status)`)
   assert.equal(adminStatus("", { remark: stationLabel(east) }), 409)
   const spoof = { deviceId: west, enabled: true, printers: drivers(true) }
-  assert.equal((await device("claim", { deviceId: east })).status, 401)
+  assert.equal((await requestClaim(east)).status, 401)
   assert((await publish(east, false)).ok)
   assert((await publish(west, true)).ok)
   assert.equal((await device("heartbeat", spoof, initial)).status, 401)
-  assert.equal((await device("claim", { deviceId: west }, initial)).status, 401)
+  assert.equal((await requestClaim(west, initial)).status, 401)
   assert.equal((await device("heartbeat", { ...spoof, deviceId: "unknown" }, initial)).status, 401)
-  assert.equal((await device("claim", { deviceId: east }, crypto.randomUUID())).status, 401)
+  assert.equal((await requestClaim(east, crypto.randomUUID())).status, 401)
   const paired = evaluate("fetch('/api/admin').then(response => response.text())")
   assert(!paired.includes(simulatorName) && !paired.includes(east) && !paired.includes("localName"))
+  const incident = {
+    eventId: crypto.randomUUID().replaceAll("-", ""),
+    code: "crash",
+    job: "FEDCBA9876543210",
+    occurredAt: new Date().toISOString()
+  }
+  const batch = { deviceId: east, events: [incident] }
+  assert.equal((await fetch(`${origin}/api/admin/diagnostics`)).status, 401)
+  assert.equal((await device("diagnostics", batch, tokens.get(west))).status, 401)
+  assert.equal((await device("diagnostics", { deviceId: east, events: [{ ...incident, raw: "private" }] })).status, 400)
+  assert((await device("diagnostics", batch)).ok)
+  assert((await device("diagnostics", batch)).ok)
+  assert.equal((await database`SELECT 1 FROM device_diagnostics WHERE device_id=${stationId(east)}`).length, 1)
+  section("logs")
+  await text(zh.diagnostic_crash)
+  browser("fill", "input[name=query]", incident.job)
+  browser("press", "Enter")
+  await text(incident.job)
+  browser("fill", "input[name=query]", "unrelated")
+  browser("press", "Enter")
+  await text(zh.logs_empty)
+  section("printers")
+  assert(
+    (
+      await device("heartbeat", {
+        deviceId: east,
+        enabled: true,
+        printers: [{ ...drivers(false)[0], fault: "paper_out" }]
+      })
+    ).ok
+  )
+  await text(zh.fault_paper_out)
+  assert((await publish(east, false)).ok)
+  console.log("PASS diagnostic redaction, device binding, duplicate delivery, search and paper-out visibility")
   const plain = await fetch(`${origin}/api/device/ws`, { headers: { Authorization: `Bearer ${initial}` } })
   assert.equal(plain.status, 400)
   assert.deepEqual(await plain.json(), { error: "upgrade" })
@@ -1159,7 +1198,7 @@ async function checkDeviceAccess() {
   assert.equal(other.readyState, WebSocket.OPEN)
   const replacement = tokens.get(east)!
   assert(initial !== replacement)
-  assert.equal((await device("claim", { deviceId: east }, initial)).status, 401)
+  assert.equal((await requestClaim(east, initial)).status, 401)
   assert.equal(adminStatus("/revoke", { deviceId: stationId(east), version: 1 }), 409)
   assert((await publish(east, false)).ok)
   const current = socketFor(replacement)
@@ -1176,7 +1215,7 @@ async function checkDeviceAccess() {
   const rejected = socketFor(replacement)
   await until(() => rejected.readyState === WebSocket.CLOSED, "Revoked socket reconnected")
   assert.equal((await device("heartbeat", { ...spoof, deviceId: east })).status, 401)
-  assert.equal((await device("claim", { deviceId: east })).status, 401)
+  assert.equal((await requestClaim(east)).status, 401)
   assert((await publish(west, true)).ok)
   const rows = await database`SELECT device_id, ready FROM printers`
   assert(rows.some(row => row.device_id === stationId(east) && !row.ready))
@@ -1190,7 +1229,7 @@ async function checkDeviceAccess() {
   checkLayout("devices")
   stationAction(east, zh.issue_key)
   await submitDevice(east)
-  assert.equal((await device("claim", { deviceId: east }, replacement)).status, 401)
+  assert.equal((await requestClaim(east, replacement)).status, 401)
   section("codes")
   console.log(
     "PASS per-device issuance, identity binding, rotation, revocation, WebSocket isolation and reauthorization"
@@ -1268,12 +1307,8 @@ async function checkStationDeletion() {
   await database`INSERT INTO access_codes (id, name, enabled, starts_at, printer_id) VALUES (${link}, 'Fixed', true, now(), ${target})`
   const connection = socketFor(tokens.get(west)!)
   await until(() => connection.readyState === WebSocket.OPEN, "Station did not connect")
-  const report = () =>
-    device("heartbeat", {
-      deviceId: west,
-      enabled: true,
-      printers: [...drivers(true), { name: "Private Windows queue", color: false, duplex: true }]
-    })
+  const printers = [...drivers(true), { name: "Private Windows queue", color: false, duplex: true }]
+  const report = () => device("heartbeat", { deviceId: west, enabled: true, printers })
   assert((await report()).ok)
   browser("tap", "[data-section=printers]")
   await until(
@@ -1302,6 +1337,45 @@ async function checkStationDeletion() {
       { name: "West desk", enabled: true, timeout_seconds: 60 }
     ]
   )
+  const queued = ["EEEE000000000001", "EEEE000000000002", "EEEE000000000003", "EEEE000000000004"]
+  for (const [index, id] of queued.entries()) {
+    const printer = index % 2 === 1 ? secondary.id : target
+    await database`INSERT INTO print_jobs(id,access,submission,object_key,sha256,settings,pages,state,device_id,printer,target,destination,client)
+      SELECT ${id},access,${crypto.randomUUID()},object_key,sha256,settings || '{"color":false,"duplex":false}'::jsonb, pages,'queued',device_id,printer,${printer},destination,client
+      FROM print_jobs WHERE id=${history.id}`
+  }
+  const claim = async () => {
+    const response = await device("claim", { deviceId: west, printers: printers.map(printer => printer.name) })
+    assert(response.ok)
+    return (await response.json()).job
+  }
+  const first = await claim()
+  assert.equal(first.id, queued[0])
+  const reportEvent = (job: { id: string; lease: string }, state: string, detail?: string) =>
+    device("event", { deviceId: west, id: job.id, lease: job.lease, state, detail })
+  assert((await reportEvent(first, "blocked", "paper_jam")).ok)
+  const second = await claim()
+  assert.equal(second.id, queued[1])
+  assert.equal(await claim(), null)
+  assert((await report()).ok)
+  const recovered = await claim()
+  assert.equal(recovered.id, queued[0])
+  assert.equal(await claim(), null)
+  assert.equal((await database`SELECT failures FROM print_jobs WHERE id=${first.id}`)[0].failures, 0)
+  assert((await reportEvent(recovered, "reconcile")).ok)
+  assert((await reportEvent(second, "printing")).ok)
+  assert((await reportEvent(second, "unsupported")).ok)
+  assert((await reportEvent(second, "unsupported")).ok)
+  const [rejection] = await database`SELECT state,detail FROM print_jobs WHERE id=${second.id}`
+  assert.equal(rejection.state, "failed")
+  assert.equal(rejection.detail, "capability")
+  const next = await claim()
+  assert.equal(next.id, queued[3])
+  assert((await reportEvent(next, "invalid")).ok)
+  assert.equal(await claim(), null)
+  assert.equal((await database`SELECT state FROM print_jobs WHERE id=${next.id}`)[0].state, "failed")
+  await database`DELETE FROM print_jobs WHERE id IN ${database(queued)}`
+  console.log("PASS per-printer FIFO, blocked recovery, driver rejection, invalid PDFs and restore guard")
   browser("tap", `${nested} [aria-label="${en.disable}"]`)
   browser("wait", `${nested} [aria-label="${en.enable}"]`)
   const fixed: Access = await (await fetch(origin + "/api/access", { headers: { "x-print-access": link } })).json()
@@ -1329,7 +1403,7 @@ async function checkStationDeletion() {
   await until(() => evaluate(`!document.querySelector('${row}, [role=dialog]')`), "Deleted station still listed")
   await until(() => connection.readyState === WebSocket.CLOSED, "Deleted station socket still open")
   assert.equal((await report()).status, 401)
-  assert.equal((await device("claim", { deviceId: west })).status, 401)
+  assert.equal((await requestClaim(west)).status, 401)
   assert((await publish(east, false)).ok)
   const access: Access = await (await fetch(origin + "/api/access", { headers: { "x-print-access": link } })).json()
   assert(access.fixedPrinter && access.printers.length === 0)
@@ -2067,13 +2141,34 @@ async function checkAccessWindow(access: string) {
 }
 
 async function checkReplay(access: string, id: string, revoked: boolean) {
-  const [{ submission, client }] = await database`SELECT submission, client FROM print_jobs WHERE id=${id}`
-  const response = await fetch(origin + "/api/jobs", {
-    method: "POST",
-    headers: { "x-print-access": access, "idempotency-key": submission }
-  })
+  const [{ submission, client, target, settings, object_key }] = await database`SELECT * FROM print_jobs WHERE id=${id}`
+  const headers = { "x-print-access": access, "idempotency-key": submission }
+  const response = await fetch(origin + "/api/submission", { headers })
   assert.equal(response.status, revoked ? 403 : 200)
   assert.deepEqual(await response.json(), revoked ? { error: "expired" } : { id })
+  if (!revoked) {
+    const pdf = await storage.file(object_key).arrayBuffer()
+    const retry = (printer = target, options = settings, body = pdf) =>
+      fetch(origin + "/api/jobs", {
+        method: "POST",
+        body,
+        headers: {
+          ...headers,
+          "content-type": "application/pdf",
+          "x-printer-id": printer,
+          "x-print-settings": JSON.stringify(options)
+        }
+      })
+    assert.deepEqual(await (await retry()).json(), { id })
+    for (const result of await Promise.all([
+      retry(targets.get(west)),
+      retry(target, { ...settings, paper: "A5" }),
+      retry(target, settings, pdf.slice(0, -1))
+    ])) {
+      assert.equal(result.status, 409)
+      assert.deepEqual(await result.json(), { error: "submission_conflict" })
+    }
+  }
   const [row] = await database`SELECT count(*)::int AS total FROM print_jobs WHERE submission=${submission}`
   assert.equal(row.total, 1)
   assert.deepEqual((await database`SELECT client FROM print_jobs WHERE id=${id}`)[0].client, client)
@@ -2101,7 +2196,7 @@ async function checkRateLimit(id: string) {
   assert.fail("Submission rate limit did not activate")
 }
 
-async function send(file: string, kind: string, deviceId = kind === "docx" ? west : east) {
+async function send(file: string, kind: string, deviceId = kind === "docx" ? west : east, loseResponse = false) {
   const select = (client: string) => chooseOption("#destination", targets.get(client)!)
   if (nativeSites.includes(deviceId)) {
     const mode = deviceId === "South" ? zh.color : zh.mono
@@ -2202,7 +2297,35 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
     browser("set", "media")
   }
   if (!nativeSites.includes(deviceId)) assert((await publish(deviceId, deviceId === west)).ok)
+  if (loseResponse) {
+    evaluate(`(() => {
+      const send = window.fetch
+      window.fetch = async (url, init) => {
+        if (url === "/api/submission") throw new TypeError("offline")
+        const response = await send(url, init)
+        if (url === "/api/jobs" && init?.method === "POST" && response.ok) {
+          window.interruptedKey = init.headers["Idempotency-Key"]
+          throw new TypeError("connection lost")
+        }
+        return response
+      }
+    })()`)
+  }
   browser("click", ".send button")
+  if (loseResponse) {
+    await text(zh.network)
+    const key = evaluate("window.interruptedKey")
+    assert(key && evaluate("Object.values(localStorage).includes(window.interruptedKey)"))
+    const rows = await database`SELECT id FROM print_jobs WHERE submission=${key}`
+    assert.equal(rows.length, 1)
+    browser("reload")
+    await text(zh.submission_found)
+    assert(!evaluate("!!document.querySelector('#file')"))
+    click(`${zh.track} · ${rows[0].id}`)
+    await lookupJob(rows[0].id)
+    assert.equal((await database`SELECT id FROM print_jobs WHERE submission=${key}`).length, 1)
+    console.log("PASS lost POST response, refresh and recovery of the original job")
+  }
   await until(() => evaluate("!!document.querySelector('.result strong')"), "Missing job number")
   const id = evaluate("document.querySelector('.result strong').innerText")
   assert.match(id, /^[A-F0-9]{16}$/)
@@ -2230,8 +2353,8 @@ async function send(file: string, kind: string, deviceId = kind === "docx" ? wes
 async function checkQueue(ids: string[]) {
   await publish(east, false)
   await publish(west, true)
-  const claim = async (deviceId: string) => (await (await device("claim", { deviceId })).json()).job
-  assert.equal((await device("claim", { deviceId: "unregistered" })).status, 401)
+  const claim = async (deviceId: string) => (await (await requestClaim(deviceId)).json()).job
+  assert.equal((await requestClaim("unregistered")).status, 401)
   await database`UPDATE printers SET enabled=false WHERE device_id=${stationId(east)}`
   assert.equal(await claim(east), null)
   await publish(east, false)
@@ -2278,6 +2401,12 @@ async function checkQueue(ids: string[]) {
     if (index === 1) {
       assert((await event("printing")).ok)
       assert.equal((await event("retry")).status, 409)
+      server.kill()
+      await server.exited
+      server = launchTestServer()
+      await ready()
+      await publish(west, true)
+      assert((await event("renew")).ok)
       assert.equal(await pending(), null)
       await database`UPDATE print_jobs SET lease_limit=now()+interval '0.1 second' WHERE id=${id}`
       assert((await event("renew")).ok)
@@ -2808,7 +2937,7 @@ async function checkApplication() {
     if (message.data === "wake") otherWakes++
   }
   await until(() => wakes > 0 && otherWakes > 0, "Missing WS connection")
-  const ids = [await send(resolve(folder, "pages.pdf"), "pdf")]
+  const ids = [await send(resolve(folder, "pages.pdf"), "pdf", east, true)]
   assert(wakes >= 2, "No WebSocket notification after submission")
   await checkReplay(access, ids[0], false)
   assert.equal(other.readyState, WebSocket.OPEN)
@@ -2858,19 +2987,30 @@ async function checkApplication() {
   console.log("PASS admin access, QR revocation, job lookup, polling, language and mobile layout")
 }
 
-await admin`CREATE DATABASE ${admin(unique)}`
-const server = Bun.spawn([process.execPath, "server.ts"], { env, stdout: "inherit", stderr: "inherit" })
-try {
-  await makeFiles()
+function launchTestServer() {
+  return Bun.spawn([process.execPath, "server.ts"], {
+    env,
+    stdout: "inherit",
+    stderr: "inherit"
+  })
+}
+async function ready() {
   for (let tries = 0; tries < 50; tries++) {
     if (
       await fetch(`${origin}/api/health`)
         .then(response => response.ok)
         .catch(() => false)
     )
-      break
+      return
     await Bun.sleep(250)
   }
+  throw new Error("Test server failed to start")
+}
+await admin`CREATE DATABASE ${admin(unique)}`
+let server = launchTestServer()
+try {
+  await makeFiles()
+  await ready()
   if (process.argv.includes("--edge") || process.argv.includes("--access")) {
     await checkEdge()
   } else if (process.argv.includes("--editor")) {
