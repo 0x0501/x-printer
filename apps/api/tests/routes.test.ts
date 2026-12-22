@@ -13,6 +13,7 @@ Object.assign(process.env, {
   S3_SECRET_ACCESS_KEY: "unused"
 })
 const { createApi } = await import("../src/app")
+const { transition } = await import("../src/queue")
 const api = createApi(await fontCatalogue(`${import.meta.dir}/missing-fonts`))
 const source = visitor(new Headers(), "127.0.0.1")
 
@@ -23,6 +24,7 @@ function request(path: string, init?: RequestInit) {
 test("admin middleware protects the dashboard, nested PDFs and mutations", async () => {
   for (const [path, method] of [
     ["/admin", "GET"],
+    ["/admin/diagnostics", "GET"],
     ["/admin/jobs/0123456789ABCDEF/pdf", "GET"],
     ["/admin/devices", "PATCH"],
     ["/admin/codes", "POST"]
@@ -31,6 +33,45 @@ test("admin middleware protects the dashboard, nested PDFs and mutations", async
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ error: "unauthorized" })
   }
+})
+
+test("separate retryable preflight errors from existing Windows jobs", () => {
+  expect(transition("leased", "retry", 2)).toBe("queued")
+  expect(transition("leased", "retry", 3)).toBe("failed")
+  expect(transition("leased", "invalid", 0)).toBe("failed")
+  expect(transition("printing", "unsupported", 0)).toBe("failed")
+  expect(transition("failed", "unsupported", 0)).toBe("failed")
+  expect(transition("review", "unsupported", 0)).toBeNull()
+  expect(transition("leased", "blocked", 3)).toBe("queued")
+  expect(transition("leased", "reconcile", 0)).toBe("review")
+  expect(transition("printing", "unsubmitted", 1)).toBe("queued")
+  expect(transition("printing", "retry", 1)).toBeNull()
+  expect(transition("printing", "timeout", 1)).toBe("review")
+  expect(transition("review", "blocked", 0)).toBeNull()
+  expect(transition("review", "unsubmitted", 0)).toBeNull()
+  expect(transition("review", "completed", 0)).toBe("completed")
+  for (const state of ["invalid", "unsupported", "reconcile", "blocked", "unsubmitted", "retry", "printing"] as const)
+    expect(transition("completed", state, 0)).toBeNull()
+})
+
+test("claims require at least one eligible printer", async () => {
+  const headers = { Authorization: `Bearer xp_${"a".repeat(43)}` }
+  for (const printers of [undefined, [], [""]]) {
+    const body = JSON.stringify({ deviceId: "office", printers })
+    expect((await request("/device/claim", { method: "POST", headers, body })).status).toBe(400)
+  }
+})
+
+test("submission lookup and diagnostics require credentials and reject unstructured data", async () => {
+  expect((await request("/submission")).status).toBe(403)
+  const send = (body: string) =>
+    request("/device/diagnostics", {
+      method: "POST",
+      headers: { "Content-Length": String(body.length), Authorization: `Bearer xp_${"a".repeat(43)}` },
+      body
+    })
+  expect((await send("x".repeat(8193))).status).toBe(413)
+  expect((await send(JSON.stringify({ deviceId: "office", events: [{ message: "raw stack" }] }))).status).toBe(400)
 })
 
 test("reject a cross-origin write before processing its body", async () => {

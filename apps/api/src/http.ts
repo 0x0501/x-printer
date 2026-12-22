@@ -25,6 +25,8 @@ export class HttpError extends Error {
 }
 
 export function failure(error: unknown) {
+  if (error instanceof HttpError && error.status === 429)
+    return Response.json({ error: error.message }, { status: 429, headers: { "Retry-After": "60" } })
   if (error instanceof HttpError) return Response.json({ error: error.message }, { status: error.status })
   if (error instanceof z.ZodError || error instanceof SyntaxError)
     return Response.json({ error: "invalid" }, { status: 400 })

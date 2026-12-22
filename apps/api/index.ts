@@ -2,6 +2,7 @@ import { resolve } from "node:path"
 import { type BunWebSocketData, websocket } from "@hono/bun"
 import { createApi } from "./src/app"
 import { initAuth } from "./src/auth"
+import { purgeDiagnostics } from "./src/diagnostics"
 import { fontCatalogue } from "./src/fonts"
 import { failure } from "./src/http"
 import { migrateDatabase } from "./src/migrate"
@@ -21,6 +22,9 @@ export async function serve({ port, hostname, fallback }: ServerOptions) {
   await migrateDatabase(resolve(import.meta.dir, "drizzle"))
   await initAuth()
   const api = createApi(fonts)
+  const purge = () => void purgeDiagnostics().catch(failure)
+  purge()
+  setInterval(purge, 3600_000).unref()
   const server = Bun.serve<BunWebSocketData>({
     port,
     hostname,

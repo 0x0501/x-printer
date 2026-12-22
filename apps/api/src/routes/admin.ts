@@ -3,6 +3,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm"
 import { Hono } from "hono"
 import { z } from "zod"
 import { isAdmin, origin } from "../auth"
+import { searchDiagnostics } from "../diagnostics"
 import { codes, db, devices, jobs, printers as registry } from "../db"
 import {
   changeKey,
@@ -72,6 +73,8 @@ adminRoutes.get("/", async () => {
     jobs: queue
   })
 })
+
+adminRoutes.get("/diagnostics", async context => json(await searchDiagnostics(context.req.query("q") ?? "")))
 
 adminRoutes.get("/jobs", async context => {
   const before = context.req.query("before")

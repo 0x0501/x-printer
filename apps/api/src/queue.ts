@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm"
 import { z } from "zod"
-import { compatible, type JobState, type PrintPolicy } from "@x-printer/shared"
+import { compatible, printerFaults, type JobState, type PrintPolicy } from "@x-printer/shared"
 import { db, devices, jobs, printers } from "./db"
 import { authorizeDevice, claimSchema } from "./devices"
 import { HttpError } from "./http"
@@ -12,7 +12,8 @@ export const heartbeatSchema = claimSchema.extend({
       z.object({
         name: z.string().trim().min(1).max(256),
         color: z.boolean(),
-        duplex: z.boolean()
+        duplex: z.boolean(),
+        fault: z.enum(printerFaults).optional()
       })
     )
     .max(128)
@@ -21,14 +22,26 @@ export const heartbeatSchema = claimSchema.extend({
 export const eventSchema = claimSchema.extend({
   id: z.string().length(16),
   lease: z.uuid(),
-  state: z.enum(["renew", "printing", "completed", "review", "retry"]),
+  state: z.enum([
+    "renew",
+    "printing",
+    "completed",
+    "review",
+    "retry",
+    "blocked",
+    "invalid",
+    "unsupported",
+    "unsubmitted",
+    "reconcile"
+  ]),
   detail: z.string().max(2048).nullish()
 })
 type Job = typeof jobs.$inferSelect
 type Event = z.infer<typeof eventSchema>
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
-const live = sql<boolean>`${printers.ready} AND ${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
+const recent = sql<boolean>`${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
+const live = sql<boolean>`${printers.ready} AND ${recent}`
 const owner = and(eq(printers.deviceId, devices.id), isNull(devices.deletedAt))
 const available = and(live, eq(printers.enabled, true))
 const deadline = sql`clock_timestamp() + interval '60 seconds'`
@@ -44,7 +57,7 @@ const jobFields = {
   settings: jobs.settings,
   detail: sql<
     string | null
-  >`case when ${jobs.detail} in ('admin', 'lease_timeout', 'capability') then ${jobs.detail} end`
+  >`case when ${jobs.detail} in ('admin', 'lease_timeout', 'capability', 'invalid_pdf', 'reconciliation') then ${jobs.detail} end`
 }
 
 export function printQueue() {
@@ -93,7 +106,7 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
     const deviceId = device.id
     const existing = await tx
       .update(printers)
-      .set({ ready: false })
+      .set({ ready: false, fault: null })
       .where(eq(printers.deviceId, deviceId))
       .returning({ localName: printers.localName })
     if (status.printers.length) {
@@ -109,7 +122,8 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
           localName: item.name,
           color: item.color,
           duplex: item.duplex,
-          ready: status.enabled,
+          ready: status.enabled && !item.fault,
+          fault: item.fault ?? null,
           seen: sql`clock_timestamp()`
         }
       })
@@ -119,9 +133,10 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
         .onConflictDoUpdate({
           target: [printers.deviceId, printers.localName],
           set: {
-            color: sql`excluded.color`,
-            duplex: sql`excluded.duplex`,
-            ready: status.enabled,
+            color: sql`case when excluded.fault is null then excluded.color else ${printers.color} end`,
+            duplex: sql`case when excluded.fault is null then excluded.duplex else ${printers.duplex} end`,
+            ready: sql`excluded.ready`,
+            fault: sql`excluded.fault`,
             seen: sql`excluded.seen`
           }
         })
@@ -137,6 +152,7 @@ export function catalog() {
       name: printers.name,
       enabled: printers.enabled,
       online: live,
+      fault: sql<(typeof printers.$inferSelect)["fault"]>`case when ${recent} then ${printers.fault} end`,
       color: printers.color,
       duplex: printers.duplex,
       seen: printers.seen,
@@ -179,20 +195,34 @@ export async function destination(tx: Transaction, id: string, settings: Job["se
   return printer
 }
 
-export function transition(state: JobState, event: Event["state"] | "timeout", attempt: number): JobState | null {
+export function transition(state: JobState, event: Event["state"] | "timeout", failures: number): JobState | null {
   if (event === "completed" && (state === "printing" || state === "completed" || state === "review")) return "completed"
   if (event === "review" && (state === "printing" || state === "review")) return "review"
-  if (event === "retry" && (state === "queued" || state === "failed")) return state
+  if (event === "reconcile" && (state === "leased" || state === "review")) return "review"
+  if (event === "invalid" && (state === "leased" || state === "failed")) return "failed"
+  if (event === "unsupported" && (state === "printing" || state === "failed")) return "failed"
+  if (event === "blocked" && (state === "leased" || state === "printing" || state === "queued")) return "queued"
+  if ((event === "retry" || event === "unsubmitted") && (state === "queued" || state === "failed")) return state
   if (state !== "leased" && state !== "printing") return null
   if (event === "renew") return state
   if (event === "printing") return "printing"
   if (event === "timeout" && state === "printing") return "review"
-  if ((event === "retry" || event === "timeout") && state === "leased") return attempt >= 3 ? "failed" : "queued"
+  if (event === "unsubmitted" || ((event === "retry" || event === "timeout") && state === "leased"))
+    return failures >= 3 ? "failed" : "queued"
   return null
 }
 
+const eventDetails: Partial<Record<Event["state"] | "timeout", string>> = {
+  timeout: "lease_timeout",
+  invalid: "invalid_pdf",
+  unsupported: "capability",
+  reconcile: "reconciliation"
+}
+
 async function advance(tx: Transaction, job: Job, event: Event["state"] | "timeout", detail?: string | null) {
-  const next = transition(job.state, event, job.attempt)
+  const failed = event === "retry" || event === "unsubmitted" || (event === "timeout" && job.state === "leased")
+  const failures = job.failures + Number(failed)
+  const next = transition(job.state, event, failures)
   if (!next) return false
   const holding = next === "leased" || next === "printing"
   if (next === job.state && !holding) return true
@@ -200,9 +230,10 @@ async function advance(tx: Transaction, job: Job, event: Event["state"] | "timeo
     .update(jobs)
     .set({
       state: next,
+      failures,
       finishedAt: finishedAt(next),
       deadline: holding ? sql`least(${deadline}, ${jobs.leaseLimit})` : null,
-      detail: event === "timeout" ? "lease_timeout" : (detail ?? null)
+      detail: eventDetails[event] ?? detail ?? null
     })
     .where(eq(jobs.seq, job.seq))
   return true
@@ -230,12 +261,19 @@ export async function report(event: Event, hash: string) {
       .for("update")
     if (!job) return false
     if (job.expired && (event.state === "renew" || event.state === "printing")) return false
+    if (event.state === "blocked" && (job.job.state === "leased" || job.job.state === "printing")) {
+      const fault = z.enum(printerFaults).safeParse(event.detail)
+      await tx
+        .update(printers)
+        .set({ ready: false, fault: fault.success ? fault.data : "offline" })
+        .where(eq(printers.id, job.job.target))
+    }
     if (event.state === "printing" && job.job.state === "leased") {
       try {
         await destination(tx, job.job.target, job.job.settings)
       } catch (error) {
         if (!(error instanceof HttpError)) throw error
-        await advance(tx, job.job, "retry", "capability")
+        await advance(tx, job.job, "blocked", "capability")
         return false
       }
     }
@@ -243,26 +281,34 @@ export async function report(event: Event, hash: string) {
   })
 }
 
-export async function claim(clientId: string, hash: string) {
+export async function claim(clientId: string, hash: string, eligible: string[]) {
   return db.transaction(async tx => {
     const { id } = await authorizeDevice(hash, clientId, tx)
     await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${id}))`)
-    const [head] = await tx
-      .select()
+    const [result] = await tx
+      .select({ head: jobs, printer: printers })
       .from(jobs)
-      .where(and(active, eq(jobs.deviceId, id)))
+      .innerJoin(printers, and(eq(printers.id, jobs.target), eq(printers.deviceId, id)))
+      .where(
+        and(
+          eq(jobs.state, "queued"),
+          eq(jobs.deviceId, id),
+          available,
+          inArray(printers.localName, eligible),
+          sql`(${printers.color} or not (${jobs.settings}->>'color')::boolean)
+          and (${printers.duplex} or not (${jobs.settings}->>'duplex')::boolean)
+          and not exists (
+            select 1 from print_jobs prior
+            where prior.target = ${jobs.target} and prior.seq < ${jobs.seq}
+              and prior.state in ('queued','leased','printing','review')
+          )`
+        )
+      )
       .orderBy(asc(jobs.seq))
       .limit(1)
       .for("update")
-    if (head?.state !== "queued") return null
-    const [result] = await tx
-      .select({ printer: printers })
-      .from(devices)
-      .innerJoin(printers, owner)
-      .where(and(eq(printers.deviceId, id), eq(printers.id, head.target), available))
-      .for("share")
-    const printer = result?.printer
-    if (!printer || !compatible(printer, head.settings)) return null
+    if (!result) return null
+    const { head, printer } = result
     const lease = crypto.randomUUID()
     await tx
       .update(jobs)
@@ -278,6 +324,7 @@ export async function claim(clientId: string, hash: string) {
     return {
       id: head.id,
       lease,
+      reprint: head.reprint,
       printer: printer.localName,
       objectKey: head.objectKey,
       sha256: head.sha256,
@@ -293,6 +340,8 @@ export async function resolve(id: string, attempt: number, state: "completed" | 
       state,
       finishedAt: finishedAt(state),
       lease: null,
+      reprint: state === "queued" ? sql`${jobs.reprint} + 1` : undefined,
+      failures: state === "queued" ? 0 : undefined,
       detail: "admin",
       deadline: null
     })
@@ -313,7 +362,7 @@ export async function status(id: string) {
   const [{ ahead }] = await db
     .select({ ahead: count() })
     .from(jobs)
-    .where(and(active, eq(jobs.deviceId, job.deviceId), lt(jobs.seq, job.seq)))
+    .where(and(active, eq(jobs.target, job.target), lt(jobs.seq, job.seq)))
   return {
     id,
     state: job.state,
