@@ -346,14 +346,28 @@ func TestBackgroundSetting(test *testing.T) {
 		app.changing = ui.NewSignal(false)
 		app.setupHint = ui.NewSignal("")
 		app.device, app.token = ui.NewSignal("Office"), ui.NewSignal("")
-		app.devices = ui.NewSignalFunc([]printer(nil), slices.Equal[[]printer])
+		app.devices = ui.NewSignalFunc([]printer{{Name: "Office printer"}}, slices.Equal[[]printer])
+		app.selected = map[string]*ui.Signal[bool]{"Office printer": ui.NewSignal(true)}
 		window := ui.NewTester(app.settings, 600, 540)
 		text := window.Texts()
+		token, hasToken := window.Find("Show device token")
+		background, hasBackground := window.Find("Background printing")
+		hint, hasHint := window.Find("Starts with Windows and prints even when nobody is signed in.")
+		printers, hasPrinters := window.Find("Local printers")
+		printerRow, hasPrinter := window.Find("Office printer")
 		window.Close()
-		if !slices.Contains(text, "Background printing") || slices.Contains(text, "Install for this user") ||
-			!slices.Contains(text, "Starts with Windows and prints even when nobody is signed in.") ||
-			slices.Contains(text, "Simulation only · Jobs are saved as PDFs") != simulated {
+		if !hasToken || !hasBackground || !hasHint || !hasPrinters || !hasPrinter ||
+			slices.Contains(text, "Install for this user") || slices.Contains(text, "Simulation only · Jobs are saved as PDFs") != simulated {
 			test.Fatalf("simulated=%v unexpected settings %v", simulated, text)
+		}
+		if background.Y < token.Y+token.H || background.Y+background.H > printers.Y {
+			test.Fatalf("expected background printing between device fields and printers: %v %v %v", token, background, printers)
+		}
+		if background.X != printerRow.X || background.W != printerRow.W {
+			test.Fatalf("expected aligned checkbox rows: %v %v", background, printerRow)
+		}
+		if hint.X <= background.X || hint.Y > background.Y+background.H/2 || hint.Y+hint.H < background.Y+background.H/2 {
+			test.Fatalf("expected inline background printing hint: %v %v", background, hint)
 		}
 	}
 }

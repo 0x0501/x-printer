@@ -162,6 +162,7 @@ func (app *panel) settings() {
 					app.textField("device", tr("Device name"), app.device)
 					app.tokenField()
 				})
+				app.backgroundSetting()
 			})
 			controls.Divider()
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Field)).Children(func() {
@@ -171,8 +172,6 @@ func (app *panel) settings() {
 					ui.Text(tr("Simulation only · Jobs are saved as PDFs")).Style(controls.Small)
 				}
 			})
-			controls.Divider()
-			app.backgroundSetting()
 		})
 	})
 }
@@ -181,25 +180,23 @@ func (app *panel) backgroundSetting() {
 	label := app.tr("Background printing")
 	ui.CheckboxBase(app.autoStart).Key("background-printing").Label(label).
 		Disabled(func() bool { return app.control == nil || app.changing.Get() }).OnChange(app.changeBackground).
-		Style(controls.Row, controls.Target, style.Gap(controls.Inset), style.Padding(controls.Field, controls.Inset)).Children(func() {
+		Style(controls.CheckboxRow, style.Margin(-controls.Field, -controls.Inset)).Children(func() {
 		checkboxMark(app.autoStart)
-		ui.Column().Style(controls.Fill, style.Gap(controls.Unit)).Children(func() {
-			ui.Text(label).Style(controls.Heading)
-			ui.Text(func() string {
-				switch {
-				case app.control == nil:
-					return app.tr("Service registration is disabled in automated tests.")
-				case app.changing.Get():
-					return app.tr("Updating the Windows service…")
-				case app.setupHint.Get() != "":
-					return app.tr(app.setupHint.Get())
-				case app.autoStart.Get():
-					return app.tr("Starts with Windows and prints even when nobody is signed in.")
-				default:
-					return app.tr("Print only while X Printer is open. Enabling requires administrator approval.")
-				}
-			}).Key("background-hint").Style(controls.Small, style.Width(style.Fill))
-		})
+		ui.Text(label).Style(controls.CheckboxLabel, style.NoShrink(true))
+		ui.Text(func() string {
+			switch {
+			case app.control == nil:
+				return app.tr("Service registration is disabled in automated tests.")
+			case app.changing.Get():
+				return app.tr("Updating the Windows service…")
+			case app.setupHint.Get() != "":
+				return app.tr(app.setupHint.Get())
+			case app.autoStart.Get():
+				return app.tr("Starts with Windows and prints even when nobody is signed in.")
+			default:
+				return app.tr("Print only while X Printer is open. Enabling requires administrator approval.")
+			}
+		}).Key("background-hint").Style(controls.Fill, controls.Small)
 	})
 }
 
@@ -236,12 +233,10 @@ func (app *panel) printers() {
 		if item.Duplex {
 			side = "Duplex"
 		}
-		ui.CheckboxBase(selected).OnChange(app.clearFormError).Key("printer-"+strconv.Itoa(index)).Label(item.Name).
-			Style(controls.Row, controls.Target, style.Padding(controls.Inset), style.Gap(controls.Inset),
-				style.BorderWidth(1), style.BorderColor(controls.Border),
-				style.Checked(style.BorderColor(controls.Stroke))).Children(func() {
+		ui.CheckboxBase(selected).OnChange(app.clearFormError).Key("printer-" + strconv.Itoa(index)).Label(item.Name).
+			Style(controls.CheckboxRow).Children(func() {
 			checkboxMark(selected)
-			ui.Text(item.Name).Tooltip(item.Name).Style(controls.Fill, controls.Label, style.FontSize(14), style.SingleLine(true))
+			ui.Text(item.Name).Tooltip(item.Name).Style(controls.Fill, controls.CheckboxLabel)
 			ui.Text(tr(mode)+" · "+tr(side)).Style(controls.Small, style.NoShrink(true))
 		})
 	}

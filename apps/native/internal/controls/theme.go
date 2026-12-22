@@ -62,9 +62,14 @@ var (
 	Input = style.Of(style.Width(style.Fill), style.Height(Height), style.Radius(Radius), style.Background(Paper),
 		style.TextColor(Ink), style.FontSize(14), style.BorderWidth(1), style.BorderColor(Stroke),
 		style.Hover(style.BorderColor(Subtle)), style.Focused(style.BorderColor(Focus)))
-	focusRing = style.FocusVisible(ui.Animate(nil), style.BorderWidth(1), style.BorderColor(Focus))
-	Target    = style.Of(style.Cursor(style.CursorPointer), style.Radius(Radius), style.Hover(style.Background(Hover)),
-		style.Pressed(style.Opacity(.8)), focusRing)
+	focusRing   = style.FocusVisible(ui.Animate(nil), style.BorderWidth(1), style.BorderColor(Focus))
+	interactive = style.Of(style.Cursor(style.CursorPointer), style.Radius(Radius), style.Hover(style.Background(Hover)),
+		style.Pressed(style.Opacity(.8)))
+	Target      = style.Of(interactive, focusRing)
+	CheckboxRow = style.Of(interactive, Feedback, style.Align(style.Center), style.Gap(Inset),
+		style.Margin(0, -Inset), style.Padding(Field, Inset), style.FocusVisible(style.Background(Selected)))
+	CheckboxLabel = style.Of(Label, style.FontSize(14), style.SingleLine(true))
+
 	Button  = style.Of(Target, style.Height(ButtonHeight), style.NoShrink(true), style.Padding(0, ButtonInset), style.Gap(ButtonGap))
 	Sidebar = style.Of(style.Width(SidebarWidth), style.Height(style.Fill), style.NoShrink(true),
 		style.BorderWidth(0, 1, 0, 0), style.BorderColor(Border))
