@@ -10,8 +10,7 @@ import (
 )
 
 func (app *panel) view() {
-	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Font("Geist"), style.Background(controls.Paper),
-		style.BorderWidth(1), style.BorderColor(controls.Border)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Font("Geist"), style.Background(controls.Paper)).Children(func() {
 		app.titleBar()
 		controls.Divider()
 		ui.Row().Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {

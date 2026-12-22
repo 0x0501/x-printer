@@ -58,7 +58,6 @@ export function desktop(session: string) {
       run("pointer", "move", `key=${key}`, "--settle")
       await Bun.sleep(200)
     }
-    run("pointer", "move", hover === "logo" ? "key=minimize" : "key=logo", "--settle")
     run("screenshot", resolve(folder, `native-${name}.png`))
     run("pointer", "move", "key=logo", "--settle")
   }
@@ -124,9 +123,12 @@ export function desktop(session: string) {
     }
     const boxes = caption.map(boundsFor)
     for (const [index, box] of boxes.entries()) {
-      assert.equal(box.y, boxes[0].y)
+      assert.equal(box.y, 0, `${caption[index]} must touch the top of the window`)
       assert.equal(box.x, boxes[0].x + index * box.width)
     }
+    const close = boundsFor("hide")
+    const { contentBounds } = JSON.parse(run("windows", "--json")).windows[0]
+    assert.equal(Math.round(close.x + close.width), contentBounds.width, "Close button must touch the right edge")
     const brand = boundsFor("brand")
     const logo = boundsFor("logo")
     const sidebar = boundsFor("sidebar")
@@ -340,7 +342,7 @@ export function desktop(session: string) {
       assert.equal(control("maximize").label, zh.Maximize)
       press("maximize")
       await waitFor(() => control("maximize").label === zh.Restore, "Missing restore control")
-      await shot("restore")
+      await shot("restore", "hide")
       checkActions()
       press("maximize")
       await waitFor(() => control("maximize").label === zh.Maximize, "Window did not restore")
