@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -234,10 +235,45 @@ func TestRetryAfterAndRevocation(test *testing.T) {
 	}
 }
 
+func TestDiagnosticNetwork(test *testing.T) {
+	ethernet := diagnosticNetwork{net.ParseIP("192.0.2.5"), "02:00:00:00:00:01"}
+	wifi := diagnosticNetwork{net.ParseIP("2001:db8::5"), "02:00:00:00:00:02"}
+	tunnel := diagnosticNetwork{LocalIP: net.ParseIP("10.0.0.5")}
+	networks := []diagnosticNetwork{wifi, ethernet, tunnel}
+	for _, sample := range []struct {
+		preferred net.IP
+		want      diagnosticNetwork
+	}{
+		{ethernet.LocalIP, ethernet},
+		{wifi.LocalIP, wifi},
+		{tunnel.LocalIP, tunnel},
+		{net.IPv4(127, 0, 0, 1), ethernet},
+		{nil, ethernet},
+	} {
+		got := networkFor(sample.preferred, networks)
+		if !got.LocalIP.Equal(sample.want.LocalIP) || got.MAC != sample.want.MAC {
+			test.Fatalf("wrong adapter for %v: %v", sample.preferred, got)
+		}
+	}
+	empty, err := json.Marshal(networkFor(nil, nil))
+	if err != nil || string(empty) != "{}" {
+		test.Fatal("missing network metadata must be omitted")
+	}
+}
+
 func TestDiagnosticReplayExcludesSecrets(test *testing.T) {
 	var deliveries atomic.Int32
+	expected := networkFor(nil, activeNetworks())
 	worker, server, _ := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/api/device/heartbeat" {
+			fmt.Fprint(response, `{"ok":true}`)
+			return
+		}
 		body, _ := io.ReadAll(request.Body)
+		var network diagnosticNetwork
+		if json.Unmarshal(body, &network) != nil || !network.LocalIP.Equal(expected.LocalIP) || network.MAC != expected.MAC {
+			test.Error("diagnostic did not include the local IP and MAC from the same adapter")
+		}
 		if strings.Contains(string(body), "private") || strings.Contains(string(body), testProfile().Token) || !strings.Contains(string(body), `"crash"`) {
 			test.Error("diagnostic payload missing crash or contains sensitive data")
 		}
@@ -253,6 +289,9 @@ func TestDiagnosticReplayExcludesSecrets(test *testing.T) {
 		}
 	}
 	defer server.endSession()
+	if err := server.heartbeat(test.Context(), true, nil); err != nil || !server.heartbeatIP.IsLoopback() {
+		test.Fatal("missing local address of the heartbeat connection", err)
+	}
 	server.note("download", "1234567890ABCDEF", errors.New("private signed URL "+testProfile().Token))
 	if err := server.flushIncidents(test.Context()); err == nil {
 		test.Fatal("expected transient error")

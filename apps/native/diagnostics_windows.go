@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"time"
 )
 
@@ -13,6 +14,51 @@ type incident struct {
 	Job        string `json:"job,omitempty"`
 	Status     int    `json:"status,omitempty"`
 	OccurredAt string `json:"occurredAt"`
+}
+
+type diagnosticNetwork struct {
+	LocalIP net.IP `json:"localIp,omitempty"`
+	MAC     string `json:"mac,omitempty"`
+}
+
+func activeNetworks() []diagnosticNetwork {
+	var networks []diagnosticNetwork
+	adapters, _ := net.Interfaces()
+	for _, adapter := range adapters {
+		if adapter.Flags&net.FlagUp == 0 || adapter.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		mac := ""
+		if hardware := adapter.HardwareAddr; len(hardware) == 6 && hardware[0]&1 == 0 {
+			mac = hardware.String()
+			if mac == "00:00:00:00:00:00" {
+				mac = ""
+			}
+		}
+		addresses, _ := adapter.Addrs()
+		for _, address := range addresses {
+			if network, ok := address.(*net.IPNet); ok && (network.IP.IsGlobalUnicast() || network.IP.IsLinkLocalUnicast()) {
+				networks = append(networks, diagnosticNetwork{LocalIP: network.IP, MAC: mac})
+			}
+		}
+	}
+	return networks
+}
+
+func networkFor(preferred net.IP, networks []diagnosticNetwork) diagnosticNetwork {
+	var fallback diagnosticNetwork
+	for _, candidate := range networks {
+		if candidate.LocalIP.Equal(preferred) {
+			return candidate
+		}
+		if !candidate.LocalIP.IsGlobalUnicast() || candidate.MAC == "" {
+			continue
+		}
+		if fallback.LocalIP == nil || fallback.LocalIP.To4() == nil && candidate.LocalIP.To4() != nil {
+			fallback = candidate
+		}
+	}
+	return fallback
 }
 
 func (server *api) startSession(local *store) error {
@@ -96,7 +142,15 @@ func (server *api) flushIncidents(ctx context.Context) error {
 	if err := rows.Err(); err != nil || len(events) == 0 {
 		return err
 	}
-	if err := server.post(ctx, "diagnostics", map[string]any{"deviceId": server.device, "events": events}, nil); err != nil {
+	server.mu.Lock()
+	preferred := server.heartbeatIP
+	server.mu.Unlock()
+	batch := struct {
+		DeviceID string     `json:"deviceId"`
+		Events   []incident `json:"events"`
+		diagnosticNetwork
+	}{server.device, events, networkFor(preferred, activeNetworks())}
+	if err := server.post(ctx, "diagnostics", batch, nil); err != nil {
 		return err
 	}
 	tx, err := server.local.db.Begin()

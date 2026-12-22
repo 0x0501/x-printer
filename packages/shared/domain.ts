@@ -47,6 +47,9 @@ export const diagnosticCodes = [
 ] as const
 export type Diagnostic = {
   device: string
+  ip: string | null
+  localIp: string | null
+  mac: string | null
   code: (typeof diagnosticCodes)[number]
   job: string | null
   status: number | null

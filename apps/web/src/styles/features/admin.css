@@ -150,8 +150,14 @@
 .directory th:last-child {
   width: calc(var(--button-height) + 2 * var(--group-gap));
 }
+.directory.diagnostics th:first-child {
+  width: 20%;
+}
+.directory.diagnostics th:nth-child(3) {
+  width: 29%;
+}
 .directory.diagnostics th:last-child {
-  width: 33%;
+  width: 25%;
 }
 .directory table:has(.printer-row.nested) th:last-child,
 .jobs th:last-child {
@@ -172,6 +178,9 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   margin-top: var(--spacing);
+}
+.diagnostics td p:first-child {
+  margin-top: 0;
 }
 
 .jobs th:first-child {
@@ -337,6 +346,9 @@
   }
   .directory tr + tr {
     border-top: 1px solid var(--color-border);
+  }
+  .directory.diagnostics tr {
+    grid-template-columns: minmax(0, 1fr);
   }
   .printer-row td:last-child,
   .job-row td:last-child {

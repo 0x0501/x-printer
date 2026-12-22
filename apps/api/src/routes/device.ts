@@ -25,7 +25,7 @@ deviceRoutes.post("*", async (context, next) => {
 })
 
 deviceRoutes.post("/diagnostics", async context => {
-  await ingest(context.var.body, context.var.hash)
+  await ingest(context.var.body, context.var.hash, context.env.source.ip)
   return ok()
 })
 

@@ -10,7 +10,9 @@ import (
 	"io"
 	"log"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -75,6 +77,7 @@ type api struct {
 	denied        chan struct{}
 	local         *store
 	mu            sync.Mutex
+	heartbeatIP   net.IP
 	resume        map[string]time.Time
 	lastIncident  map[string]time.Time
 	storageFailed atomic.Bool
@@ -222,6 +225,15 @@ func (server *api) heartbeat(ctx context.Context, enabled bool, printers []print
 	if printers == nil {
 		printers = []printer{}
 	}
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			if address, ok := info.Conn.LocalAddr().(*net.TCPAddr); ok {
+				server.mu.Lock()
+				server.heartbeatIP = address.IP
+				server.mu.Unlock()
+			}
+		},
+	})
 	return server.post(ctx, "heartbeat", map[string]any{"deviceId": server.device, "enabled": enabled, "printers": printers}, nil)
 }
 

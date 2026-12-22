@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { mkdir, readdir, rm } from "node:fs/promises"
+import { networkInterfaces } from "node:os"
 import { resolve } from "node:path"
 import { Database } from "bun:sqlite"
 import {
@@ -30,7 +31,8 @@ import { fontCatalogue } from "@x-printer/api/fonts"
 
 const windowsQueues = process.argv.includes("--native")
 const externalOnly = process.argv.includes("--external")
-const setupOnly = process.argv.includes("--setup") || externalOnly
+const devicesOnly = process.argv.includes("--devices")
+const setupOnly = process.argv.includes("--setup") || externalOnly || devicesOnly
 await mkdir(folder, { recursive: true })
 const unique = `xp_test_${crypto.randomUUID().replaceAll("-", "")}`
 const dbUrl = new URL(databaseUrl)
@@ -1192,20 +1194,46 @@ async function checkDeviceAccess() {
     job: "FEDCBA9876543210",
     occurredAt: new Date().toISOString()
   }
-  const batch = { deviceId: east, events: [incident] }
+  const batch = { deviceId: east, localIp: "192.0.2.7", mac: "02:ab:cd:01:02:03", events: [incident] }
   assert.equal((await fetch(`${origin}/api/admin/diagnostics`)).status, 401)
   assert.equal((await device("diagnostics", batch, tokens.get(west))).status, 401)
   assert.equal((await device("diagnostics", { deviceId: east, events: [{ ...incident, raw: "private" }] })).status, 400)
   assert((await device("diagnostics", batch)).ok)
-  assert((await device("diagnostics", batch)).ok)
-  assert.equal((await database`SELECT 1 FROM device_diagnostics WHERE device_id=${stationId(east)}`).length, 1)
+  assert((await device("diagnostics", { ...batch, localIp: "192.0.2.8" })).ok)
+  const storedEvents =
+    await database`SELECT ip, local_ip, mac FROM device_diagnostics WHERE device_id=${stationId(east)}`
+  assert.equal(storedEvents.length, 1)
+  assert.deepEqual(storedEvents[0], { ip: "127.0.0.1", local_ip: batch.localIp, mac: batch.mac.toUpperCase() })
+  const legacy = { ...incident, eventId: "b".repeat(32), job: "0000000000000001" }
+  assert((await device("diagnostics", { deviceId: west, events: [legacy] })).ok)
+  const ipv6 = { ...incident, eventId: "c".repeat(32), job: "0000000000000002" }
+  assert((await device("diagnostics", { deviceId: west, localIp: "2001:db8::5", events: [ipv6] })).ok)
   section("logs")
   await text(zh.diagnostic_crash)
-  browser("fill", "input[name=query]", incident.job)
-  browser("press", "Enter")
-  await text(incident.job)
-  browser("fill", "input[name=query]", "unrelated")
-  browser("press", "Enter")
+  await text(batch.localIp)
+  await text(batch.mac.toUpperCase())
+  await text("127.0.0.1")
+  await text(zh.not_recorded)
+  checkLayout("device-logs")
+  browser("set", "viewport", "360", "780")
+  checkLayout("device-logs-mobile")
+  browser("set", "viewport", "1280", "800")
+  const searchLogs = (term: string) => {
+    browser("fill", "input[name=query]", term)
+    browser("press", "Enter")
+  }
+  for (const term of [incident.job, batch.localIp, batch.mac, batch.mac.replaceAll(":", "-")]) {
+    searchLogs("unrelated")
+    await text(zh.logs_empty)
+    searchLogs(term)
+    await text(incident.job)
+    assert.equal(evaluate("document.querySelectorAll('.diagnostics tbody tr').length"), 1)
+  }
+  searchLogs("2001:DB8::5")
+  await text(ipv6.job)
+  searchLogs("127.0.0.1")
+  await text(legacy.job)
+  searchLogs("unrelated")
   await text(zh.logs_empty)
   section("printers")
   assert(
@@ -1219,7 +1247,7 @@ async function checkDeviceAccess() {
   )
   await text(zh.fault_paper_out)
   assert((await publish(east, false)).ok)
-  console.log("PASS diagnostic redaction, device binding, duplicate delivery, search and paper-out visibility")
+  console.log("PASS diagnostic redaction, device binding, replay, IP and MAC search and paper-out visibility")
   const plain = await fetch(`${origin}/api/device/ws`, { headers: { Authorization: `Bearer ${initial}` } })
   assert.equal(plain.status, 400)
   assert.deepEqual(await plain.json(), { error: "upgrade" })
@@ -3153,6 +3181,16 @@ async function checkApiKeys() {
     async fault => (await startSimulator(unique, "", origin, fault, false)).child
   )
   await printNext(unique, printId)
+  const [crash] = await database`SELECT ip, local_ip, mac FROM device_diagnostics
+    WHERE device_id=${station.id} AND code='crash' ORDER BY received_at DESC LIMIT 1`
+  assert.equal(crash?.ip, "127.0.0.1")
+  const adapters = Object.values(networkInterfaces())
+    .flat()
+    .filter(adapter => adapter && !adapter.internal && adapter.mac !== "00:00:00:00:00:00")
+  if (adapters.some(adapter => adapter?.family === "IPv4" && !adapter.address.startsWith("169.254."))) {
+    assert(adapters.some(adapter => adapter?.address === crash.local_ip && adapter?.mac.toUpperCase() === crash.mac))
+    console.log("PASS simulator crash report matches a local network adapter's IP and MAC")
+  }
   browser("reload")
   await text("Front desk")
   checkKeyTab("MCP")
@@ -3245,6 +3283,7 @@ try {
     waitAction(zh.new_code)
     console.log("PASS login after setup")
     if (externalOnly) await checkApiKeys()
+    if (devicesOnly) await checkDeviceAccess()
   } else if (process.argv.includes("--edge") || process.argv.includes("--access")) {
     await checkEdge()
   } else if (process.argv.includes("--editor")) {

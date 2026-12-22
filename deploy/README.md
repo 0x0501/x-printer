@@ -272,7 +272,11 @@ Before Windows submission, paper, jam and offline faults pause the printer witho
 
 SQLite stores the job and lease, PDF digest, spooler ID when available, submission, completion and acknowledgement times and the last execution state. Keep the SQLite file and its WAL together. After an interruption the station replays saved results. It checks the printer queue for the exact document title and lease-specific suffix, plus the spooler ID when available. A missing, reused or ambiguous record goes to review. Requeue authorizes a new execution. Replaying an old server snapshot against the same station journal cannot authorize that copy again. A fresh client, new origin or lost journal has no such protection.
 
-**Device logs** searches the latest 100 matching events by device label, job number, code or HTTP status. Device time and server receipt time can differ. The client queues up to 256 diagnostic events locally, separately from print receipts. An unclean session can indicate a crash, forced termination or power loss. The client sends fixed categories and identifiers only. Raw error messages, paths, credentials, signed URLs, stack dumps and documents stay out of diagnostic uploads. Server diagnostics expire after 30 days. Use the protected local logs for further investigation.
+**Device logs** shows the latest 100 matches by device label, IP address, MAC address, job number, code or HTTP status. The client queues up to 256 diagnostic events locally, separately from print receipts. An unclean session can indicate a crash, forced termination or power loss. Raw error messages, paths, credentials, signed URLs, stack dumps and documents stay out of diagnostic uploads. Server diagnostics expire after 30 days. Use the protected local logs for further investigation.
+
+Network details describe the Windows station at upload time. Queued events may have occurred on a different network. The client matches the last heartbeat's local IP to its adapter and reports the MAC when available. For a loopback connection or an unavailable adapter, it looks for an active adapter with a MAC, preferring IPv4. The server records the connection's source IP independently and shows it when it differs from the device IP. Treat client-reported addresses as diagnostic hints only.
+
+Update the server before distributing the new Windows client. Older clients can still upload events, with only the server-observed source IP available. Existing log entries keep their original data.
 
 ## 7. Backup, restore and rollback
 

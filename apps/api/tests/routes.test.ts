@@ -181,6 +181,16 @@ test("submission lookup and diagnostics require credentials and reject unstructu
     })
   expect((await send("x".repeat(8193))).status).toBe(413)
   expect((await send(JSON.stringify({ deviceId: "office", events: [{ message: "raw stack" }] }))).status).toBe(400)
+  const events = [{ eventId: "a".repeat(32), code: "crash", occurredAt: new Date().toISOString() }]
+  for (const network of [
+    { ip: "192.0.2.12" },
+    { localIp: "192.0.2.256" },
+    { localIp: "2001:db8::1%private" },
+    { mac: "AA:BB:CC:DD:EE" },
+    { mac: "00:11:22:33:44:55\nprivate" }
+  ]) {
+    expect((await send(JSON.stringify({ deviceId: "office", events, ...network }))).status).toBe(400)
+  }
 })
 
 test("reject a cross-origin write before processing its body", async () => {

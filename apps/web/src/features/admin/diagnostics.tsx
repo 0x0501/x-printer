@@ -48,6 +48,7 @@ export function Diagnostics() {
                 <tr>
                   <th>{m.device_name()}</th>
                   <th>{m.status()}</th>
+                  <th>{m.logs_network()}</th>
                   <th>{m.logs_time()}</th>
                 </tr>
               </thead>
@@ -63,6 +64,21 @@ export function Diagnostics() {
                       <p className="font-mono">
                         {event.code}
                         {event.status && ` · HTTP ${event.status}`}
+                      </p>
+                    </td>
+                    <td>
+                      {event.localIp && (
+                        <p>
+                          {m.logs_local_ip()} <span className="font-mono">{event.localIp}</span>
+                        </p>
+                      )}
+                      {event.ip && event.ip !== event.localIp && (
+                        <p>
+                          {m.logs_source_ip()} <span className="font-mono">{event.ip}</span>
+                        </p>
+                      )}
+                      <p>
+                        MAC <span className="font-mono">{event.mac ?? m.not_recorded()}</span>
                       </p>
                     </td>
                     <td>

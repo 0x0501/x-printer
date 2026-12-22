@@ -12,9 +12,14 @@ const diagnostic = z.strictObject({
   status: z.int().min(400).max(599).optional(),
   occurredAt: z.iso.datetime()
 })
-const batch = z.strictObject({ ...claimSchema.shape, events: z.array(diagnostic).min(1).max(20) })
+const batch = z.strictObject({
+  ...claimSchema.shape,
+  localIp: z.union([z.ipv4(), z.ipv6()]).optional(),
+  mac: z.string().toUpperCase().pipe(z.mac()).optional(),
+  events: z.array(diagnostic).min(1).max(20)
+})
 
-export async function ingest(input: unknown, hash: string) {
+export async function ingest(input: unknown, hash: string, ip: string | null) {
   const payload = batch.parse(input)
   await db.transaction(async tx => {
     const { id } = await authorizeDevice(hash, payload.deviceId, tx)
@@ -32,6 +37,9 @@ export async function ingest(input: unknown, hash: string) {
         payload.events.map(event => ({
           ...event,
           deviceId: id,
+          ip,
+          localIp: payload.localIp,
+          mac: payload.mac,
           occurredAt: new Date(event.occurredAt)
         }))
       )
@@ -48,6 +56,9 @@ export function searchDiagnostics(query: string) {
   return db
     .select({
       device: devices.remark,
+      ip: diagnostics.ip,
+      localIp: diagnostics.localIp,
+      mac: diagnostics.mac,
       code: diagnostics.code,
       job: diagnostics.job,
       status: diagnostics.status,
@@ -58,7 +69,9 @@ export function searchDiagnostics(query: string) {
     .innerJoin(devices, eq(devices.id, diagnostics.deviceId))
     .where(
       term
-        ? sql`strpos(lower(concat_ws(' ', ${devices.remark}, ${diagnostics.code}, ${diagnostics.job}, ${diagnostics.status})), lower(${term})) > 0`
+        ? sql`strpos(lower(concat_ws(' ', ${devices.remark}, ${diagnostics.code}, ${diagnostics.job},
+              ${diagnostics.status}, ${diagnostics.ip}, ${diagnostics.localIp})), lower(${term})) > 0
+              or strpos(${diagnostics.mac}, ${term.toUpperCase().replaceAll("-", ":")}) > 0`
         : undefined
     )
     .orderBy(desc(diagnostics.receivedAt), desc(diagnostics.occurredAt))
