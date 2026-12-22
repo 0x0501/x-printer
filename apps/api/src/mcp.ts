@@ -85,10 +85,10 @@ function createServer(service: Printing) {
           return inputRequired({
             inputRequests: {
               choice: inputRequired.elicit({
-                message: "请选择要使用的打印机",
+                message: "Which printer would you like to use?",
                 requestedSchema: {
                   type: "object",
-                  properties: { printer: { type: "string", title: "打印机", enum: names } },
+                  properties: { printer: { type: "string", title: "Printer", enum: names } },
                   required: ["printer"]
                 }
               })

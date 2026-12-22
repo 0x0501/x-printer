@@ -119,7 +119,9 @@ export async function checkExternalPrinting(
   const ownPath = `jobs/${(await ownJob.json()).id}`
   assert.equal((await (await rest(ownPath, tokens.other)).json()).destination, "Private")
   assert.equal((await (await rest(ownPath, tokens.other, "DELETE")).json()).cancelled, true)
-  assert.equal((await post("v1/jobs", tokens.http, { fileKeys })).status, 400)
+  const missingPrinter = await post("v1/jobs", tokens.http, { fileKeys })
+  assert.equal(missingPrinter.status, 400)
+  assert.deepEqual(await missingPrinter.json(), { error: "invalid" })
   assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer: "Private" })).status, 404)
   assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer, range: "4" })).status, 400)
   const created = await post("v1/jobs", tokens.http, {
@@ -160,10 +162,15 @@ export async function checkExternalPrinting(
     files: [{ name: "test.pdf", data: Buffer.from(bytes).toString("base64") }]
   })
   const args = { fileKeys: [saved.structuredContent.files[0].key] }
-  assert.equal((await call("print_files", args, true)).isError, true)
+  const legacyPrompt = await call("print_files", args, true)
+  assert.equal(legacyPrompt.isError, true)
+  assert.match(legacyPrompt.content[0].text, /^printer_required\. Ask the user which printer to use\./)
   const prompt = await call("print_files", args)
   assert.equal(prompt.resultType, "input_required")
-  assert.deepEqual(prompt.inputRequests.choice.params.requestedSchema.properties.printer.enum, [printer])
+  const { message, requestedSchema } = prompt.inputRequests.choice.params
+  assert.equal(message, "Which printer would you like to use?")
+  assert.equal(requestedSchema.properties.printer.title, "Printer")
+  assert.deepEqual(requestedSchema.properties.printer.enum, [printer])
   assert.equal(await claim(), null)
   const accepted = await rpc("tools/call", {
     name: "print_files",
