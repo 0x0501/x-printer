@@ -33,6 +33,21 @@
 .login label + label {
   margin-top: calc(-1 * var(--field-gap));
 }
+.setup .entry-form {
+  gap: var(--group-gap);
+}
+.setup label span {
+  color: var(--color-muted-foreground);
+  font-weight: 400;
+}
+@media (max-height: 680px) {
+  .entry.setup {
+    --panel-pad: var(--group-gap);
+  }
+  .setup .entry-form {
+    gap: var(--control-pad);
+  }
+}
 .link-input {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

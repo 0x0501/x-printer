@@ -1,7 +1,8 @@
 import { Hono, type MiddlewareHandler } from "hono"
-import { handleAuth } from "@/api/auth"
+import { bodyLimit } from "hono/body-limit"
+import { handleAuth, origin, setupAdmin, setupCode } from "@/api/auth"
 import { verifyCap } from "@/api/cap"
-import { type ApiEnv, HttpError, postOnly } from "@/api/http"
+import { type ApiEnv, getOnly, HttpError, json, ok, postOnly } from "@/api/http"
 
 const loginAttempts = new Map<string, number[]>()
 const loginWindow = 60_000
@@ -22,24 +23,33 @@ function loginRetryAfter(ip: string) {
 }
 
 export const authRoutes = new Hono<ApiEnv>()
+export const setupRoutes = new Hono<ApiEnv>()
 
-const limitBody: MiddlewareHandler<ApiEnv> = async (context, next) => {
-  if (Number(context.req.header("content-length")) > 4096) return new Response(null, { status: 413 })
-  await next()
-}
+const limitBody = bodyLimit({ maxSize: 4096, onError: () => new Response(null, { status: 413 }) })
 
-authRoutes.post("/sign-in/username", limitBody, async context => {
-  const request = context.req.raw
-  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+const credentials: MiddlewareHandler<ApiEnv> = async (context, next) => {
+  if (context.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
     return new Response(null, { status: 415 })
   }
-  const wait = loginRetryAfter(context.env.source.ip ?? "unknown")
+  const wait = loginRetryAfter(`${context.req.path}:${context.env.source.ip ?? "unknown"}`)
   if (wait) {
     return Response.json(
       { error: "rate" },
       { status: 429, headers: { "Retry-After": String(wait), "Cache-Control": "no-store" } }
     )
   }
+  await next()
+}
+
+setupRoutes.get("/", getOnly, async () => json({ initialized: (await setupCode()) === null }))
+setupRoutes.post("/", limitBody, credentials, async context => {
+  if (context.req.header("origin") !== origin) throw new HttpError(403, "origin")
+  await setupAdmin(await context.req.raw.json())
+  return ok()
+})
+
+authRoutes.post("/sign-in/username", limitBody, credentials, async context => {
+  const request = context.req.raw
   if (!(await verifyCap(request.headers.get("x-cap-token") ?? ""))) throw new HttpError(403, "captcha")
   return handleAuth(request)
 })

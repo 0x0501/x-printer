@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { m } from "@/paraglide/messages.js"
 
 export class ApiError extends Error {
@@ -22,9 +23,19 @@ export function post<Result>(path: string, body: object, method = "POST") {
   return request<Result>(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
 }
 
+export function useSetupStatus() {
+  return useQuery({
+    queryKey: ["setup"],
+    queryFn: () => request<{ initialized: boolean }>("setup"),
+    gcTime: 0
+  })
+}
+
 export function explain(error: unknown) {
   if (error instanceof ApiError) {
     switch (error.code) {
+      case "setup_code":
+        return m.setup_code_invalid()
       case "submission_conflict":
         return m.submission_conflict()
       case "submission_storage":

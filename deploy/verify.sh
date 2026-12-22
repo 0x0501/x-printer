@@ -16,13 +16,14 @@ if [[ $origin == https://localhost ]]; then
     if curl -V | grep -i schannel >/dev/null; then curl_options+=(--ssl-revoke-best-effort); fi
 fi
 
-for route in / /admin /jobs; do
+for route in / /setup /admin /jobs; do
     curl "${curl_options[@]}" -f "$origin$route" | grep -F '<title>X Printer</title>' >/dev/null
 done
 for icon in app-icon.png favicon.png; do
     [[ $(curl "${curl_options[@]}" -f -o "$discard" -w '%{content_type}' "$origin/$icon") == image/png ]]
 done
 curl "${curl_options[@]}" -f "$origin/api/health" | grep -F '"ok":true' >/dev/null
+curl "${curl_options[@]}" -f "$origin/api/setup" | grep -E '^\{"initialized":(true|false)\}$' >/dev/null
 curl "${curl_options[@]}" -f "$origin/api/cap/widget.js" -o "$discard"
 [[ $(curl "${curl_options[@]}" -f -o "$discard" -w '%{content_type}' "$origin/api/cap/cap_wasm_bg.wasm") == application/wasm ]]
 curl "${curl_options[@]}" -f -X POST "$origin/api/cap/challenge" | grep -F '"challenge"' >/dev/null

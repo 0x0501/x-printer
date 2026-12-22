@@ -18,6 +18,15 @@ import type { ColorMode, Diagnostic, JobClient, JobState, Settings, printerFault
 
 const instant = (name: string) => timestamp(name, { withTimezone: true })
 
+export const installation = pgTable(
+  "installation",
+  {
+    singleton: boolean().primaryKey().default(true),
+    setupCode: uuid("setup_code")
+  },
+  table => [check("single_installation", sql`${table.singleton}`)]
+)
+
 export const devices = pgTable(
   "devices",
   {

@@ -14,7 +14,7 @@ S3_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
 export ADMIN_PASSWORD BETTER_AUTH_SECRET DATABASE_URL S3_SECRET_ACCESS_KEY
 
 cleanup() {
-    if [[ $1 != 0 ]]; then docker compose logs --tail=30; fi
+    if [[ $1 != 0 ]]; then docker compose logs --tail=30 | grep -v 'Setup code:' || true; fi
     docker compose down -v
 }
 trap 'cleanup "$?"' EXIT
@@ -46,12 +46,26 @@ SMOKE_TOKEN="xp_$(openssl rand -base64 32 | tr -d '=\r\n' | tr '+/' '-_')"
 export SMOKE_TOKEN
 token_hash=$(printf '%s' "$SMOKE_TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1)
 sql "INSERT INTO devices (id, remark, token_hash) VALUES (gen_random_uuid(), 'Smoke station', '$token_hash')" >/dev/null
-docker compose exec -T -e SMOKE_TOKEN x-printer bun - <<'JS'
+SETUP_CODE=$(docker compose logs --no-log-prefix x-printer | tr -d '\r' | sed -n 's/^Setup code: //p' | tail -1)
+export SETUP_CODE
+[[ -n $SETUP_CODE ]]
+docker compose exec -T -e SMOKE_TOKEN -e SETUP_CODE x-printer bun - <<'JS'
 import assert from "node:assert/strict"
 const base = "http://127.0.0.1:3000"
+const headers = { "Content-Type": "application/json", Origin: process.env.APP_URL }
+const status = async () => (await fetch(base + "/api/setup")).json()
+assert.deepEqual(await status(), { initialized: false })
+const password = crypto.randomUUID()
+const setup = username => fetch(base + "/api/setup", {
+  method: "POST", headers, body: JSON.stringify({ code: process.env.SETUP_CODE, username, password })
+})
+const attempts = await Promise.all([setup("first"), setup("second")])
+assert.deepEqual(attempts.map(response => response.status).sort(), [200, 409])
+assert.deepEqual(await status(), { initialized: true })
+assert.equal((await setup("third")).status, 409)
 const login = await fetch(base + "/api/auth/sign-in/username", {
-  method: "POST", headers: { "Content-Type": "application/json", Origin: process.env.APP_URL },
-  body: JSON.stringify({ username: process.env.ADMIN_USERNAME, password: process.env.ADMIN_PASSWORD })
+  method: "POST", headers,
+  body: JSON.stringify({ username: attempts[0].ok ? "first" : "second", password })
 })
 assert.equal(login.status, 403)
 assert.deepEqual(await login.json(), { error: "captcha" })
@@ -70,7 +84,9 @@ await new Promise((resolve, reject) => {
   socket.onerror = reject
 })
 JS
-echo 'PASS private services, database privileges, login verification requirement and WebSocket wake'
+[[ $(sql 'SELECT count(*) FROM "user"') == 1 ]]
+[[ $(sql 'SELECT count(*) FROM account') == 1 ]]
+echo 'PASS concurrent setup, private services, database privileges, login verification and WebSocket wake'
 
 history_query='SELECT string_agg(hash, chr(44) ORDER BY id) FROM drizzle.__drizzle_migrations'
 admin_query="SELECT id FROM \"user\" WHERE role='admin'"
@@ -80,6 +96,7 @@ admin_id=$(sql "$admin_query")
 object -X PUT --data 'persistent'
 docker compose down
 start
+if docker compose logs x-printer | grep -F 'Setup code:' >/dev/null; then exit 1; fi
 [[ $(sql "$history_query") == "$migrations" ]]
 [[ $(sql "$admin_query") == "$admin_id" ]]
 [[ $(sql 'SELECT count(*) FROM devices') == 1 ]]

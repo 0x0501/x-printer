@@ -6,7 +6,7 @@ import { db } from "@/api/db"
 import type { fontCatalogue } from "@/api/fonts"
 import { type ApiEnv, failure, HttpError, ok } from "@/api/http"
 import { adminRoutes } from "@/api/routes/admin"
-import { authRoutes } from "@/api/routes/auth"
+import { authRoutes, setupRoutes } from "@/api/routes/auth"
 import { deviceRoutes } from "@/api/routes/device"
 import { jobRoutes } from "@/api/routes/jobs"
 
@@ -47,6 +47,7 @@ export function createApi(fonts: Awaited<ReturnType<typeof fontCatalogue>>) {
     return ok()
   })
   api.route("/auth", authRoutes)
+  api.route("/setup", setupRoutes)
   api.route("/cap", capRoutes)
   api.route("/admin", adminRoutes)
   api.route("/device", deviceRoutes)

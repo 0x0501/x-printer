@@ -27,6 +27,7 @@ import { fontTables, type FontInfo } from "@x-printer/shared/trueType"
 import { fontCatalogue } from "@x-printer/api/fonts"
 
 const windowsQueues = process.argv.includes("--native")
+const setupOnly = process.argv.includes("--setup")
 await mkdir(folder, { recursive: true })
 const unique = `xp_test_${crypto.randomUUID().replaceAll("-", "")}`
 const dbUrl = new URL(process.env.DATABASE_URL!)
@@ -39,18 +40,17 @@ const database = postgres(dbUrl.href)
 const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() })
 const origin = probe.url.origin
 await probe.stop(true)
+const credentials = { username: "Tester", password: crypto.randomUUID() }
 const env = {
   ...process.env,
   APP_URL: origin,
   DATABASE_URL: dbUrl.href,
   S3_PUBLIC_ENDPOINT: endpoint.origin,
-  ADMIN_USERNAME: "tester",
-  ADMIN_PASSWORD: crypto.randomUUID(),
   BETTER_AUTH_SECRET: crypto.randomUUID(),
   AGENT_BROWSER_SESSION: unique,
   BEHIND_CADDY: "false"
 }
-if (!process.argv.includes("--editor")) await buildDesktop()
+if (!setupOnly && !process.argv.includes("--editor")) await buildDesktop()
 const executable = resolve("../../node_modules/.bin/agent-browser" + (process.platform === "win32" ? ".exe" : ""))
 function browser(...args: string[]) {
   const child = Bun.spawnSync([executable, "--json", ...args], { env, stderr: "pipe" })
@@ -346,8 +346,50 @@ async function verifyForm(touch = false) {
   return evaluate("document.querySelector('cap-widget').token") as string
 }
 
-async function submitLogin(touch = false, password: string = env.ADMIN_PASSWORD) {
-  browser("fill", "input[name=username]", env.ADMIN_USERNAME)
+async function checkSetup() {
+  const status = async () => (await fetch(`${origin}/api/setup`)).json()
+  assert.deepEqual(await status(), { initialized: false })
+  const [{ setup_code: code }] = await database`SELECT setup_code FROM installation`
+  assert(code)
+  browser("open", origin + "/admin")
+  await text(zh.setup_title)
+  assert.equal(evaluate("location.pathname"), "/setup")
+  checkLayout("setup")
+  browser("set", "viewport", "360", "780")
+  await changeLanguage("en")
+  await text(en.setup_title)
+  checkLayout("setup-mobile")
+  await changeLanguage("zh")
+  browser("set", "viewport", "1280", "800")
+  browser("fill", "input[name=code]", crypto.randomUUID())
+  browser("fill", "input[name=username]", credentials.username)
+  browser("fill", "input[name=password]", credentials.password)
+  browser("fill", "input[name=confirmation]", "different")
+  click(zh.setup_create)
+  await text(zh.password_mismatch)
+  browser("fill", "input[name=confirmation]", credentials.password)
+  click(zh.setup_create)
+  await text(zh.setup_code_invalid)
+  assert.deepEqual(await status(), { initialized: false })
+  browser("fill", "input[name=code]", code)
+  click(zh.setup_create)
+  await text(zh.signin)
+  assert.deepEqual(await status(), { initialized: true })
+  assert.equal((await database`SELECT setup_code FROM installation`)[0].setup_code, null)
+  const replay = await fetch(`${origin}/api/setup`, {
+    method: "POST",
+    headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ code, ...credentials, password: crypto.randomUUID() })
+  })
+  assert.equal(replay.status, 409)
+  browser("open", origin + "/setup")
+  await text(zh.signin)
+  assert.equal(evaluate("location.pathname"), "/admin")
+  console.log("PASS one-time setup, invalid code, password confirmation and admin redirects")
+}
+
+async function submitLogin(touch = false, password: string = credentials.password) {
+  browser("fill", "input[name=username]", credentials.username)
   browser("fill", "input[name=password]", password)
   await verifyForm(touch)
   browser(touch ? "tap" : "click", "button[type=submit]")
@@ -2779,7 +2821,7 @@ async function checkProtectedAccess(address: string, upstream: string, id: strin
         "X-Forwarded-For": `192.0.2.${attempt}`,
         "X-Printer-Peer": `192.0.2.${attempt}`
       },
-      body: JSON.stringify({ username: env.ADMIN_USERNAME, password: env.ADMIN_PASSWORD })
+      body: JSON.stringify(credentials)
     })
     assert.equal(response.status, attempt === 6 ? 429 : 403)
     assert.equal((await response.json()).error, attempt === 6 ? "rate" : "captcha")
@@ -3000,9 +3042,14 @@ async function ready() {
 await admin`CREATE DATABASE ${admin(unique)}`
 let server = launchTestServer()
 try {
-  await makeFiles()
+  if (!setupOnly) await makeFiles()
   await ready()
-  if (process.argv.includes("--edge") || process.argv.includes("--access")) {
+  await checkSetup()
+  if (setupOnly) {
+    await submitLogin()
+    waitAction(zh.new_code)
+    console.log("PASS login after setup")
+  } else if (process.argv.includes("--edge") || process.argv.includes("--access")) {
     await checkEdge()
   } else if (process.argv.includes("--editor")) {
     const id = crypto.randomUUID()

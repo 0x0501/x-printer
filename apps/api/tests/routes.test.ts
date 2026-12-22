@@ -19,6 +19,20 @@ function request(path: string, init?: RequestInit) {
   return api.request(`/api${path}`, init, { source })
 }
 
+test("setup requires a small same-origin JSON request and valid credentials", async () => {
+  const send = (body: string, headers: Record<string, string>) => request("/setup", { method: "POST", headers, body })
+  const headers = { "Content-Type": "application/json", origin }
+  expect((await send("{}", { origin })).status).toBe(415)
+  expect((await send("{}", { ...headers, origin: "https://other.example.org" })).status).toBe(403)
+  expect((await send("{}", { "Content-Type": "application/json" })).status).toBe(403)
+  expect((await send("x".repeat(4097), headers)).status).toBe(413)
+  const valid = { code: crypto.randomUUID(), username: "tester", password: "test-password" }
+  for (const changes of [{ username: "a b" }, { password: "short" }, { role: "admin" }, { code: "" }]) {
+    expect((await send(JSON.stringify({ ...valid, ...changes }), headers)).status).toBe(400)
+  }
+  expect((await send("{}", headers)).status).toBe(429)
+})
+
 test("admin middleware protects the dashboard, nested PDFs and mutations", async () => {
   for (const [path, method] of [
     ["/admin", "GET"],
@@ -80,7 +94,11 @@ test("reject a cross-origin write before processing its body", async () => {
 
 test("allow only the configured Better Auth endpoints and require Cap", async () => {
   expect((await request("/auth/sign-up/email", { method: "POST" })).status).toBe(404)
-  const oversized = { method: "POST", headers: { "Content-Length": "4097", "Content-Type": "application/json" } }
+  const oversized = {
+    method: "POST",
+    headers: { "Content-Length": "4097", "Content-Type": "application/json" },
+    body: "x".repeat(4097)
+  }
   expect((await request("/auth/sign-up/email", oversized)).status).toBe(404)
   expect((await request("/auth/sign-in/username", oversized)).status).toBe(413)
   expect((await request("/auth/sign-out", oversized)).status).toBe(413)

@@ -12,9 +12,9 @@ import {
   Trash2
 } from "lucide-react"
 import QRCode from "qrcode"
-import { useRef, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { colorModes, type Code, type ColorMode, type Dashboard } from "@x-printer/shared"
-import { CopyButton, ErrorText, useCopy } from "@/components/shared"
+import { Busy, CopyButton, ErrorText, useCopy } from "@/components/shared"
 import { Verification } from "@/components/verification"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -29,7 +29,7 @@ import {
   DialogTitle,
   DialogTrigger
 } from "@/components/ui/dialog"
-import { ApiError, explain, request } from "@/lib/api"
+import { ApiError, explain, request, useSetupStatus } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 import { getLocale } from "@/paraglide/runtime.js"
 import { RowActions } from "@/features/admin/row-actions"
@@ -39,6 +39,10 @@ export function date(iso: string) {
 }
 
 export function Login({ done }: { done: () => Promise<unknown> }) {
+  const status = useSetupStatus()
+  useEffect(() => {
+    if (status.data?.initialized === false) location.replace("/setup")
+  }, [status.data])
   const [error, setError] = useState<unknown>()
   const invalid = error instanceof ApiError && error.code !== "captcha" && [400, 401, 403].includes(error.status)
   const [waiting, setWaiting] = useState(false)
@@ -65,6 +69,7 @@ export function Login({ done }: { done: () => Promise<unknown> }) {
       setWaiting(false)
     }
   }
+  if (status.isPending || status.data?.initialized === false) return <Busy />
   return (
     <div className="center-page">
       <form className="entry panel login" onSubmit={login}>

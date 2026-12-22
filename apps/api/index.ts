@@ -1,7 +1,7 @@
 import { resolve } from "node:path"
 import { type BunWebSocketData, websocket } from "@hono/bun"
 import { createApi } from "@/api/app"
-import { initAuth } from "@/api/auth"
+import { origin, setupCode } from "@/api/auth"
 import { purgeDiagnostics } from "@/api/diagnostics"
 import { fontCatalogue } from "@/api/fonts"
 import { failure } from "@/api/http"
@@ -20,7 +20,8 @@ type ServerOptions = {
 export async function serve({ port, hostname, fallback }: ServerOptions) {
   const fonts = await fontCatalogue(resolve(import.meta.dir, "../../fonts"))
   await migrateDatabase(resolve(import.meta.dir, "drizzle"))
-  await initAuth()
+  const code = await setupCode()
+  if (code) console.log(`X Printer setup: ${origin}/setup\nSetup code: ${code}`)
   const api = createApi(fonts)
   const purge = () => void purgeDiagnostics().catch(failure)
   purge()
