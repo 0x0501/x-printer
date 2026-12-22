@@ -164,7 +164,7 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 
 ### Using the Windows app
 
-Use a supported Windows x64 desktop session with the Print Spooler running. Install each manufacturer's driver and print a Windows test page under the same Windows account that will run X Printer. Disable driver prompts for filenames, PINs and per-job confirmation. Use a dedicated, least-privileged Windows account where practical.
+Use a Windows x64 station with Print Spooler running. Install each printer and driver for the machine, grant the service permission to print, and disable driver prompts for filenames, PINs and per-job confirmation. The service runs as `NT AUTHORITY\LocalService` with the `NT SERVICE\XPrinter` service SID. Network shares requiring the signed-in user's credentials and user-only printer connections may be unavailable. Verify each printer through the service before leaving the station unattended.
 
 Build one `x-printer.exe` per server. In GitHub, create the repository variable `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables**. Set it to the same public origin as `APP_URL`, for example `https://print.example.org`. Use the same public HTTPS address behind Cloudflare. Run **Actions → Windows x86_64 → Run workflow** and download the artifact. For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
 
@@ -172,10 +172,10 @@ The Windows build embeds this public address. It ignores runtime URL overrides, 
 
 Distribute only `x-printer.exe`. SQLite, the MyGo interface, icons and the Go worker are included. The client uses Windows PDF rendering and printer drivers. Verify the source of the executable before running it.
 
-1. Open the downloaded executable. Under **Station settings**, confirm the **Device name**. The default is the computer name. The local name can differ from the dashboard label.
+1. Open the downloaded executable. **Background printing** is on by default. Approve the Windows administrator prompt to install and start the service. Cancel to print only while the app is open. Select the checkbox to retry. Under **Station settings**, confirm the **Device name**. The default is the computer name. The local name can differ from the dashboard label.
 2. Paste the pairing key into **Device token**. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
 3. Review the local queues. The first setup preselects a single available printer. If multiple printers are available, select the queues that should accept jobs. File pickers, fax queues and offline or paused queues are excluded. Click **Save and enable** and wait for the connected printer count. Use **Pause printing** or **Resume printing** in the footer or the tray menu to change availability.
-4. Click **Install for this user**. The application saves the settings, waits for current work, copies itself to `%LOCALAPPDATA%\x-printer\bin\x-printer.exe` and starts the installed copy. It preserves the current enabled or paused state.
+4. Confirm **Background printing** is checked and **X Printer** is running with automatic startup in Windows Services. The first installation copies the executable to `%ProgramFiles%\X Printer\x-printer.exe`, migrates the saved pairing and print history, and removes the previous X Printer logon task or Startup shortcut. Quit an older tray client before upgrading.
 5. Click the white and purple X Printer tray icon to check connectivity. Select **Job history** to see recent job numbers, Windows printer names and results. Right-click the tray icon to pause, resume or quit. Closing the window hides it. Pausing stops new claims. Allow an approved print to finish before moving paper, changing drivers or powering down the PC.
 
 **Cancel edits** and **Save and enable** appear only when connection details or printer selections change. **Cancel edits** restores those settings and hides the token. Pausing or resuming printing preserves pending edits. The language and theme controls in the lower left save your preferences immediately.
@@ -184,9 +184,9 @@ The header shows the server connection. The footer shows printing activity. A pa
 
 When an error occurs, a panel opens above **Error details** in the footer. Press Escape or click outside to dismiss it. Use **Error details** to reopen it. The client retries network failures with exponential backoff and jitter, honors `Retry-After` and clears the warning when the connection recovers. For diagnostics, check `%LOCALAPPDATA%\x-printer\logs` or the `logs` folder beside a custom SQLite database.
 
-The installer registers `x-printer-<Windows SID>` through the Windows Task Scheduler API. The task uses the signed-in user's interactive token with least privilege, an unlimited execution time, a single instance and a one-minute restart interval on failure. If Windows denies new task registration with `0x80070005`, the installer places `x-printer.lnk` in the current user's Startup folder. That shortcut starts the same executable with `--supervise`. The supervisor restarts a failed worker after increasing delays up to 60 seconds and stops after ten rapid retries. An intentional tray quit stops the current run. Launch the installed copy to resume or sign in again.
+The `XPrinter` service starts with Windows after Print Spooler. Windows restarts it after a failure. The current user's **X Printer** entry in Task Manager → Startup apps launches the tray controller at sign-in. Disabling that entry or choosing **Quit** leaves the service running. **Pause printing** keeps the service connected and stops new claims. Clear **Background printing** and approve the administrator prompt to remove the service and tray startup entry. The open app takes over printing until you quit. This preference persists across launches independently of the paused state.
 
-**Locked sessions** work by keeping the signed-in application running in the tray. On AC power the enabled installed worker requests protection against idle sleep. The display can turn off. A lock does not sign out the account. Sleep, hibernation, lid-close policies, forced updates, sign-out and power loss can still interrupt jobs. This is a per-user application. After a reboot, a user must sign in before printing resumes. Do not disable Windows authentication to work around this limitation. Test an actual locked session with each driver before relying on unattended printing.
+**Unattended verification**. Submit a test job after signing out, then reboot and leave Windows at the sign-in screen. From a second device, confirm the station reconnects, submit another test job and verify physical output and one completion per job. The server and network must be reachable before sign-in. Test each driver. On AC power an enabled service requests protection against idle sleep. Sleep, hibernation, lid-close policies, updates and power loss can still interrupt printing.
 
 ### Manage a device
 
@@ -210,16 +210,16 @@ Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\x-printer\setup.log"
 
 | Switch | Effect |
 | --- | --- |
-| `--install` | Install or replace the current user's executable, register startup and launch it. A new profile opens the configuration window. |
-| `--register` | Copy and register without launching. Useful for provisioning. |
-| `--uninstall` | Remove the owned startup entry and installed binary. Run from the downloaded copy after quitting the tray. Settings and print history remain. |
-| `--background` | Run the tray worker using saved settings. A configured worker starts hidden. |
+| `--install` | Install or update the automatic service, start it and launch the tray controller. A new profile opens the configuration window. |
+| `--register` | Install or update and start the service without opening the controller. |
+| `--uninstall` | Stop and remove the service, installed binary and tray startup entry. Run from the downloaded copy after quitting the tray. Settings, the opt-out and print history remain. |
+| `--background` | Launch the controller at sign-in. A configured station starts hidden. A station that opted out stays closed. |
 | `--headless` | Supply `X_PRINTER_DEVICE_ID`, the station's `X_PRINTER_DEVICE_TOKEN` and the exact Windows queue name in `X_PRINTER_PRINTER`. The release uses its built-in server. Restart the process after changing the token. |
 | `--headless --once` | Report pending receipts, perform one claim cycle and exit. |
 
 If several printers on one PC need independently revocable tokens, run a separate `--headless` process for each printer. Give each process its own device name, token, `X_PRINTER_DB` file and `X_PRINTER_PRINTER` queue. Set these values in the process environment and exclude those queues from any other worker. Each printer processes its own jobs in order.
 
-The default station database is `%LOCALAPPDATA%\x-printer\station.sqlite3`. `X_PRINTER_DB` overrides its location for isolated tests. A lock prevents two workers using the same database. Keep the profile under the same Windows account. Drain current work and quit from the tray before backing up station data or replacing the executable.
+Before installation, the profile lives in `%LOCALAPPDATA%\x-printer\station.sqlite3`. `X_PRINTER_DB` overrides the local path for development and headless use. After migration the controller and service share `%ProgramData%\XPrinter\station.sqlite3`, including after opting out. Machine-scoped DPAPI protects the pairing and directory permissions restrict access to the installing user, administrators, SYSTEM and the service. Keep backups private. The service writes logs under `%ProgramData%\XPrinter\logs`. A lock prevents two workers from using the same queue. Drain current work, quit the tray and stop the service before taking an offline backup.
 
 ## 5. Publish printers and QR codes
 
@@ -346,7 +346,7 @@ Use the same revision for Web, API and Windows clients. The API initializes Post
 | Printer appears only in admin | Choose **Enable** on its row, check the print link permissions and verify the last heartbeat. Inspect offline, paused, out-of-paper or user-intervention flags. |
 | Jobs reach the wrong site | Pause the stations, verify that each uses its own key and check local queue selection against the public labels. |
 | Download fails with 403 or hash mismatch | Run `bash deploy/verify.sh`. Check time synchronization, bucket, public hostname and whether a proxy rewrites signed query strings or the Host header. |
-| Client does not start at logon | Inspect `%LOCALAPPDATA%\x-printer\setup.log`, the per-user task and the Startup folder. Verify the correct Windows account is signed in and startup is allowed by policy. |
+| Background printing is offline | Inspect `%LOCALAPPDATA%\x-printer\setup.log` and `%ProgramData%\XPrinter\logs`. Check **X Printer** and **Print Spooler** in Windows Services and confirm the service can access the printer. The Startup apps entry controls the tray only. |
 | Printing stops when locked | Check sleep, power, sign-out and driver prompts. Read `%LOCALAPPDATA%\x-printer\logs`. The local log writer keeps roughly seven days. |
 | A driver changes paper, duplex or color | Verify that the driver accepts the explicit job settings. Resolve the affected job only after checking Windows and the output tray. |
 | Cap expired or HTTP 429 | Wait for the next rate-limit window, refresh the page and complete a new challenge. Server restarts clear outstanding challenges and counters. |

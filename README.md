@@ -205,11 +205,11 @@ The project is in active development. Use a fresh PostgreSQL database and a new 
 
 ### Windows development
 
-On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. MyGo starts with **X Printer Simulator** selected and reloads the app when Go sources change. No printer or driver is required. Stop it with Ctrl+C or **Quit** in the tray menu.
+On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root or `bun run dev` in `apps/native`. MyGo selects **X Printer Simulator** and reloads the window when Go sources change. No printer or driver is required. **Background printing** defaults on. Approve the Windows administrator prompt to install the automatic simulator service. Cancel to use foreground printing and select the checkbox later to retry. Clearing it stops and unregisters the service and remembers that choice. Ctrl+C or **Quit** closes the desktop app. An enabled service keeps printing.
 
 Development builds expose **Server URL**. A new profile defaults to `X_PRINTER_URL`, then `APP_URL`, then `http://localhost:3000`. Saved profiles keep the address you entered.
 
-To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode uses `.mygo/station.sqlite3` and can print to physical devices. `bun run native` starts the ordinary client without the watcher. Leave startup registration to the release executable.
+To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode can print to physical devices. `bun run native` starts the ordinary client without the watcher. The simulator, development client and release install separate services named `XPrinterSimulator`, `XPrinterDev` and `XPrinter`. Use separate pairing keys. A development service keeps its installed binary across UI hot reloads. Clear and reselect **Background printing** to refresh that binary after worker changes.
 
 ### Simulate a printer
 
@@ -218,9 +218,9 @@ The default development command uses the in-process `goprint/virtualprinter` Off
 1. In the test server's **Printer setup**, choose **Add device** and give it a distinct label such as `Test station`. Use a dedicated test pairing key and print link. The server records simulated jobs as completed.
 2. Paste the server URL and pairing key into the simulator, leave its device name stable and click **Save and enable**. Enable the device in the dashboard and create a print link restricted to it.
 3. Open the link, upload a DOCX, PDF or image, configure printing and complete Cap. Compare the job number in the browser, **Print history** and the MyGo window.
-4. Open `apps/native/.mygo/simulator/output/<JOB_ID>.pdf`. Each file is the submitted PDF. The provider validates settings but leaves copies, duplex and color as job settings. Use the Windows queue tests for driver rendering. Delete sensitive test PDFs after inspection.
+4. Open `%ProgramData%\XPrinterSimulator\output\<JOB_ID>.pdf` for service jobs or `apps/native/.mygo/simulator/output/<JOB_ID>.pdf` for foreground development jobs. Each file is the submitted PDF. The provider validates settings but leaves copies, duplex and color as job settings. Use the Windows queue tests for driver rendering. Delete sensitive test PDFs after inspection.
 
-The simulator has its own encrypted profile, SQLite outbox and logs under `apps/native/.mygo/simulator/`. Closing the window hides it to the tray. Use **Quit** to stop it. It never discovers or prints to physical queues. The default `office` profile supports color and duplex. Set `X_PRINTER_SIMULATOR_PROFILE` to `mono-duplex` or `color-simplex` before launching to test capability restrictions. Restart with `office` to restore defaults.
+On first registration the simulator copies its encrypted profile and SQLite outbox from `apps/native/.mygo/simulator/` into `%ProgramData%\XPrinterSimulator`. The controller keeps using this database after opting out. Simulation only saves PDFs and never discovers physical queues. The default `office` preset supports color and duplex. Set `X_PRINTER_SIMULATOR_PROFILE` to `mono-duplex` or `color-simplex` before launching to test capability restrictions. Restart with `office` to restore defaults.
 
 ## Build Windows x64
 
@@ -235,7 +235,7 @@ The equivalent Go command is `go run -mod=readonly ./cmd/build` in `apps/native`
 
 The executable embeds the server origin. The release UI shows **Device name** and **Device token**. Runtime environment variables and saved settings cannot change the server. Changing the origin requires a new build and a new pairing. Never include a device key in the build.
 
-Distribute `apps/native/dist/x-printer.exe`. The executable includes SQLite and Lucide resources. It uses the Windows PDF renderer, print spooler and installed printer drivers. No separate PDF reader, runtime, database installation or compiler is required on the station. The optional Startup fallback runs a supervisor from the same executable.
+Distribute `apps/native/dist/x-printer.exe`. The executable includes SQLite and Lucide resources. It uses the Windows PDF renderer, print spooler and installed printer drivers. No separate PDF reader, runtime, database installation or compiler is required on the station. The same executable runs the Windows service and the separate tray controller. See [Windows setup](deploy/README.md#using-the-windows-app) for permissions, upgrades and unattended printing checks.
 
 The client leaves monochrome-only drivers in their default color mode. For a color-capable printer, it explicitly requests monochrome or color according to the job. A driver rejecting the requested settings stops submission. The client never rasterizes documents to force grayscale. The test-only Microsoft PDF queue uses the driver's default color mode for monochrome requests.
 
@@ -269,6 +269,6 @@ Both suites pass PDF, DOCX and image submissions through the Go worker and compa
 
 Two MyGo tray clients use independent credentials and SQLite files. The default suite pairs them through the GUI with goprint virtual printers. The Windows variant uses temporary Microsoft Print to PDF queues. MyGo Automation drives settings, validation, printer selection, pause, resume and history. The tests verify routing, PDF output, pixels, orientation and receipt replay. Local screenshots and test artifacts are under `.local/e2e/`. The release excludes the simulator, automation plugin, inspector and temporary queue creation.
 
-Run `$env:X_PRINTER_TEST_SUPERVISOR = "1"` and `go test -run TestSupervisor -count=1 .` in `apps/native` to exercise crash recovery. The test builds an isolated client for a temporary loopback server, stops its child and waits for the replacement's heartbeat. It does not register a startup entry.
+`go test -run 'TestService|TestUnattended|TestBackground' -count=1 .` in `apps/native` tests migration, service controls, printing with the controller closed, and the checkbox without changing Windows startup. To test real service registration in an elevated PowerShell session, set `$env:X_PRINTER_TEST_SERVICE = "1"` and run `go test -tags simulator -run '^TestInstalledSimulatorService$' -count=1 .`. The test uses a temporary loopback server and a uniquely named service, checks the PDF and receipt, restarts the service and cleans up its own installation.
 
 GitHub Actions builds the Windows executable and tests the Compose deployment before publishing the Web image to GHCR on default-branch or version-tag pushes. To reproduce the deployment check, run `docker build -t x-printer:ci .` and `bash deploy/smoke.sh x-printer:ci`. The script creates a disposable project with random loopback ports and removes its test volumes on exit.

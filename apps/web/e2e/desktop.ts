@@ -276,6 +276,10 @@ export function desktop(session: string) {
       checkEdits(false)
       if (pairingKey) {
         assert.equal(control("printer-0").label, "X Printer Simulator")
+        assert.equal(
+          control("background-printing").label,
+          site === "South" ? "Background printing" : zh["Background printing"]
+        )
         assert(!tree().some(node => node.key === "install" || node.key === "printer-1"))
         run("fill", "key=token", pairingKey, "--settle")
         checkEdits(true, site === "South" ? "en" : "zh")

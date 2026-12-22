@@ -7,10 +7,10 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"x-printer/internal/origin"
@@ -73,30 +73,30 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	setup, err := newServiceSetup(createSimulator != nil)
+	if err != nil {
+		return err
+	}
+	if len(args) == 1 && args[0] == "--service" {
+		return setup.serve()
+	}
+	if len(args) == 2 && slices.Contains([]string{"--install-service", "--remove-service", "--uninstall-service"}, args[0]) {
+		return setup.administer(program, args[0], args[1])
+	}
 	root, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
 	root = filepath.Join(root, "x-printer")
-	target := filepath.Join(root, "bin", "x-printer.exe")
-	if len(args) == 0 && strings.EqualFold(program, target) {
-		return schedule("start", target)
-	}
-	if len(args) == 1 {
-		switch args[0] {
-		case "--install", "--register":
-			return install(program, target, args[0] == "--install")
-		case "--uninstall":
-			return uninstall(program, target)
-		case "--supervise":
-			return supervise(program, target)
-		}
+	command := ""
+	if len(args) == 1 && slices.Contains([]string{"--install", "--register", "--uninstall"}, args[0]) {
+		command, args = args[0], nil
 	}
 	headless := slices.Contains(args, "--headless")
 	background := slices.Contains(args, "--background")
 	once := slices.Contains(args, "--once")
 	virtual := slices.Contains(args, "--virtual-printer")
-	simulate := slices.Contains(args, "--simulate") || (len(args) == 0 && createSimulator != nil)
+	simulate := slices.Contains(args, "--simulate") || (!headless && !virtual && createSimulator != nil)
 	for _, arg := range args {
 		switch {
 		case arg == "--headless" && !background, arg == "--background" && !headless, arg == "--once" && headless:
@@ -121,21 +121,35 @@ func run(args []string) error {
 	}
 	log.SetOutput(io.MultiWriter(&dailyLog{directory: logs}, os.Stderr))
 	log.Printf("Starting background=%t headless=%t virtual=%t simulator=%t", background, headless, virtual, simulate)
-	local, err := openStore(path)
+	managed := !headless && !virtual && createVirtual == nil
+	var local *store
+	if managed {
+		local, err = setup.openController(path)
+	} else {
+		local, err = openStore(path)
+	}
 	if err != nil {
 		return err
 	}
+	worker := &station{local: local, system: printSystem{}, changed: make(chan struct{}, 1)}
 	defer func() {
-		if local != nil {
-			local.close()
+		if worker.local != nil {
+			worker.local.close()
 		}
 	}()
-	worker := &station{local: local, system: printSystem{}, changed: make(chan struct{}, 1)}
 	profile := fromEnvironment()
+	presetChanged := false
 	if simulate {
-		worker.system, err = createSimulator(filepath.Join(filepath.Dir(path), "output"), os.Getenv("X_PRINTER_SIMULATOR_PROFILE"))
+		preset := os.Getenv("X_PRINTER_SIMULATOR_PROFILE")
+		worker.system, err = createSimulator(filepath.Join(filepath.Dir(path), "output"), preset)
 		if err != nil {
 			return err
+		}
+		if managed {
+			presetChanged, err = local.simulatorPreset(preset)
+			if err != nil {
+				return err
+			}
 		}
 		profile.Printers = []string{simulatorName}
 		if os.Getenv("X_PRINTER_DEVICE_ID") == "" {
@@ -165,35 +179,60 @@ func run(args []string) error {
 	profile.bindServer(releaseOrigin)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	worker.history("", "")
-	if once {
-		worker.scan(ctx)
-		return worker.session(ctx, profile, true)
-	}
-	if headless || virtual || simulate {
-		worker.scan(ctx)
-	}
-	go worker.monitor(ctx)
-	if headless {
-		ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
-		defer stop()
-		return worker.session(ctx, profile, false)
-	}
 	app := &panel{station: worker, background: background, simulated: simulate, ctx: ctx}
-	if background && !virtual {
-		app.power = make(chan bool, 1)
-		go managePower(ctx, profile.Enabled, app.power)
+	if managed {
+		control := &backgroundControl{setup: setup, program: program, worker: worker, logPath: filepath.Join(filepath.Dir(path), "setup.log")}
+		if !simulate && releaseOrigin != "" {
+			control.legacy = filepath.Join(root, "bin", "x-printer.exe")
+		}
+		app.control = control
+		defer control.stop()
+		enabled, err := local.backgroundEnabled()
+		if err != nil {
+			return err
+		}
+		if command != "" {
+			if err := control.change(profile, command != "--uninstall", true); err != nil {
+				return err
+			}
+			if command == "--install" {
+				worker.local.close()
+				worker.local = nil
+				child := exec.Command(setup.target, "--background")
+				if err := child.Start(); err != nil {
+					return err
+				}
+				return child.Process.Release()
+			}
+			return nil
+		}
+		if background && !enabled {
+			return nil
+		}
+		app.installOnOpen, app.refreshService = enabled, presetChanged
+		if !enabled {
+			if err := control.start(ctx, profile); err != nil {
+				return err
+			}
+		}
+	} else if command != "" {
+		return errors.New("service registration is disabled in automated tests")
+	} else {
+		worker.history("", "")
+		worker.scan(ctx)
+		if once {
+			return worker.session(ctx, profile, true)
+		}
+		go worker.monitorAfterScan(ctx)
+		if headless {
+			ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+			defer stop()
+			return worker.session(ctx, profile, false)
+		}
+		worker.restart(profile)
+		defer worker.shutdown()
 	}
-	worker.restart(profile)
-	err = app.run(profile)
-	worker.stop()
-	<-worker.done
-	if err == nil && app.install {
-		local.close()
-		local = nil
-		return install(program, target, true)
-	}
-	return err
+	return app.run(profile)
 }
 
 type dailyLog struct {

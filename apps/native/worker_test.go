@@ -2,23 +2,15 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sync/atomic"
-	"syscall"
 	"testing"
-	"time"
-	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 func testProfile() config {
@@ -240,127 +232,4 @@ func TestPreApprovalFailureReplays(t *testing.T) {
 	if saved, err := local.pending(server); err != nil || saved != nil {
 		t.Fatal("event was not acknowledged")
 	}
-}
-
-func backgroundChild(parent int) *os.Process {
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return nil
-	}
-	defer windows.CloseHandle(snapshot)
-	var entry windows.ProcessEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		if entry.ParentProcessID == uint32(parent) && windows.UTF16ToString(entry.ExeFile[:]) == "x-printer.exe" {
-			process, err := os.FindProcess(int(entry.ProcessID))
-			if err == nil {
-				return process
-			}
-		}
-	}
-	return nil
-}
-
-func TestSupervisor(t *testing.T) {
-	if os.Getenv("X_PRINTER_TEST_SUPERVISOR") != "1" {
-		t.Skip("requires a Windows desktop session")
-	}
-	root := t.TempDir()
-	t.Setenv("LOCALAPPDATA", root)
-	t.Setenv("X_PRINTER_DB", "")
-	path := filepath.Join(root, "x-printer", stationDatabase)
-	local, err := openStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile := testProfile()
-	started := make(chan struct{}, 2)
-	crashed := make(chan struct{}, 2)
-	endpoint := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.URL.Path == "/api/device/heartbeat" {
-			select {
-			case started <- struct{}{}:
-			default:
-			}
-		}
-		if request.URL.Path == "/api/device/diagnostics" {
-			var batch struct{ Events []incident }
-			if err := json.NewDecoder(request.Body).Decode(&batch); err != nil {
-				t.Error(err)
-			}
-			for _, entry := range batch.Events {
-				if entry.Code == "crash" {
-					select {
-					case crashed <- struct{}{}:
-					default:
-					}
-				}
-			}
-		}
-		fmt.Fprint(response, `{"ok":true}`)
-	}))
-	defer endpoint.Close()
-	profile.URL = endpoint.URL
-	profile.Enabled = false
-	err = local.save(profile)
-	local.close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	program := filepath.Join(root, "x-printer", "bin", "x-printer.exe")
-	if err := os.MkdirAll(filepath.Dir(program), 0700); err != nil {
-		t.Fatal(err)
-	}
-	build := exec.CommandContext(t.Context(), "go", "build", "-mod=readonly", "-trimpath", "-tags", "mygo_noinspector",
-		"-ldflags=-H windowsgui -s -w -X main.releaseOrigin="+endpoint.URL+"/", "-o", program, ".")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("building supervisor: %v\n%s", err, output)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
-	defer cancel()
-	supervisor := exec.CommandContext(ctx, program, "--supervise")
-	supervisor.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
-	if err := supervisor.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		supervisor.Process.Kill()
-		supervisor.Wait()
-		if worker := backgroundChild(supervisor.Process.Pid); worker != nil {
-			worker.Kill()
-			worker.Wait()
-		}
-	}()
-	await := func() *os.Process {
-		t.Helper()
-		select {
-		case <-started:
-			worker := backgroundChild(supervisor.Process.Pid)
-			if worker == nil {
-				t.Fatal("missing background child")
-			}
-			return worker
-		case <-ctx.Done():
-			t.Fatal("background heartbeat timed out")
-			return nil
-		}
-	}
-	child := await()
-	for range 2 {
-		previous := child.Pid
-		if err := child.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		child.Wait()
-		select {
-		case <-crashed:
-		case <-ctx.Done():
-			t.Fatal("missing crash diagnostic")
-		}
-		child = await()
-		if previous == child.Pid {
-			t.Fatal("worker did not restart")
-		}
-	}
-	child.Release()
 }

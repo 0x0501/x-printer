@@ -16,8 +16,9 @@ import (
 )
 
 type store struct {
-	db   *sql.DB
-	lock *os.File
+	db      *sql.DB
+	lock    *os.File
+	machine bool
 }
 
 func exclusive(path string) (*os.File, error) {
@@ -33,10 +34,18 @@ func exclusive(path string) (*os.File, error) {
 }
 
 func openStore(path string) (*store, error) {
+	return openStationStore(path, false, false)
+}
+
+func openStationStore(path string, machine, controller bool) (*store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	lock, err := exclusive(path + ".lock")
+	lockPath := path + ".lock"
+	if controller {
+		lockPath = path + ".ui.lock"
+	}
+	lock, err := exclusive(lockPath)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +55,7 @@ func openStore(path string) (*store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	local := &store{db, lock}
+	local := &store{db: db, lock: lock, machine: machine}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS profile(
 		singleton INTEGER PRIMARY KEY CHECK(singleton = 1), encrypted BLOB NOT NULL
 	);
@@ -70,6 +79,13 @@ func openStore(path string) (*store, error) {
 	);
 	CREATE TABLE IF NOT EXISTS sessions(
 		origin TEXT NOT NULL, device TEXT NOT NULL, started TEXT NOT NULL, PRIMARY KEY(origin,device)
+	);
+	CREATE TABLE IF NOT EXISTS background(
+		singleton INTEGER PRIMARY KEY CHECK(singleton = 1), enabled INTEGER NOT NULL DEFAULT 1,
+		snapshot BLOB, updated INTEGER
+	);
+	CREATE TABLE IF NOT EXISTS simulator(
+		singleton INTEGER PRIMARY KEY CHECK(singleton = 1), preset TEXT NOT NULL
 	);`)
 	if err != nil {
 		local.close()
@@ -97,7 +113,7 @@ func (local *store) close() {
 	local.lock.Close()
 }
 
-func protect(data []byte, encrypt bool) ([]byte, error) {
+func (local *store) protect(data []byte, encrypt bool) ([]byte, error) {
 	if len(data) == 0 {
 		return nil, errors.New("empty device profile")
 	}
@@ -105,7 +121,11 @@ func protect(data []byte, encrypt bool) ([]byte, error) {
 	var output windows.DataBlob
 	var err error
 	if encrypt {
-		err = windows.CryptProtectData(&input, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &output)
+		flags := uint32(windows.CRYPTPROTECT_UI_FORBIDDEN)
+		if local.machine {
+			flags |= windows.CRYPTPROTECT_LOCAL_MACHINE
+		}
+		err = windows.CryptProtectData(&input, nil, nil, 0, nil, flags, &output)
 	} else {
 		err = windows.CryptUnprotectData(&input, nil, nil, 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &output)
 	}
@@ -121,7 +141,7 @@ func (local *store) save(profile config) error {
 	if err != nil {
 		return err
 	}
-	encrypted, err := protect(data, true)
+	encrypted, err := local.protect(data, true)
 	if err != nil {
 		return err
 	}
@@ -138,11 +158,72 @@ func (local *store) load(profile *config) error {
 	if err != nil {
 		return err
 	}
-	decoded, err := protect(data, false)
+	return local.decodeProfile(data, profile)
+}
+
+func (local *store) decodeProfile(data []byte, profile *config) error {
+	decoded, err := local.protect(data, false)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal(decoded, profile)
+}
+
+func (local *store) backgroundEnabled() (bool, error) {
+	var enabled bool
+	err := local.db.QueryRow("SELECT coalesce((SELECT enabled FROM background WHERE singleton=1),1)").Scan(&enabled)
+	return enabled, err
+}
+
+func (local *store) setBackground(enabled bool) error {
+	_, err := local.db.Exec(`INSERT INTO background(singleton,enabled) VALUES(1,?)
+		ON CONFLICT(singleton) DO UPDATE SET enabled=excluded.enabled`, enabled)
+	return err
+}
+
+func (local *store) simulatorPreset(preset string) (bool, error) {
+	if preset == "" {
+		return false, nil
+	}
+	result, err := local.db.Exec(`INSERT INTO simulator(singleton,preset) VALUES(1,?)
+		ON CONFLICT(singleton) DO UPDATE SET preset=excluded.preset WHERE preset<>excluded.preset`, preset)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+	return rows > 0, err
+}
+
+func (local *store) migrate(path string, profile config) (*store, error) {
+	staging, err := os.CreateTemp(filepath.Dir(path), "station-*.sqlite3")
+	if err != nil {
+		return nil, err
+	}
+	name := staging.Name()
+	defer os.Remove(name)
+	defer os.Remove(name + ".lock")
+	if err := staging.Close(); err != nil {
+		return nil, err
+	}
+	if _, err := local.db.Exec("VACUUM INTO ?", name); err != nil {
+		return nil, err
+	}
+	copy, err := openStationStore(name, true, false)
+	if err != nil {
+		return nil, err
+	}
+	err = copy.save(profile)
+	if err == nil {
+		err = copy.setBackground(true)
+	}
+	copy.close()
+	if err != nil {
+		return nil, err
+	}
+	if err := windows.MoveFile(windows.StringToUTF16Ptr(name), windows.StringToUTF16Ptr(path)); err != nil {
+		return nil, err
+	}
+	return openStationStore(path, true, true)
 }
 
 func (local *store) change(query string, values ...any) error {

@@ -12,25 +12,33 @@ import (
 	"github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
-func taskXML(sid, target string) string {
-	var escaped strings.Builder
-	xml.EscapeText(&escaped, []byte(target))
-	return fmt.Sprintf(`<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-	<RegistrationInfo><Description>X Printer tray and unattended print worker</Description></RegistrationInfo>
-	<Triggers><LogonTrigger><UserId>%[1]s</UserId></LogonTrigger></Triggers>
-	<Principals><Principal id="Station"><UserId>%[1]s</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-	<Settings>
-		<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-		<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-		<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-		<StartWhenAvailable>true</StartWhenAvailable>
-		<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-		<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
-	</Settings>
-	<Actions Context="Station"><Exec><Command>%[2]s</Command><Arguments>--background</Arguments></Exec></Actions>
-</Task>`, sid, escaped.String())
+func (setup serviceSetup) trayStartup(enable bool) error {
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	command := windows.ComposeCommandLine([]string{setup.target, "--background"})
+	current, _, err := key.GetStringValue(setup.title)
+	if err == nil {
+		if !strings.EqualFold(command, current) {
+			return errors.New("a different application owns the tray startup entry")
+		}
+		if !enable {
+			return key.DeleteValue(setup.title)
+		}
+		return nil
+	}
+	if !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
+	if enable {
+		return key.SetStringValue(setup.title, command)
+	}
+	return nil
 }
 
 func hresult(err error) uint32 {
@@ -70,7 +78,7 @@ func property(object *ole.IDispatch, name string) (string, error) {
 	return value.ToString(), nil
 }
 
-func startupLink(path, target string, save bool) error {
+func verifyStartupLink(path, target string) error {
 	shell, err := automation("WScript.Shell")
 	if err != nil {
 		return err
@@ -82,31 +90,18 @@ func startupLink(path, target string, save bool) error {
 	}
 	defer link.Clear()
 	shortcut := link.ToIDispatch()
-	if !save {
-		program, err := property(shortcut, "TargetPath")
-		if err != nil {
-			return err
-		}
-		args, err := property(shortcut, "Arguments")
-		if err != nil {
-			return err
-		}
-		if !strings.EqualFold(program, target) || args != "--supervise" {
-			return errors.New("a different application owns the startup shortcut")
-		}
-		return nil
+	program, err := property(shortcut, "TargetPath")
+	if err != nil {
+		return err
 	}
-	for key, text := range map[string]string{
-		"TargetPath": target, "Arguments": "--supervise", "WorkingDirectory": filepath.Dir(target),
-		"Description": "X Printer tray and unattended print worker",
-	} {
-		value, err := oleutil.PutProperty(shortcut, key, text)
-		if err != nil {
-			return err
-		}
-		value.Clear()
+	args, err := property(shortcut, "Arguments")
+	if err != nil {
+		return err
 	}
-	return invoke(shortcut, "Save")
+	if !strings.EqualFold(program, target) || args != "--supervise" {
+		return errors.New("a different application owns the startup shortcut")
+	}
+	return nil
 }
 
 func verifyTask(task *ole.IDispatch, target string) error {
@@ -135,89 +130,64 @@ func verifyTask(task *ole.IDispatch, target string) error {
 	return nil
 }
 
-func configureStartup(action, target string) (string, error) {
+func removeLegacyStartup(target string) error {
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil && hresult(err) != 1 {
-		return "", err
+		return err
 	}
 	defer ole.CoUninitialize()
 	account, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
-		return "", err
+		return err
 	}
 	sid := account.User.Sid.String()
 	name := "x-printer-" + sid
 	startup, err := windows.KnownFolderPath(windows.FOLDERID_Startup, windows.KF_FLAG_CREATE)
 	if err != nil {
-		return "", err
+		return err
 	}
 	path := filepath.Join(startup, "x-printer.lnk")
 	_, err = os.Stat(path)
 	hasLink := err == nil
 	if hasLink {
-		if err := startupLink(path, target, false); err != nil {
-			return "", err
+		if err := verifyStartupLink(path, target); err != nil {
+			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return err
 	}
 	service, err := automation("Schedule.Service")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer service.Release()
 	if err := invoke(service, "Connect"); err != nil {
-		return "", err
+		return err
 	}
 	root, err := oleutil.CallMethod(service, "GetFolder", `\`)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer root.Clear()
 	folder := root.ToIDispatch()
 	task, err := oleutil.CallMethod(folder, "GetTask", name)
-	exists := err == nil
-	if exists {
+	if err == nil {
 		defer task.Clear()
 		if err := verifyTask(task.ToIDispatch(), target); err != nil {
-			return "", err
+			return err
+		}
+		if err := invoke(folder, "DeleteTask", name, 0); err != nil {
+			return err
 		}
 	} else if hresult(err) != 0x80070002 {
-		return "", fmt.Errorf("looking up the scheduled task: %w", err)
+		return fmt.Errorf("looking up the scheduled task: %w", err)
 	}
-	switch action {
-	case "install":
-		const createOrUpdate, interactive = 6, 3
-		err := invoke(folder, "RegisterTask", name, taskXML(sid, target), createOrUpdate, sid, nil, interactive)
-		if err != nil {
-			if exists || hresult(err) != 0x80070005 {
-				return "", fmt.Errorf("registering the logon task: %w", err)
-			}
-			return "Installed a per-user Startup shortcut because Task Scheduler denied registration (0x80070005).", startupLink(path, target, true)
-		}
-		if hasLink {
-			err = os.Remove(path)
-		}
-		return "Installed a per-user scheduled task.", err
-	case "start":
-		if exists {
-			return "", invoke(task.ToIDispatch(), "Run", nil)
-		}
-		if hasLink {
-			return "supervise", nil
-		}
-		return "", errors.New("run --install to repair the installation")
-	case "uninstall":
-		if exists {
-			if err := invoke(folder, "DeleteTask", name, 0); err != nil {
-				return "", err
-			}
-		}
-		if hasLink {
-			err = os.Remove(path)
-		}
-		return "Removed automatic startup. Print history and settings were retained.", err
+	if hasLink {
+		return os.Remove(path)
 	}
-	return "", errors.New("unknown installation action")
+	return nil
 }

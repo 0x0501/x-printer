@@ -48,6 +48,9 @@ func (app *panel) tr(key string) string {
 }
 
 func (app *panel) savePreferences(next preferences) {
+	if app.changing != nil && app.changing.Peek() {
+		return
+	}
 	current := app.preferences.Peek()
 	if current == next {
 		return

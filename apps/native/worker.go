@@ -147,12 +147,17 @@ func (station *station) scan(ctx context.Context) {
 }
 
 func (station *station) monitor(ctx context.Context) {
+	station.scan(ctx)
+	station.monitorAfterScan(ctx)
+}
+
+func (station *station) monitorAfterScan(ctx context.Context) {
 	for ctx.Err() == nil {
-		station.scan(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(15 * time.Second):
+			station.scan(ctx)
 		}
 	}
 }
@@ -623,4 +628,12 @@ func (station *station) restart(profile config) {
 			}
 		}
 	}()
+}
+
+func (station *station) shutdown() {
+	if station.stop != nil {
+		station.stop()
+		<-station.done
+		station.stop, station.done = nil, nil
+	}
 }

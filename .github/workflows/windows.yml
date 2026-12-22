@@ -33,8 +33,14 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test -mod=readonly ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go test -mod=readonly -tags simulator -run TestSimulator ./...
+          go test -mod=readonly -tags simulator -run 'TestSimulator|TestUnattended' ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          if ([Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+            $env:X_PRINTER_TEST_SERVICE = "1"
+            go test -mod=readonly -tags simulator -run '^TestInstalledSimulatorService$' -count=1 .
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Build the Windows client for the configured server
         working-directory: apps/native
         env:

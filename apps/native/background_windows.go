@@ -3,130 +3,143 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func schedule(action, target string) error {
-	message, err := configureStartup(action, target)
-	path := filepath.Join(filepath.Dir(filepath.Dir(target)), "setup.log")
-	if err != nil || action != "start" {
+type backgroundControl struct {
+	setup                    serviceSetup
+	program, legacy, logPath string
+	worker                   *station
+	cancel                   context.CancelFunc
+	done                     chan struct{}
+	lock                     *os.File
+	active                   bool
+}
+
+func (setup serviceSetup) openController(path string) (*store, error) {
+	if err := verifyDataDirectory(filepath.Dir(setup.database)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return openStore(path)
+		}
+		return nil, err
+	}
+	if _, err := os.Stat(setup.database); errors.Is(err, os.ErrNotExist) {
+		return openStore(path)
+	} else if err != nil {
+		return nil, err
+	}
+	return openStationStore(setup.database, true, true)
+}
+
+func (control *backgroundControl) stop() {
+	if control.cancel != nil {
+		control.cancel()
+		<-control.done
+		control.cancel = nil
+	}
+	control.worker.shutdown()
+	if control.lock != nil {
+		control.lock.Close()
+		control.lock = nil
+	}
+}
+
+func (control *backgroundControl) start(ctx context.Context, profile config) error {
+	worker := control.worker
+	if control.active && !worker.local.machine {
+		return errors.New("service cannot use a per-user database")
+	}
+	if !control.active && worker.local.machine {
+		lock, err := exclusive(control.setup.database + ".lock")
 		if err != nil {
-			message = fmt.Sprintf("%s failed (0x%08X): %v", action, hresult(err), err)
-		}
-		if writeErr := os.WriteFile(path, []byte(message), 0600); writeErr != nil {
-			return writeErr
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("could not configure startup, see %s", path)
-	}
-	if action == "start" && message == "supervise" {
-		service := exec.Command(target, "--supervise")
-		service.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
-		if err := service.Start(); err != nil {
 			return err
 		}
-		return service.Process.Release()
+		control.lock = lock
+	}
+	ctx, control.cancel = context.WithCancel(ctx)
+	control.done = make(chan struct{})
+	if control.active {
+		go func() {
+			defer close(control.done)
+			worker.followService(ctx)
+		}()
+	} else {
+		worker.history("", "")
+		worker.restart(profile)
+		go func() {
+			defer close(control.done)
+			worker.monitor(ctx)
+		}()
 	}
 	return nil
 }
 
-func install(program, target string, launch bool) error {
-	if !strings.EqualFold(program, target) {
-		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+func (control *backgroundControl) setupFailed(enable bool, failure error) error {
+	installed, running, err := control.setup.inspect()
+	if err != nil {
+		return errors.Join(failure, err)
+	}
+	control.active = running && control.worker.local.machine
+	if enable && !installed && errors.Is(failure, windows.ERROR_CANCELLED) {
+		return errors.Join(failure, control.worker.local.setBackground(false))
+	}
+	return failure
+}
+
+func (control *backgroundControl) change(profile config, enable, explicit bool) (result error) {
+	control.stop()
+	defer func() {
+		message := "Background printing disabled."
+		if control.active {
+			message = "Automatic Windows service enabled."
+		}
+		if result != nil {
+			message = result.Error()
+			log.Printf("Background printing: %v", result)
+		}
+		if err := os.WriteFile(control.logPath, []byte(message), 0600); err != nil {
+			log.Print(err)
+		}
+	}()
+	setup := control.setup
+	worker := control.worker
+	if err := setup.configure(control.program, enable, explicit); err != nil {
+		return control.setupFailed(enable, err)
+	}
+	control.active = enable && worker.local.machine
+	var legacyErr error
+	if control.legacy != "" {
+		legacyErr = removeLegacyStartup(control.legacy)
+		if legacyErr != nil && enable && !worker.local.machine {
+			return legacyErr
+		}
+		if legacyErr == nil {
+			control.legacy = ""
+		}
+	}
+	if enable && !worker.local.machine {
+		if err := verifyDataDirectory(filepath.Dir(setup.database)); err != nil {
 			return err
 		}
-		source, err := os.Open(program)
+		shared, err := worker.local.migrate(setup.database, profile)
 		if err != nil {
 			return err
 		}
-		defer source.Close()
-		staged, err := os.CreateTemp(filepath.Dir(target), "install-*.tmp")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(staged.Name())
-		_, err = io.Copy(staged, source)
-		if err == nil {
-			err = staged.Sync()
-		}
-		if err = errors.Join(err, staged.Close()); err != nil {
-			return err
-		}
-		if err := os.Rename(staged.Name(), target); err != nil {
-			return fmt.Errorf("quit the tray app before upgrading: %w", err)
-		}
+		worker.local.close()
+		worker.local = shared
 	}
-	if err := schedule("install", target); err != nil || !launch {
+	control.active = enable
+	if err := worker.local.setBackground(enable); err != nil {
 		return err
 	}
-	return schedule("start", target)
-}
-
-func uninstall(program, target string) error {
-	if strings.EqualFold(program, target) {
-		return errors.New("run --uninstall from the downloaded copy")
-	}
-	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	path, err := windows.UTF16PtrFromString(target)
-	if err != nil {
-		return err
-	}
-	handle, err := windows.CreateFile(path, windows.GENERIC_WRITE, 0, nil, windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		return fmt.Errorf("quit the tray app before uninstalling: %w", err)
-	}
-	windows.CloseHandle(handle)
-	if err := schedule("uninstall", target); err != nil {
-		return err
-	}
-	return os.Remove(target)
-}
-
-func supervise(program, target string) error {
-	if !strings.EqualFold(program, target) {
-		return errors.New("start the installed copy")
-	}
-	lock, err := exclusive(target + ".lock")
-	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	failures := 0
-	for {
-		started := time.Now()
-		child := exec.Command(program, "--background")
-		child.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
-		if err := child.Run(); err == nil {
-			return nil
-		}
-		reportAbnormalExit(filepath.Join(filepath.Dir(filepath.Dir(target)), stationDatabase))
-		if time.Since(started) > 5*time.Minute {
-			failures = 0
-		}
-		failures++
-		if failures > 10 {
-			return errors.New("too many consecutive startup failures")
-		}
-		time.Sleep(min(time.Second<<failures, time.Minute))
-	}
+	return errors.Join(legacyErr, setup.trayStartup(enable))
 }
 
 func managePower(ctx context.Context, enabled bool, changes <-chan bool) {

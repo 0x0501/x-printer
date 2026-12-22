@@ -167,26 +167,56 @@ func (app *panel) settings() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Field)).Children(func() {
 				ui.Text(tr("Local printers")).Style(controls.Heading)
 				ui.Dynamic(app.printers)
-			})
-			if app.simulated {
-				ui.Text(tr("Simulation only · Jobs are saved as PDFs")).Style(controls.Small)
-				return
-			}
-			controls.Divider()
-			ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
-				ui.Column().Style(controls.Fill, style.Gap(controls.Unit)).Children(func() {
-					ui.Text(tr("Background printing")).Style(controls.Heading)
-					if app.background {
-						ui.Text(tr("Starts at sign-in · Stays awake on AC when enabled")).Style(controls.Small)
-					} else {
-						ui.Text(tr("Restart and launch at sign-in")).Style(controls.Small)
-					}
-				})
-				if !app.background {
-					controls.Action("install", "Download", tr("Install for this user"), controls.Outline, func() { app.send(installStation) })
+				if app.simulated {
+					ui.Text(tr("Simulation only · Jobs are saved as PDFs")).Style(controls.Small)
 				}
 			})
+			controls.Divider()
+			app.backgroundSetting()
 		})
+	})
+}
+
+func (app *panel) backgroundSetting() {
+	label := app.tr("Background printing")
+	ui.CheckboxBase(app.autoStart).Key("background-printing").Label(label).
+		Disabled(func() bool { return app.control == nil || app.changing.Get() }).OnChange(app.changeBackground).
+		Style(controls.Row, controls.Target, style.Gap(controls.Inset), style.Padding(controls.Field, controls.Inset)).Children(func() {
+		checkboxMark(app.autoStart)
+		ui.Column().Style(controls.Fill, style.Gap(controls.Unit)).Children(func() {
+			ui.Text(label).Style(controls.Heading)
+			ui.Text(func() string {
+				switch {
+				case app.control == nil:
+					return app.tr("Service registration is disabled in automated tests.")
+				case app.changing.Get():
+					return app.tr("Updating the Windows service…")
+				case app.setupHint.Get() != "":
+					return app.tr(app.setupHint.Get())
+				case app.autoStart.Get():
+					return app.tr("Starts with Windows and prints even when nobody is signed in.")
+				default:
+					return app.tr("Print only while X Printer is open. Enabling requires administrator approval.")
+				}
+			}).Key("background-hint").Style(controls.Small, style.Width(style.Fill))
+		})
+	})
+}
+
+func checkboxMark(selected *ui.Signal[bool]) {
+	ui.Box().Style(controls.Feedback, style.Width(16), style.Height(16), style.Radius(4), style.Align(style.Center), style.Justify(style.Center),
+		style.Dynamic(func() style.Attr {
+			if selected.Get() {
+				return style.Background(controls.Ink)
+			}
+			return style.Of(style.BorderWidth(1), style.BorderColor(controls.Muted))
+		})).Children(func() {
+		ui.Box().Style(controls.MarkFade, style.Opacity(func() float32 {
+			if selected.Get() {
+				return 1
+			}
+			return 0
+		})).Children(func() { controls.Icon("Check", 12, controls.Paper) })
 	})
 }
 
@@ -210,20 +240,7 @@ func (app *panel) printers() {
 			Style(controls.Row, controls.Target, style.Padding(controls.Inset), style.Gap(controls.Inset),
 				style.BorderWidth(1), style.BorderColor(controls.Border),
 				style.Checked(style.BorderColor(controls.Stroke))).Children(func() {
-			ui.Box().Style(controls.Feedback, style.Width(16), style.Height(16), style.Radius(4), style.Align(style.Center), style.Justify(style.Center),
-				style.Dynamic(func() style.Attr {
-					if selected.Get() {
-						return style.Background(controls.Ink)
-					}
-					return style.Of(style.BorderWidth(1), style.BorderColor(controls.Muted))
-				})).Children(func() {
-				ui.Box().Style(controls.MarkFade, style.Opacity(func() float32 {
-					if selected.Get() {
-						return 1
-					}
-					return 0
-				})).Children(func() { controls.Icon("Check", 12, controls.Paper) })
-			})
+			checkboxMark(selected)
 			ui.Text(item.Name).Tooltip(item.Name).Style(controls.Fill, controls.Label, style.FontSize(14), style.SingleLine(true))
 			ui.Text(tr(mode)+" · "+tr(side)).Style(controls.Small, style.NoShrink(true))
 		})
@@ -288,6 +305,8 @@ func (app *panel) currentIssue() issue {
 		warning = message
 	}
 	switch warning {
+	case "Waiting for the Windows service":
+		return issue{warning, "Check the X Printer service in Windows Services."}
 	case "Could not save settings", "Could not save preferences":
 		return issue{warning, "Check available disk space and write permissions, then try again."}
 	case "Select at least one printer.":

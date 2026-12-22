@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"os"
 	"time"
 )
 
@@ -14,40 +13,6 @@ type incident struct {
 	Job        string `json:"job,omitempty"`
 	Status     int    `json:"status,omitempty"`
 	OccurredAt string `json:"occurredAt"`
-}
-
-func reportAbnormalExit(path string) {
-	if override := os.Getenv("X_PRINTER_DB"); override != "" {
-		path = override
-	}
-	if _, err := os.Stat(path); err != nil {
-		return
-	}
-	local, err := openStore(path)
-	if err != nil {
-		return
-	}
-	defer local.close()
-	var profile config
-	if local.load(&profile) != nil {
-		return
-	}
-	profile.bindServer(releaseOrigin)
-	server, err := newAPI(profile)
-	if err != nil {
-		return
-	}
-	server.local = local
-	defer server.client.CloseIdleConnections()
-	server.note("crash", "", nil)
-	if _, err := local.db.Exec(`DELETE FROM sessions WHERE origin=? AND device=?`, server.base.String(), server.device); err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := server.flushIncidents(ctx); err != nil {
-		log.Print("Crash diagnostic queued for the next session")
-	}
 }
 
 func (server *api) startSession(local *store) error {

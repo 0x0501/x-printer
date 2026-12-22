@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"strings"
@@ -10,15 +11,21 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows"
 )
 
 type panel struct {
 	station             *station
 	profile             *ui.Signal[*config]
-	background, install bool
+	background          bool
 	simulated           bool
 	ctx                 context.Context
-	power               chan bool
+	control             *backgroundControl
+	autoStart, changing *ui.Signal[bool]
+	installOnOpen       bool
+	refreshService      bool
+	setupHint           *ui.Signal[string]
+	setupDone           chan struct{}
 	window              *mygo.Window
 	tray                *mygo.Tray
 	logo                *ui.SVG
@@ -40,8 +47,43 @@ type action int
 const (
 	saveSettings action = iota
 	togglePrinting
-	installStation
 )
+
+func serviceMessage(err error) string {
+	if errors.Is(err, windows.ERROR_CANCELLED) {
+		return "Administrator approval was canceled. Select again to retry."
+	}
+	return "Could not change background printing. Check setup.log and administrator permissions."
+}
+
+func (app *panel) changeBackground() {
+	if app.control == nil || app.changing.Peek() {
+		return
+	}
+	app.changing.Set(true)
+	app.setupHint.Set("")
+	enable, profile := app.autoStart.Peek(), *app.profile.Peek()
+	refresh := app.refreshService
+	app.refreshService = false
+	done := make(chan struct{})
+	app.setupDone = done
+	go func() {
+		err := app.control.change(profile, enable, refresh)
+		err = errors.Join(err, app.control.start(app.ctx, profile))
+		close(done)
+		mygo.RunOnMain(func() {
+			app.autoStart.Set(app.control.active)
+			app.changing.Set(false)
+			if err != nil {
+				log.Printf("Switching background printing: %v", err)
+				app.setupHint.Set(serviceMessage(err))
+				if app.background {
+					app.showWindow()
+				}
+			}
+		})
+	}()
+}
 
 func (app *panel) printerSelection(name string) *ui.Signal[bool] {
 	if app.selected[name] == nil {
@@ -96,6 +138,9 @@ func (app *panel) canTogglePrinting() bool {
 }
 
 func (app *panel) send(command action) {
+	if app.changing != nil && app.changing.Peek() {
+		return
+	}
 	next := *app.profile.Peek()
 	if command == togglePrinting {
 		if !app.canTogglePrinting() || next.validate() != nil {
@@ -108,7 +153,7 @@ func (app *panel) send(command action) {
 		}
 		next.Device = strings.TrimSpace(app.device.Peek())
 		next.Token = strings.TrimSpace(app.token.Peek())
-		next.Enabled = command == saveSettings || next.Enabled
+		next.Enabled = true
 		next.Printers = nil
 		for _, item := range app.devices.Peek() {
 			if app.printerSelection(item.Name).Peek() {
@@ -129,20 +174,14 @@ func (app *panel) send(command action) {
 		}
 		return
 	}
-	if command == installStation {
-		app.install = true
-		mygo.App.Quit()
-		return
-	}
 	app.profile.Set(&next)
 	if command == saveSettings {
 		app.restoreSettings()
 	} else {
 		app.tokenVisible.Set(false)
 	}
-	app.station.restart(next)
-	if app.power != nil {
-		app.power <- next.Enabled
+	if app.control == nil || !app.control.active {
+		app.station.restart(next)
 	}
 }
 
@@ -180,6 +219,9 @@ func (app *panel) toggleMaximize() {
 
 func (app *panel) init() {
 	profile := app.profile.Peek()
+	app.autoStart = ui.NewSignal(app.installOnOpen || app.control != nil && app.control.active)
+	app.changing = ui.NewSignal(false)
+	app.setupHint = ui.NewSignal("")
 	if releaseOrigin == "" {
 		app.url = ui.NewSignal(profile.URL)
 	}
@@ -208,7 +250,7 @@ func (app *panel) init() {
 	}
 	app.window = mygo.NewWindow(mygo.WindowOptions{
 		Title: "X Printer", Width: 808, Height: 624, MinWidth: 640, MinHeight: 420,
-		Frameless: true, Hidden: app.background && app.canTogglePrinting(),
+		Frameless: true, Hidden: app.background && profile.validate() == nil,
 		BackgroundColor: "light-dark(#ffffff, #111111)",
 		Content: ui.View(func() {
 			ui.DynamicOn(func() string { return app.preferences.Get().Language }, func(string) { app.view() })
@@ -251,6 +293,9 @@ func (app *panel) init() {
 		stopWatching()
 		app.tray.Destroy()
 	})
+	if app.installOnOpen {
+		app.changeBackground()
+	}
 	go func() {
 		for {
 			select {
@@ -279,5 +324,9 @@ func (app *panel) run(profile config) error {
 	mygo.Theme.SetSource(mygo.ThemeSource(saved.Theme))
 	mygo.App.SetName("X Printer")
 	mygo.App.WhenReady(app.init)
-	return mygo.App.Run()
+	err = mygo.App.Run()
+	if app.setupDone != nil {
+		<-app.setupDone
+	}
+	return err
 }
