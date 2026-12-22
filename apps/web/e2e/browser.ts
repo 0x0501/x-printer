@@ -19,12 +19,12 @@ import {
 } from "docx"
 import { PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib"
 import postgres from "postgres"
-import type { Access, JobHistory, JobRecord } from "../domain"
+import type { Access, JobHistory, JobRecord } from "@x-printer/shared"
 import zh from "../messages/zh.json"
 import en from "../messages/en.json"
 import { buildDesktop, desktop, folder, nativeExecutable } from "./desktop"
-import { fontTables, type FontInfo } from "../server/trueType"
-import { fontCatalogue } from "../server/fonts"
+import { fontTables, type FontInfo } from "@x-printer/shared/trueType"
+import { fontCatalogue } from "@x-printer/api/fonts"
 
 const windowsQueues = process.argv.includes("--native")
 await mkdir(folder, { recursive: true })

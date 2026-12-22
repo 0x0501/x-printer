@@ -14,7 +14,7 @@ import {
   X
 } from "lucide-react"
 import { Fragment, useState, type FormEvent } from "react"
-import type { Dashboard, Station } from "../../../domain"
+import type { Dashboard, Station } from "@x-printer/shared"
 import { CopyButton, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"

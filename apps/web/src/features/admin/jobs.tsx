@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, FileSearch, History, ListChecks, ListTree, RefreshCw } from "lucide-react"
 import { lazy, Suspense, useContext, useRef, useState } from "react"
-import type { JobHistory, JobRecord } from "../../../domain"
+import type { JobHistory, JobRecord } from "@x-printer/shared"
 import { LanguageContext } from "@/components/preferences"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"

@@ -1,6 +1,6 @@
 import { lstat, readdir } from "node:fs/promises"
 import { join } from "node:path"
-import { checkEmbedding, fontTables, readFamily, type FontInfo } from "./trueType"
+import { checkEmbedding, fontTables, readFamily, type FontInfo } from "@x-printer/shared/trueType"
 
 async function inspect(file: Bun.BunFile) {
   const header = new DataView(await file.slice(0, 4096).arrayBuffer())

@@ -14,7 +14,7 @@ import {
   X
 } from "lucide-react"
 import { useContext, useRef, useState } from "react"
-import type { Code, Dashboard } from "../../domain"
+import type { Code, Dashboard } from "@x-printer/shared"
 import { Busy, ErrorText } from "@/components/shared"
 import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"

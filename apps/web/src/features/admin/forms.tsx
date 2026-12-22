@@ -13,7 +13,7 @@ import {
 } from "lucide-react"
 import QRCode from "qrcode"
 import { useRef, useState, type FormEvent } from "react"
-import { colorModes, type Code, type ColorMode, type Dashboard } from "../../../domain"
+import { colorModes, type Code, type ColorMode, type Dashboard } from "@x-printer/shared"
 import { CopyButton, ErrorText, useCopy } from "@/components/shared"
 import { Verification } from "@/components/verification"
 import { Button } from "@/components/ui/button"

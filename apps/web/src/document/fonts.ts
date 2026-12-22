@@ -1,5 +1,5 @@
 import type { IEditorData, IElement } from "@hufe921/canvas-editor"
-import { checkEmbedding, fontTables, readFamily, type FontInfo } from "../../server/trueType"
+import { checkEmbedding, fontTables, readFamily, type FontInfo } from "@x-printer/shared/trueType"
 import regular from "pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf?url"
 import bold from "pdfjs-dist/standard_fonts/LiberationSans-Bold.ttf?url"
 import italic from "pdfjs-dist/standard_fonts/LiberationSans-Italic.ttf?url"

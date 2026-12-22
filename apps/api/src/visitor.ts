@@ -1,5 +1,5 @@
 import { isIP } from "node:net"
-import type { JobClient } from "../domain"
+import type { JobClient } from "@x-printer/shared"
 import { HttpError } from "./http"
 
 function text(value: string | null, limit: number) {

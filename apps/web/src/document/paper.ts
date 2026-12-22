@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { maxMargin, pageMargins, type Margins, type Settings } from "../../domain"
+import { maxMargin, pageMargins, type Margins, type Settings } from "@x-printer/shared"
 
 export class MissingGlyphError extends Error {}
 

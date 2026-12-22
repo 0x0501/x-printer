@@ -4,11 +4,10 @@ import { APIError } from "better-auth/api"
 import { admin, username } from "better-auth/plugins"
 import { eq, sql } from "drizzle-orm"
 import * as schema from "./auth-schema"
-import { verifyCap } from "./cap"
 import { db, required } from "./db"
 import { HttpError } from "./http"
 
-const origin = new URL(required("APP_URL")).origin
+export const origin = new URL(required("APP_URL")).origin
 const secret = required("BETTER_AUTH_SECRET")
 if (secret.length < 32) throw new Error("BETTER_AUTH_SECRET must have at least 32 characters")
 
@@ -59,47 +58,7 @@ export async function isAdmin(req: Request): Promise<boolean> {
   return session?.user.role === "admin" && !session.user.banned
 }
 
-const loginAttempts = new Map<string, number[]>()
-const loginWindow = 60_000
-setInterval(() => {
-  const cutoff = Date.now() - loginWindow
-  for (const [ip, attempts] of loginAttempts) {
-    if (attempts[attempts.length - 1] <= cutoff) loginAttempts.delete(ip)
-  }
-}, loginWindow)
-
-function loginRetryAfter(ip: string) {
-  const now = Date.now()
-  const recent = loginAttempts.get(ip)?.filter(time => time > now - loginWindow) ?? []
-  if (recent.length >= 5) return Math.ceil((recent[0] + loginWindow - now) / 1000)
-  recent.push(now)
-  loginAttempts.set(ip, recent)
-  return 0
-}
-
-export async function handleAuth(req: Request, ip: string): Promise<Response> {
-  const { pathname } = new URL(req.url)
-  const login = pathname === "/api/auth/sign-in/username"
-  if (!login && pathname !== "/api/auth/sign-out") return new Response(null, { status: 404 })
-  if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } })
-
-  const requestOrigin = req.headers.get("origin")
-  if (requestOrigin !== null && requestOrigin !== origin) return new Response(null, { status: 403 })
-  if (login && req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
-    return new Response(null, { status: 415 })
-  }
-  if (Number(req.headers.get("content-length")) > 4096) return new Response(null, { status: 413 })
-
-  if (login) {
-    const wait = loginRetryAfter(ip)
-    if (wait) {
-      return Response.json(
-        { error: "rate" },
-        { status: 429, headers: { "Retry-After": String(wait), "Cache-Control": "no-store" } }
-      )
-    }
-    if (!(await verifyCap(req.headers.get("x-cap-token") ?? ""))) throw new HttpError(403, "captcha")
-  }
+export async function handleAuth(req: Request): Promise<Response> {
   const response = await auth.handler(req)
   if (response.status === 429) throw new HttpError(429, "rate")
   if (!response.ok) return response

@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid
 } from "drizzle-orm/pg-core"
-import type { ColorMode, JobClient, JobState, Settings } from "../domain"
+import type { ColorMode, JobClient, JobState, Settings } from "@x-printer/shared"
 
 const instant = (name: string) => timestamp(name, { withTimezone: true })
 

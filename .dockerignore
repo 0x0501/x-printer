@@ -4,6 +4,11 @@
 !apps/
 !apps/web/
 !apps/web/**
+!apps/api/
+!apps/api/**
+!packages/
+!packages/shared/
+!packages/shared/**
 **/node_modules
 **/dist
 **/.env*
@@ -19,4 +24,5 @@ apps/web/project.inlang/cache
 apps/web/project.inlang/.lix
 apps/web/project.inlang/.meta.json
 apps/web/e2e
+apps/api/tests
 plans/

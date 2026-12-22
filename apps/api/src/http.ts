@@ -1,4 +1,19 @@
+import type { BunWebSocketData } from "@hono/bun"
+import type { MiddlewareHandler } from "hono"
 import { z } from "zod"
+import type { Visitor } from "./visitor"
+
+export type ApiEnv = { Bindings: { source: Visitor; server: Bun.Server<BunWebSocketData> } }
+
+export const json = (data: unknown, status = 200) =>
+  Response.json(data, { status, headers: { "Cache-Control": "no-store" } })
+export const ok = () => json({ ok: true })
+export const postOnly = () => new Response(null, { status: 405, headers: { Allow: "POST" } })
+export const getOnly: MiddlewareHandler = async (context, next) => {
+  if (context.req.method !== "GET") return context.notFound()
+  await next()
+}
+export const idSchema = z.string().regex(/^[0-9A-F]{16}$/)
 
 export class HttpError extends Error {
   constructor(

@@ -1,7 +1,10 @@
 import Cap from "@cap.js/server"
+import "./assets"
 import wasmFile from "@cap.js/wasm/browser/cap_wasm_bg.wasm" with { type: "file" }
 import widgetSource from "@cap.js/widget" with { type: "text" }
+import { Hono } from "hono"
 import { z } from "zod"
+import { getOnly, json, postOnly } from "./http"
 
 const challengeCount = 50
 const solution = z.object({
@@ -53,9 +56,9 @@ const cap = new Cap({
   }
 })
 
-const wasmPath = "/api/cap/cap_wasm_bg.wasm"
+const wasmPath = "/cap_wasm_bg.wasm"
 const wasm = Bun.file(wasmFile)
-const widget = `window.CAP_CUSTOM_WASM_URL = "${wasmPath}";\n${widgetSource}`
+const widget = `window.CAP_CUSTOM_WASM_URL = "/api/cap${wasmPath}";\n${widgetSource}`
 
 export async function verifyCap(token: string): Promise<boolean> {
   if (typeof token !== "string" || !/^[0-9a-f]{16}:[0-9a-f]{30}$/.test(token)) return false
@@ -75,25 +78,18 @@ export function canTrack(id: string, token: string) {
   return true
 }
 
-function json(data: unknown, status = 200) {
-  return Response.json(data, { status, headers: { "Cache-Control": "no-store" } })
-}
+export const capRoutes = new Hono()
 
-export async function handleCap(req: Request): Promise<Response> {
-  const { pathname } = new URL(req.url)
-  if (req.method === "GET" && pathname === "/api/cap/widget.js") {
-    return new Response(widget, { headers: { "Content-Type": "text/javascript; charset=utf-8" } })
-  }
-  if (req.method === "GET" && pathname === wasmPath) {
-    return new Response(wasm, { headers: { "Content-Type": "application/wasm" } })
-  }
-  if (pathname !== "/api/cap/challenge" && pathname !== "/api/cap/redeem") {
-    return new Response(null, { status: 404 })
-  }
-  if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } })
-  if (pathname === "/api/cap/challenge") return json(await cap.createChallenge({ challengeCount }))
+capRoutes.get(
+  "/widget.js",
+  getOnly,
+  () => new Response(widget, { headers: { "Content-Type": "text/javascript; charset=utf-8" } })
+)
+capRoutes.get(wasmPath, getOnly, () => new Response(wasm, { headers: { "Content-Type": "application/wasm" } }))
+capRoutes.post("/challenge", async () => json(await cap.createChallenge({ challengeCount })))
 
-  const reader = req.body?.getReader()
+capRoutes.post("/redeem", async context => {
+  const reader = context.req.raw.body?.getReader()
   if (!reader) return json({ success: false }, 400)
   const bytes = new Uint8Array(4096)
   let size = 0
@@ -117,4 +113,8 @@ export async function handleCap(req: Request): Promise<Response> {
   if (!input.success) return json({ success: false }, 400)
   const result = await cap.redeemChallenge(input.data)
   return json(result, result.success ? 200 : 403)
-}
+})
+
+capRoutes.all("/challenge", postOnly)
+capRoutes.all("/redeem", postOnly)
+capRoutes.all("*", () => new Response(null, { status: 404 }))

@@ -1,0 +1,171 @@
+import { colorModes } from "@x-printer/shared"
+import { and, desc, eq, isNull, sql } from "drizzle-orm"
+import { Hono } from "hono"
+import { z } from "zod"
+import { isAdmin, origin } from "../auth"
+import { codes, db, devices, jobs, printers as registry } from "../db"
+import {
+  changeKey,
+  deviceChange,
+  deviceSettings,
+  registerDevice,
+  registration,
+  stations,
+  updateDevice
+} from "../devices"
+import { HttpError, idSchema, json, ok } from "../http"
+import { catalog, history, jobRecord, printQueue, resolve } from "../queue"
+import { bucket } from "../storage"
+import { disconnect, wake } from "../websocket"
+
+const codeSchema = z
+  .strictObject({
+    name: z.string().trim().min(1).max(64),
+    enabled: z.boolean(),
+    printerId: z.uuid().nullable(),
+    colorMode: z.enum(colorModes),
+    startsAt: z.iso.datetime(),
+    expiresAt: z.iso.datetime().nullable()
+  })
+  .refine(value => !value.expiresAt || Date.parse(value.expiresAt) > Date.parse(value.startsAt))
+
+function existingCode(id: string) {
+  return and(eq(codes.id, z.uuid().parse(id)), isNull(codes.deletedAt))
+}
+
+async function codeValues(request: Request) {
+  const code = codeSchema.parse(await request.json())
+  if (code.printerId) {
+    const [printer] = await db
+      .select({ color: registry.color })
+      .from(registry)
+      .innerJoin(devices, eq(devices.id, registry.deviceId))
+      .where(and(eq(registry.id, code.printerId), isNull(devices.deletedAt)))
+    if (!printer || (code.colorMode === "color" && !printer.color)) throw new HttpError(409, "capability")
+  }
+  return {
+    ...code,
+    startsAt: new Date(code.startsAt),
+    expiresAt: code.expiresAt ? new Date(code.expiresAt) : null
+  }
+}
+
+export const adminRoutes = new Hono()
+
+adminRoutes.use("*", async (context, next) => {
+  if (!(await isAdmin(context.req.raw))) throw new HttpError(401, "unauthorized")
+  if (context.req.method === "HEAD") return context.notFound()
+  await next()
+})
+
+adminRoutes.get("/", async () => {
+  const [allCodes, allStations, printers, queue] = await Promise.all([
+    db.select().from(codes).where(isNull(codes.deletedAt)).orderBy(desc(codes.startsAt)),
+    stations(),
+    catalog(),
+    printQueue()
+  ])
+  return json({
+    codes: allCodes.map(code => ({ ...code, url: `${origin}/#access=${code.id}` })),
+    stations: allStations,
+    printers,
+    jobs: queue
+  })
+})
+
+adminRoutes.get("/jobs", async context => {
+  const before = context.req.query("before")
+  return json(await history(before === undefined ? null : z.int().positive().parse(Number(before))))
+})
+
+adminRoutes.get("/jobs/:id{[0-9A-F]{16}}", async context => json(await jobRecord(context.req.param("id"))))
+
+adminRoutes.get("/jobs/:id{[0-9A-F]{16}}/pdf", async context => {
+  const id = context.req.param("id")
+  const [job] = await db.select({ key: jobs.objectKey }).from(jobs).where(eq(jobs.id, id))
+  if (!job) throw new HttpError(404, "missing")
+  const file = bucket.file(job.key)
+  if (!(await file.exists())) throw new HttpError(404, "missing")
+  return new Response(file.stream(), {
+    headers: {
+      "Content-Type": "application/pdf",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "DENY",
+      "Content-Disposition": `inline; filename="${id}.pdf"`
+    }
+  })
+})
+
+adminRoutes.post("/devices", async context => {
+  const { remark } = registration.parse(await context.req.raw.json())
+  return json(await registerDevice(remark))
+})
+
+adminRoutes.patch("/devices", async context => {
+  await updateDevice(deviceSettings.parse(await context.req.raw.json()))
+  wake()
+  return ok()
+})
+
+adminRoutes.delete("/devices", async context => {
+  await changeKey(deviceChange.parse(await context.req.raw.json()), "delete", disconnect)
+  return ok()
+})
+
+for (const action of ["rotate", "revoke"] as const) {
+  adminRoutes.post(`/devices/${action}`, async context => {
+    const input = deviceChange.parse(await context.req.raw.json())
+    return json(await changeKey(input, action, disconnect))
+  })
+}
+
+adminRoutes.post("/resolve", async context => {
+  const input = z
+    .object({ id: idSchema, attempt: z.int(), state: z.enum(["queued", "completed", "failed"]) })
+    .parse(await context.req.raw.json())
+  await resolve(input.id, input.attempt, input.state)
+  wake()
+  return ok()
+})
+
+adminRoutes.delete("/codes/:id", async context => {
+  const [deleted] = await db
+    .update(codes)
+    .set({ enabled: false, deletedAt: sql`now()` })
+    .where(existingCode(context.req.param("id")))
+    .returning({ id: codes.id })
+  if (!deleted) throw new HttpError(404, "code_missing")
+  return ok()
+})
+
+adminRoutes.patch("/codes/:id", async context => {
+  const values = z.strictObject({ enabled: z.boolean() }).parse(await context.req.raw.json())
+  const [updated] = await db
+    .update(codes)
+    .set(values)
+    .where(existingCode(context.req.param("id")))
+    .returning()
+  if (!updated) throw new HttpError(404, "code_missing")
+  return json(updated)
+})
+
+adminRoutes.post("/codes", async context => {
+  const values = await codeValues(context.req.raw)
+  const [created] = await db
+    .insert(codes)
+    .values({ id: crypto.randomUUID(), ...values })
+    .returning()
+  return json(created)
+})
+
+adminRoutes.put("/codes/:id", async context => {
+  const values = await codeValues(context.req.raw)
+  const [updated] = await db
+    .update(codes)
+    .set(values)
+    .where(existingCode(context.req.param("id")))
+    .returning()
+  if (!updated) throw new HttpError(404, "code_missing")
+  return json(updated)
+})

@@ -16,7 +16,7 @@
     "**/.wrangler/**",
     "**/.tanstack/**",
     "apps/native/assets/**",
-    "apps/web/drizzle/**",
+    "apps/api/drizzle/**",
     "apps/web/project.inlang/**",
     "apps/web/src/paraglide/**",
     "apps/web/src/routeTree.gen.ts",

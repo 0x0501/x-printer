@@ -1,0 +1,36 @@
+{
+  "name": "@x-printer/api",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./fonts": "./src/fonts.ts",
+    "./visitor": "./src/visitor.ts"
+  },
+  "scripts": {
+    "start": "bun --env-file=../../.env server.ts",
+    "db:generate": "drizzle-kit generate",
+    "db:check": "drizzle-kit check",
+    "db:migrate": "bun --env-file=../../.env src/migrate.ts",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cap.js/server": "^4.0.5",
+    "@cap.js/wasm": "0.0.8",
+    "@cap.js/widget": "^0.1.66",
+    "@hono/bun": "^1.0.2",
+    "@x-printer/shared": "workspace:*",
+    "better-auth": "^1",
+    "drizzle-orm": "^0.45",
+    "hono": "^5.0.4",
+    "pdf-lib": "^1.17.1",
+    "postgres": "^3",
+    "zod": "^4"
+  },
+  "devDependencies": {
+    "@types/bun": "^1",
+    "@types/node": "^24",
+    "drizzle-kit": "^0.31.4",
+    "typescript": "^5.9"
+  }
+}

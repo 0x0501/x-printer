@@ -14,7 +14,7 @@ import {
   type Destination,
   type JobTracking,
   type Settings
-} from "../../../domain"
+} from "@x-printer/shared"
 import { Busy, ErrorText } from "@/components/shared"
 import { Verification } from "@/components/verification"
 import { Button } from "@/components/ui/button"

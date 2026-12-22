@@ -13,7 +13,7 @@
   },
   "overrides": [
     {
-      "files": ["apps/web/server/devices.ts", "apps/web/server/visitor.ts", "apps/web/server/trueType.ts"],
+      "files": ["apps/api/src/devices.ts", "apps/api/src/visitor.ts", "packages/shared/trueType.ts"],
       "rules": { "no-control-regex": "off" }
     },
     {
@@ -31,7 +31,7 @@
     "**/.mygo/**",
     "**/.wrangler/**",
     "**/.tanstack/**",
-    "apps/web/drizzle/**",
+    "apps/api/drizzle/**",
     "apps/web/project.inlang/**",
     "apps/web/src/paraglide/**",
     "apps/web/src/routeTree.gen.ts",

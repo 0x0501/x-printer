@@ -1,0 +1,12 @@
+{
+  "name": "@x-printer/shared",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./domain.ts",
+    "./trueType": "./trueType.ts"
+  },
+  "dependencies": {
+    "zod": "^4"
+  }
+}

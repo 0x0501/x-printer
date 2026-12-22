@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import proxy from "../../edge/src"
-import { jobClient, visitor } from "../server/visitor"
+import { jobClient, visitor } from "@x-printer/api/visitor"
 
 const fake = {
   "X-Forwarded-For": "192.0.2.2",
