@@ -13,12 +13,14 @@ import (
 	"slices"
 	"time"
 
+	"x-printer/assets"
 	"x-printer/internal/origin"
 
 	"golang.org/x/sys/windows"
 )
 
-const simulatorName = "X Printer Simulator"
+const appName = assets.AppName
+const simulatorName = appName + " Simulator"
 const stationDatabase = "station.sqlite3"
 
 var createSimulator func(string, string) (printBackend, error)
@@ -28,7 +30,7 @@ func main() {
 	if err := run(os.Args[1:]); err != nil {
 		log.Print(err)
 		if len(os.Args) == 1 {
-			windows.MessageBox(0, windows.StringToUTF16Ptr(err.Error()), windows.StringToUTF16Ptr("X Printer"), windows.MB_ICONERROR)
+			windows.MessageBox(0, windows.StringToUTF16Ptr(err.Error()), windows.StringToUTF16Ptr(appName), windows.MB_ICONERROR)
 		}
 		os.Exit(1)
 	}

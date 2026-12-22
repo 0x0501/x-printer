@@ -29,6 +29,8 @@ jobs:
         run: |
           go mod verify
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go run -mod=readonly ./cmd/build -resources
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go vet -tags virtual,simulator ./...
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test -mod=readonly ./...
@@ -51,6 +53,11 @@ jobs:
             exit 0
           }
           go run -mod=readonly ./cmd/build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $info = (Get-Item -LiteralPath 'dist/x-printer.exe').VersionInfo
+          if ($info.FileDescription -cne 'X Printer' -or $info.ProductName -cne 'X Printer') {
+            throw 'Unexpected Windows application name'
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: vars.X_PRINTER_URL != ''
         with:

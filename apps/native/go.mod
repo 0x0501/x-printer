@@ -6,6 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/egoist/mygo v1.0.0-beta.13
 	github.com/go-ole/go-ole v1.3.0
+	github.com/tc-hib/winres v0.3.1
 	github.com/timzifer/goprint v0.6.0
 	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.50.0
@@ -14,7 +15,6 @@ require (
 
 require (
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect
-	github.com/akavel/rsrc v0.10.2 // indirect
 	github.com/cloudflare/circl v1.6.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
@@ -24,6 +24,7 @@ require (
 	github.com/klauspost/compress v1.18.6 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
+	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.digitalxero.dev/rpm v0.3.4 // indirect
@@ -35,7 +36,4 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 )
 
-tool (
-	github.com/akavel/rsrc
-	github.com/egoist/mygo/cmd/mygo
-)
+tool github.com/egoist/mygo/cmd/mygo

@@ -57,10 +57,10 @@ func (app *panel) titleBar() {
 	ui.Row().Style(style.Width(style.Fill), style.Height(controls.CaptionSize),
 		style.NoShrink(true)).Children(func() {
 		ui.Row().DragWindow().Style(controls.Fill, style.Align(style.Center), style.Height(style.Fill)).Children(func() {
-			ui.Row().Key("brand").Role(ui.RoleGroup).Label("X Printer").Style(controls.Sidebar, style.Align(style.Center),
+			ui.Row().Key("brand").Role(ui.RoleGroup).Label(appName).Style(controls.Sidebar, style.Align(style.Center),
 				style.Padding(0, controls.Group), style.Gap(controls.Inset)).Children(func() {
-				ui.Image(app.logo).Label("X Printer").Key("logo").Style(style.Width(controls.BrandSize), style.Height(controls.BrandSize), style.NoShrink(true))
-				ui.Text("X Printer").Key("brand-name").Style(controls.Heading, style.FontSize(17), style.LetterSpacing(-.6), style.NoShrink(true))
+				ui.Image(app.logo).Label(appName).Key("logo").Style(style.Width(controls.BrandSize), style.Height(controls.BrandSize), style.NoShrink(true))
+				ui.Text(appName).Key("brand-name").Style(controls.Heading, style.FontSize(17), style.LetterSpacing(-.6), style.NoShrink(true))
 			})
 			ui.Box().Style(controls.Feedback, style.Margin(0, controls.Field, 0, controls.Section), style.Width(8), style.Height(8), style.Radius(4), style.NoShrink(true), style.Background(func() style.Color {
 				if app.state.Get().Connection.state == connected {
@@ -108,7 +108,7 @@ func (app *panel) toggleLabel() string {
 }
 
 func (app *panel) navigation() {
-	ui.Column().Key("sidebar").Role(ui.RoleNavigation).Label("X Printer").Style(controls.Sidebar, style.Gap(controls.Unit),
+	ui.Column().Key("sidebar").Role(ui.RoleNavigation).Label(appName).Style(controls.Sidebar, style.Gap(controls.Unit),
 		style.Padding(controls.Section, controls.Group, controls.Field), style.Background(controls.Surface)).Children(func() {
 		app.tab("settings", "Settings2", "Station settings", false)
 		app.tab("history", "ListChecks", "Job history", true)

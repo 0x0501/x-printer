@@ -33,11 +33,11 @@ func newServiceSetup(simulated bool) (serviceSetup, error) {
 	if err != nil {
 		return serviceSetup{}, err
 	}
-	setup := serviceSetup{name: "XPrinter", title: "X Printer", simulated: simulated}
+	setup := serviceSetup{name: "XPrinter", title: appName, simulated: simulated}
 	if simulated {
-		setup.name, setup.title = "XPrinterSimulator", "X Printer Simulator"
+		setup.name, setup.title = "XPrinterSimulator", appName+" Simulator"
 	} else if releaseOrigin == "" {
-		setup.name, setup.title = "XPrinterDev", "X Printer Dev"
+		setup.name, setup.title = "XPrinterDev", appName+" Dev"
 	}
 	setup.target = filepath.Join(programs, setup.title, "x-printer.exe")
 	setup.database = filepath.Join(data, setup.name, stationDatabase)
@@ -314,6 +314,31 @@ func (setup serviceSetup) administer(program, action, user string) (result error
 	return waitService(service, svc.Running)
 }
 
+func hasAppName(path string) bool {
+	size, err := windows.GetFileVersionInfoSize(path, nil)
+	if err != nil || size == 0 {
+		return false
+	}
+	data := make([]byte, size)
+	block := unsafe.Pointer(&data[0])
+	if err := windows.GetFileVersionInfo(path, 0, size, block); err != nil {
+		return false
+	}
+	var value *uint16
+	var length uint32
+	if err := windows.VerQueryValue(block, `\StringFileInfo\040904b0\FileDescription`, unsafe.Pointer(&value), &length); err != nil {
+		return false
+	}
+	return windows.UTF16ToString(unsafe.Slice(value, length)) == appName
+}
+
+func (setup serviceSetup) needsUpdate(program string) bool {
+	if releaseOrigin != "" {
+		return !sameExecutable(program, setup.target)
+	}
+	return !hasAppName(setup.target) && hasAppName(program)
+}
+
 func (setup serviceSetup) configure(program string, enable, explicit bool) error {
 	installed, running, err := setup.inspect()
 	if err != nil {
@@ -322,7 +347,7 @@ func (setup serviceSetup) configure(program string, enable, explicit bool) error
 	if !enable && !installed && (!explicit || !sameExecutable(program, setup.target)) {
 		return nil
 	}
-	if enable && running && !explicit && (releaseOrigin == "" || sameExecutable(program, setup.target)) {
+	if enable && running && !explicit && !setup.needsUpdate(program) {
 		return nil
 	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()

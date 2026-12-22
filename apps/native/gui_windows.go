@@ -249,7 +249,7 @@ func (app *panel) init() {
 		log.Printf("Using system font: %v", err)
 	}
 	app.window = mygo.NewWindow(mygo.WindowOptions{
-		Title: "X Printer", Width: 808, Height: 624, MinWidth: 640, MinHeight: 420,
+		Title: appName, Width: 808, Height: 624, MinWidth: 640, MinHeight: 420,
 		Frameless: true, Hidden: app.background && profile.validate() == nil,
 		BackgroundColor: "light-dark(#ffffff, #111111)",
 		Content: ui.View(func() {
@@ -270,7 +270,7 @@ func (app *panel) init() {
 			app.window.Hide()
 		}
 	})
-	app.tray, err = mygo.NewTray(mygo.TrayOptions{Icon: trayIcon(), ToolTip: "X Printer"})
+	app.tray, err = mygo.NewTray(mygo.TrayOptions{Icon: trayIcon(), ToolTip: appName})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func (app *panel) run(profile config) error {
 	}
 	app.preferences = ui.NewSignal(saved)
 	mygo.Theme.SetSource(mygo.ThemeSource(saved.Theme))
-	mygo.App.SetName("X Printer")
+	mygo.App.SetName(appName)
 	mygo.App.WhenReady(app.init)
 	err = mygo.App.Run()
 	if app.setupDone != nil {

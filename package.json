@@ -24,7 +24,7 @@
     "check": "bun run --cwd apps/api check && bun run --cwd apps/web check && bun run --cwd apps/edge check",
     "edge:deploy": "bun run --cwd apps/edge deploy",
     "edge:dry-run": "bun run --cwd apps/edge dry-run",
-    "native": "cd apps/native && go run -mod=readonly .",
+    "native": "bun run --cwd apps/native start",
     "native:dev": "bun run --cwd apps/native dev",
     "native:simulate": "bun run --cwd apps/native simulate",
     "native:build": "bun run --cwd apps/native build",

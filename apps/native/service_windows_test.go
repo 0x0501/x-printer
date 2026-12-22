@@ -289,6 +289,32 @@ func TestServiceMigrationAndOptOut(test *testing.T) {
 	}
 }
 
+func TestServiceAppName(test *testing.T) {
+	if _, err := os.Stat("printer_windows_amd64.syso"); os.IsNotExist(err) {
+		test.Skip("generate the Windows application resources with go run ./cmd/build -resources")
+	}
+	program, err := os.Executable()
+	if err != nil {
+		test.Fatal(err)
+	}
+	if !hasAppName(program) {
+		test.Fatal("the Windows file description must be X Printer")
+	}
+	setup := serviceSetup{target: filepath.Join(test.TempDir(), "x-printer.exe")}
+	if err := os.WriteFile(setup.target, nil, 0600); err != nil {
+		test.Fatal(err)
+	}
+	if !setup.needsUpdate(program) {
+		test.Fatal("an installation without a file description needs an update")
+	}
+	if err := copyExecutable(program, setup.target); err != nil {
+		test.Fatal(err)
+	}
+	if setup.needsUpdate(program) {
+		test.Fatal("a correctly named development service should survive hot reloads")
+	}
+}
+
 func TestServiceOwnership(test *testing.T) {
 	physical, err := newServiceSetup(false)
 	if err != nil {

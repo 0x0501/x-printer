@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 )
 
+const AppName = "X Printer"
+
 //go:embed app-icon.png
 var Logo []byte
 

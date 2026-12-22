@@ -2,9 +2,11 @@
   "name": "@x-printer/native",
   "private": true,
   "scripts": {
-    "dev": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false -tags=simulator\" X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go tool mygo dev",
-    "dev:system": "CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false\" X_PRINTER_DB=.mygo/station.sqlite3 go tool mygo dev",
-    "simulate": "CGO_ENABLED=0 X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go run -mod=readonly -tags simulator . --simulate",
+    "resources": "go run -mod=readonly ./cmd/build -resources",
+    "dev": "bun run resources && CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false -tags=simulator\" X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go tool mygo dev",
+    "dev:system": "bun run resources && CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false\" X_PRINTER_DB=.mygo/station.sqlite3 go tool mygo dev",
+    "start": "bun run resources && go run -mod=readonly .",
+    "simulate": "bun run resources && CGO_ENABLED=0 X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go run -mod=readonly -tags simulator . --simulate",
     "build": "go run -mod=readonly ./cmd/build",
     "test": "go test -mod=readonly ./..."
   }
