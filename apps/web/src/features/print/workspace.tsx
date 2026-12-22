@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { FileText, Image, LoaderCircle, Minus, Plus, Printer, Replace, Upload, X } from "lucide-react"
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
@@ -50,6 +50,34 @@ function submissionId() {
   return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, digit =>
     (Number(digit) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(digit) / 4)))).toString(16)
   )
+}
+
+function pendingKey(scope: string) {
+  try {
+    return localStorage.getItem(scope)
+  } catch {
+    return null
+  }
+}
+
+function reserve(scope: string) {
+  const store = () => {
+    try {
+      const previous = localStorage.getItem(scope)
+      const key = previous ?? submissionId()
+      if (!previous) localStorage.setItem(scope, key)
+      return { key, previous }
+    } catch {
+      throw new ApiError("submission_storage", 0)
+    }
+  }
+  return navigator.locks ? navigator.locks.request(scope, store) : store()
+}
+
+function lookup(access: string, key: string) {
+  return request<{ id: string | null }>("submission", {
+    headers: { "X-Print-Access": access, "Idempotency-Key": key }
+  })
 }
 
 function Options({
@@ -183,7 +211,16 @@ export function Workspace({
   const [failure, setError] = useState<PrintFailure | "">("")
   const error = failure instanceof Error ? explain(failure) : failure && m[failure]()
   const [drag, setDrag] = useState(false)
-  const submission = useRef("")
+  const scope = `pending-print:${access.submissionScope}`
+  const [pending, setPending] = useState(() => pendingKey(scope))
+  const previous = useQuery({
+    queryKey: ["submission", scope, pending],
+    queryFn: () => lookup(accessKey, pending!),
+    enabled: !!pending && !sending,
+    refetchInterval: query => (query.state.data?.id ? false : 5000),
+    gcTime: 0
+  })
+  const recovered = pending && previous.data?.id
   const picker = useRef<HTMLInputElement>(null)
   const [compact, setCompact] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -214,6 +251,14 @@ export function Workspace({
     media.addEventListener("change", sync)
     return () => media.removeEventListener("change", sync)
   }, [])
+
+  useEffect(() => {
+    function sync(event: StorageEvent) {
+      if (event.key === scope) setPending(event.newValue)
+    }
+    window.addEventListener("storage", sync)
+    return () => window.removeEventListener("storage", sync)
+  }, [scope])
 
   useEffect(() => {
     if (access.fixedPrinter) setTarget("")
@@ -249,7 +294,6 @@ export function Workspace({
     const kind = /\.docx$/i.test(next.name) ? "docx" : /\.pdf$/i.test(next.name) ? "pdf" : "image"
     alternateMargin.current = undefined
     update({ ...initial, kind, margin: kind === "docx" ? 20 : 0 })
-    submission.current = submissionId()
     setFile(next)
     setPreview(null)
     setRange("")
@@ -259,6 +303,18 @@ export function Workspace({
     setChallenge(value => value + 1)
   }
 
+  function acknowledge(key: string) {
+    if (pendingKey(scope) === key) localStorage.removeItem(scope)
+    setPending(pendingKey(scope))
+    setError("")
+  }
+
+  async function openJob(key: string, id: string) {
+    localStorage.setItem("recent", id)
+    await navigate({ to: "/jobs", search: { id } })
+    acknowledge(key)
+  }
+
   async function send() {
     if (!preview || !file || !token || !printer || sending || problem) return
     setSending(true)
@@ -266,6 +322,16 @@ export function Workspace({
     try {
       const pdf = await preview.exportPdf(pages)
       if (pdf.size > 30 * 1024 * 1024) throw new ApiError("large", 413)
+      const { key, previous } = await reserve(scope)
+      setPending(key)
+      if (previous) {
+        const saved = await lookup(accessKey, key)
+        if (saved.id) {
+          client.setQueryData(["submission", scope, key], saved)
+          return
+        }
+        if (pendingKey(scope) !== key) throw new ApiError("submission_conflict", 409)
+      }
       const result = await request<JobTracking | { id: string }>("jobs", {
         method: "POST",
         body: pdf,
@@ -276,12 +342,11 @@ export function Workspace({
           "X-Cap-Token": token,
           "X-Print-Settings": JSON.stringify(settings),
           "X-Print-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
-          "Idempotency-Key": submission.current
+          "Idempotency-Key": key
         }
       })
       if ("trackingToken" in result) client.setQueryData(["status", result.id], result)
-      localStorage.setItem("recent", result.id)
-      await navigate({ to: "/jobs", search: { id: result.id } })
+      await openJob(key, result.id)
     } catch (error) {
       setError(
         error instanceof MissingGlyphError
@@ -296,6 +361,23 @@ export function Workspace({
       setSending(false)
     }
   }
+  if (pending && recovered && !sending)
+    return (
+      <div className="center-page">
+        <section className="entry panel" role="status">
+          <div className="entry-form">
+            <h1>{m.submission_found()}</h1>
+            <p>{m.submission_explanation()}</p>
+            <Button label={`${m.track()} · ${recovered}`} caption onClick={() => void openJob(pending, recovered)}>
+              <FileText />
+            </Button>
+            <Button variant="outline" label={m.submission_new()} caption onClick={() => acknowledge(pending)}>
+              <Plus />
+            </Button>
+          </div>
+        </section>
+      </div>
+    )
   const availability = hasPrinters && !disconnected && (
     <span className="status good">{m.online({ count: access.printers.length })}</span>
   )

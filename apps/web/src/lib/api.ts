@@ -25,6 +25,10 @@ export function post<Result>(path: string, body: object, method = "POST") {
 export function explain(error: unknown) {
   if (error instanceof ApiError) {
     switch (error.code) {
+      case "submission_conflict":
+        return m.submission_conflict()
+      case "submission_storage":
+        return m.submission_storage()
       case "pdf":
         return m.bad_file()
       case "captcha":

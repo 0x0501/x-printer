@@ -29,6 +29,7 @@ export function pageMargins(margin: Settings["margin"]): Margins {
 export type Printer = { name: string; color: boolean; duplex: boolean }
 export type Destination = Printer & { id: string }
 export type Access = {
+  submissionScope: string
   name: string
   printers: Destination[]
   fixedPrinter: boolean
