@@ -9,9 +9,9 @@ export HTTP_BIND=127.0.0.1: HTTPS_BIND=127.0.0.1:
 export ADMIN_USERNAME=smoke S3_ACCESS_KEY_ID=xprinter S3_BUCKET=smoke S3_REGION=us-east-1
 ADMIN_PASSWORD=$(openssl rand -hex 24)
 BETTER_AUTH_SECRET=$(openssl rand -hex 32)
-POSTGRES_PASSWORD="test@:/$(openssl rand -hex 24)"
+DATABASE_URL="postgres://xprinter:test%40%3A%2F%25$(openssl rand -hex 24)@postgres:5432/xprinter"
 S3_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
-export ADMIN_PASSWORD BETTER_AUTH_SECRET POSTGRES_PASSWORD S3_SECRET_ACCESS_KEY
+export ADMIN_PASSWORD BETTER_AUTH_SECRET DATABASE_URL S3_SECRET_ACCESS_KEY
 
 cleanup() {
     if [[ $1 != 0 ]]; then docker compose logs --tail=30; fi

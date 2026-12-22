@@ -1,23 +1,26 @@
 import { resolve, sep } from "node:path"
 import { serve } from "@x-printer/api"
 
-const port = Number(process.env.PORT || 3000)
 const entry = "./dist/server/server.js"
 
-if (process.env.NODE_ENV === "development") {
+if (import.meta.main && process.env.NODE_ENV === "development") {
   const { createServer } = await import("vite")
   const api = await serve({ hostname: "127.0.0.1", port: 0 })
   const frontend = await createServer({
     root: import.meta.dir,
     server: {
-      port,
+      port: 3000,
       strictPort: true,
       proxy: { "/api/": { target: api.url.origin, ws: true } }
     }
   })
   await frontend.listen()
   frontend.printUrls()
-} else {
+} else if (import.meta.main) {
+  await startWeb(3000)
+}
+
+export async function startWeb(port: number) {
   const root = resolve(import.meta.dir, "dist/client")
   const { default: start } = await import(entry)
   const server = await serve({

@@ -8,8 +8,6 @@ Object.assign(process.env, {
   DATABASE_URL: "postgres://localhost:1/unused",
   BETTER_AUTH_SECRET: crypto.randomUUID(),
   S3_ENDPOINT: "http://localhost:1",
-  S3_BUCKET: "unused",
-  S3_ACCESS_KEY_ID: "unused",
   S3_SECRET_ACCESS_KEY: "unused"
 })
 const { createApi } = await import("@/api/app")

@@ -26,7 +26,7 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
       S3_ENDPOINT: http://rustfs:9000
       S3_PUBLIC_ENDPOINT: https://${DOMAIN}
       S3_REGION: ${S3_REGION:-us-east-1}
@@ -42,20 +42,19 @@ services:
   postgres:
     <<: *service
     image: postgres:17-alpine
+    entrypoint: ["bash", "/postgres.sh"]
     networks: [database]
     stop_grace_period: 45s
     environment:
       POSTGRES_DB: xprinter
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
       POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
     volumes:
       - database:/var/lib/postgresql/data
+      - ./deploy/postgres.sh:/postgres.sh:ro
       - ./deploy/init.sql:/docker-entrypoint-initdb.d/01-role.sql:ro
     healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          PGPASSWORD="$$POSTGRES_PASSWORD" psql -Xqw -h 127.0.0.1 -U xprinter -d xprinter -c 'SELECT 1'
+      test: ["CMD", "bash", "/postgres.sh", "check"]
       interval: 5s
       timeout: 3s
       retries: 12

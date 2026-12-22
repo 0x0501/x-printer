@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { mkdir, readdir, rm } from "node:fs/promises"
 import { resolve } from "node:path"
-import { S3Client } from "bun"
 import { Database } from "bun:sqlite"
 import {
   Document,
@@ -23,6 +22,7 @@ import type { Access, JobHistory, JobRecord } from "@x-printer/shared"
 import zh from "@/web/messages/zh.json"
 import en from "@/web/messages/en.json"
 import { buildDesktop, desktop, folder, nativeExecutable } from "@/web/e2e/desktop"
+import { bucket as storage } from "@/api/storage"
 import { fontTables, type FontInfo } from "@x-printer/shared/trueType"
 import { fontCatalogue } from "@x-printer/api/fonts"
 
@@ -36,20 +36,11 @@ for (const host of [dbUrl.hostname, endpoint.hostname])
 const admin = postgres(dbUrl.href, { max: 1 })
 dbUrl.pathname = `/${unique}`
 const database = postgres(dbUrl.href)
-const storage = new S3Client({
-  bucket: process.env.S3_BUCKET,
-  accessKeyId: process.env.S3_ACCESS_KEY_ID,
-  secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
-  endpoint: endpoint.origin,
-  region: process.env.S3_REGION
-})
 const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() })
-const port = String(probe.port)
+const origin = probe.url.origin
 await probe.stop(true)
-const origin = `http://127.0.0.1:${port}`
 const env = {
   ...process.env,
-  PORT: port,
   APP_URL: origin,
   DATABASE_URL: dbUrl.href,
   S3_PUBLIC_ENDPOINT: endpoint.origin,
@@ -2825,8 +2816,8 @@ async function checkEdge() {
   const privateUrl = upstream.url.origin
   const privatePort = String(upstream.port)
   await Promise.all([edge.stop(true), upstream.stop(true)])
-  const gateway = Bun.spawn([process.execPath, "e2e/edge.ts"], {
-    env: { ...env, APP_URL: address, PORT: privatePort, S3_PUBLIC_ENDPOINT: address, BEHIND_CADDY: "true" },
+  const gateway = Bun.spawn([process.execPath, "e2e/edge.ts", privatePort], {
+    env: { ...env, APP_URL: address, S3_PUBLIC_ENDPOINT: address, BEHIND_CADDY: "true" },
     stdout: "inherit",
     stderr: "inherit"
   })
@@ -2988,7 +2979,7 @@ async function checkApplication() {
 }
 
 function launchTestServer() {
-  return Bun.spawn([process.execPath, "server.ts"], {
+  return Bun.spawn([process.execPath, "e2e/server.ts"], {
     env,
     stdout: "inherit",
     stderr: "inherit"

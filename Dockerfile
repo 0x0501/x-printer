@@ -15,12 +15,12 @@ RUN bun run build && bun run build:runtime
 
 FROM oven/bun:1.4.5-alpine AS production
 WORKDIR /app/apps/web
-ENV NODE_ENV=production PORT=3000
+ENV NODE_ENV=production
 COPY --from=build /app/apps/web/dist/runtime/ ./
 COPY --from=build /app/apps/web/dist/client/ dist/client/
 COPY apps/api/drizzle/ drizzle/
 USER bun
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
-    CMD ["bun", "-e", "if (!(await fetch(`http://127.0.0.1:${process.env.PORT}/api/health`)).ok) process.exit(1)"]
+    CMD ["bun", "-e", "if (!(await fetch('http://127.0.0.1:3000/api/health')).ok) process.exit(1)"]
 CMD ["bun", "server.js"]

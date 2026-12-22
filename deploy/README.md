@@ -37,17 +37,24 @@ chmod 600 .env
 
 ## 2. Configure `.env`
 
-Generate four independent secrets. Run `openssl rand -hex 32` four times in a private terminal or use a password manager. Paste a different result into each empty secret field. Hex avoids interpolation and quoting problems in Compose. Store the values in a protected password manager. Never paste `.env`, expanded Compose configuration, QR links, signed object URLs or live tokens into issue reports.
+Generate four independent secrets. Run `openssl rand -hex 32` four times in a private terminal or use a password manager. Replace `REPLACE_PASSWORD` in `DATABASE_URL` with one secret and fill the three empty secret fields with the others. Hex avoids interpolation and quoting problems in Compose. Store the values in a protected password manager. Never paste `.env`, expanded Compose configuration, QR links, signed object URLs or live tokens into issue reports.
 
 | Setting | Production value |
 | --- | --- |
 | `DOMAIN` | A hostname such as `print.example.org`, without a scheme, path, port or trailing slash. |
+| `DATABASE_URL` | `postgres://xprinter:REPLACE_PASSWORD@postgres:5432/xprinter` for the bundled database. URL-encode reserved characters in the password. |
+| `ADMIN_PASSWORD` | First administrator password, at least 8 characters. Use the full random value. |
+| `BETTER_AUTH_SECRET` | At least 32 characters for Better Auth. Keep this stable across restarts. |
+| `S3_SECRET_ACCESS_KEY` | Internal RustFS signing secret. Keep this on the server. |
+
+Compose derives `APP_URL` and `S3_PUBLIC_ENDPOINT` from `DOMAIN`, sets `BEHIND_CADDY=true`, and supplies the internal RustFS address `http://rustfs:9000`. The API and PostgreSQL share `DATABASE_URL`. The application listens on port 3000 inside the Compose network.
+
+The following settings are optional. Add only the ones you need to override.
+
+| Setting | Default and usage |
+| --- | --- |
 | `ADMIN_USERNAME` | Initial administrator login. The default is `admin`. Use a simple username. |
-| `ADMIN_PASSWORD` | Secret 1. First administrator password, at least 8 characters. Use the full random value. |
-| `BETTER_AUTH_SECRET` | Secret 2. At least 32 characters for Better Auth. Keep this stable across restarts. |
-| `POSTGRES_PASSWORD` | Secret 3. Password for the internal `xprinter` database role. Keep it with the database backup. |
 | `S3_ACCESS_KEY_ID` | Internal RustFS access key name. The default is `xprinter`. |
-| `S3_SECRET_ACCESS_KEY` | Secret 4. Internal RustFS signing secret. Keep this on the server. |
 | `S3_BUCKET` | Private bucket. Keep `x-printer` unless there is a reason to change it. Use a unique lowercase name that does not overlap a site route. |
 | `S3_REGION` | Signing region shared by Web and RustFS. Default `us-east-1`. |
 | `GATEWAY_SCHEME` | `https` for direct public access. Use `http` only for the private connector below. |
@@ -55,15 +62,13 @@ Generate four independent secrets. Run `openssl rand -hex 32` four times in a pr
 | `X_PRINTER_IMAGE` | `x-printer:local` for a local build or a published GHCR image reference. |
 | `PULL_POLICY` | `build` for the default source deployment or `always` for a published image. |
 
-All four secrets are required. Compose derives `APP_URL` and `S3_PUBLIC_ENDPOINT` from `DOMAIN`, sets `BEHIND_CADDY=true`, and supplies the internal RustFS address `http://rustfs:9000`. Web constructs the PostgreSQL URL with a URL-encoded password. The `DATABASE_URL` override is for local development and isolated tests. No additional environment files, Redis service, or Cap account are required.
-
-Better Auth creates the first administrator only when the database has no administrator. Changing the bootstrap username or password on an initialized volume leaves the existing login unchanged. Public registration is disabled. Preserve access to the initial credentials. PostgreSQL likewise creates its role only on first initialization. Editing `POSTGRES_PASSWORD` alone on an existing deployment will prevent startup. Coordinate a role password change with the environment update during maintenance.
+Better Auth creates the first administrator only when the database has no administrator. Changing the bootstrap username or password on an initialized volume leaves the existing login unchanged. Public registration is disabled. Preserve access to the initial credentials. PostgreSQL likewise creates its role only on first initialization. When rotating its password, update the role and `DATABASE_URL` together during maintenance.
 
 Issue station tokens in the administrator dashboard after startup. Keep them out of the server environment. Rotating `BETTER_AUTH_SECRET` can invalidate existing administrator sessions.
 
 ### Optional Cloudflare Worker and Tunnel
 
-The server uses the same `docker-compose.yaml`, public `DOMAIN` and application credentials with either ingress. Configure the tunnel and HTTP VPC Service in Cloudflare. If `cloudflared` runs directly on the VPS and HTTPS terminates upstream, change the three existing Caddy settings in `.env` to give it a private HTTP listener.
+The server uses the same `docker-compose.yaml`, public `DOMAIN` and application credentials with either ingress. Configure the tunnel and HTTP VPC Service in Cloudflare. If `cloudflared` runs directly on the VPS and HTTPS terminates upstream, add these three Caddy settings to `.env` for a private HTTP listener.
 
 ```dotenv
 GATEWAY_SCHEME=http
@@ -117,7 +122,7 @@ Once `.env` is complete, deployment takes one command.
 docker compose up -d --wait
 ```
 
-On an empty database, PostgreSQL runs `deploy/init.sql` to create the `xprinter` login, transfer database ownership to it and disable password login for the `postgres` superuser. Local administration uses the PostgreSQL container's Unix socket. RustFS creates the configured bucket. Web waits for a successful database query and a signed bucket check, then runs Drizzle migrations and provisions the administrator. Compose restarts individual containers if they exit. A failing health check alone does not restart a running container.
+`deploy/postgres.sh` reads the password from `DATABASE_URL` for the bundled PostgreSQL image. On an empty database, PostgreSQL runs `deploy/init.sql` to create the `xprinter` login, transfer database ownership to it and disable password login for the `postgres` superuser. Local administration uses the PostgreSQL container's Unix socket. RustFS creates the configured bucket. Web waits for a successful database query and a signed bucket check, then runs Drizzle migrations and provisions the administrator. Compose restarts individual containers if they exit. A failing health check alone does not restart a running container.
 
 The `caddy` service starts after `x-printer` passes its health check. In direct mode Caddy obtains and renews the public certificate, redirects HTTP to HTTPS and forwards WebSocket upgrades. Leave database port 5432, application port 3000 and object store port 9000 private. Keep the RustFS console disabled.
 
@@ -135,7 +140,7 @@ Test from a separate network as well. The site defaults to Simplified Chinese an
 
 ### Optional prebuilt image
 
-The image workflow tests the complete stack before publishing the Web image on pushes to the default branch or version tags. Keep the matching release checkout on the host, including `docker-compose.yaml`, `deploy/init.sql`, `deploy/Caddyfile` and the verification scripts. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Change these two lines in `.env`, substituting the published owner, repository and immutable commit tag.
+The image workflow tests the complete stack before publishing the Web image on pushes to the default branch or version tags. Keep the matching release checkout on the host, including `docker-compose.yaml`, `deploy/postgres.sh`, `deploy/init.sql`, `deploy/Caddyfile` and the verification scripts. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Add these two lines to `.env`, substituting the published owner, repository and immutable commit tag.
 
 ```dotenv
 X_PRINTER_IMAGE=ghcr.io/owner/x-printer:commit-sha
@@ -277,7 +282,7 @@ set -eu
 umask 077
 backup="$HOME/x-printer-backups/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$backup"
-cp .env docker-compose.yaml deploy/Caddyfile deploy/init.sql "$backup/"
+cp .env docker-compose.yaml deploy/Caddyfile deploy/postgres.sh deploy/init.sql "$backup/"
 docker compose images > "$backup/images.txt"
 docker compose stop caddy x-printer
 docker compose exec -T postgres pg_dump -U xprinter -d xprinter -Fc > "$backup/database.dump"
@@ -326,7 +331,7 @@ Use the same revision for Web, API and Windows clients. The API initializes Post
 
 | Symptom | Check |
 | --- | --- |
-| Web restarts or fails to start | Run `docker compose ps` and `docker compose logs --tail=100 x-printer postgres rustfs`. Check disk space, database credentials and S3 access. Verify that `deploy/init.sql` was readable when the database was initialized. |
+| Web restarts or fails to start | Run `docker compose ps` and `docker compose logs --tail=100 x-printer postgres rustfs`. Check disk space, `DATABASE_URL` and S3 access. Verify that the database container can read `deploy/postgres.sh` and `deploy/init.sql`. |
 | HTTPS unavailable | Inspect `docker compose logs --tail=100 caddy`, DNS, both firewalls, port conflicts and system time. Check that IPv6 reaches the same host. |
 | Admin login fails after editing `.env` | Use the original account created on the first boot. Check the configured HTTPS origin. Preserve the existing volume. |
 | No printer in the dashboard | Check the station's origin, authorization, local selection and Windows spooler. Check that a compatible driver is installed for that account. |

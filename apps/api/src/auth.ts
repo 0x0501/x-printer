@@ -44,7 +44,7 @@ export async function initAuth() {
       .limit(1)
     if (existing) return
 
-    const name = required("ADMIN_USERNAME")
+    const name = process.env.ADMIN_USERNAME || "admin"
     const password = required("ADMIN_PASSWORD")
     if (password.length < 8) throw new Error("ADMIN_PASSWORD must have at least 8 characters")
     await auth.api.createUser({

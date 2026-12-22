@@ -1,12 +1,13 @@
 import { S3Client } from "bun"
 import { required } from "@/api/db"
 
+export const bucketName = process.env.S3_BUCKET || "x-printer"
 const storage = {
   endpoint: required("S3_ENDPOINT"),
   region: process.env.S3_REGION || "us-east-1",
-  accessKeyId: required("S3_ACCESS_KEY_ID"),
+  accessKeyId: process.env.S3_ACCESS_KEY_ID || "xprinter",
   secretAccessKey: required("S3_SECRET_ACCESS_KEY"),
-  bucket: required("S3_BUCKET")
+  bucket: bucketName
 }
 
 export const bucket = new S3Client(storage)

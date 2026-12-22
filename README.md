@@ -4,7 +4,7 @@ Scan a QR code, choose a destination, preview a document, and send it to a Windo
 
 ## Deploy on a VPS
 
-Use a clean checkout with Docker Engine and Docker Compose 2.23.1 or newer. Point a DNS hostname at the VPS and allow inbound TCP 80 and 443. Copy [`.env.example`](.env.example) to `.env`, set `DOMAIN`, and generate four independent secrets with `openssl rand -hex 32`. From the repository root, run
+Use a clean checkout with Docker Engine and Docker Compose 2.23.1 or newer. Point a DNS hostname at the VPS and allow inbound TCP 80 and 443. Copy [`.env.example`](.env.example) to `.env` and set `DOMAIN`. Generate four independent secrets with `openssl rand -hex 32`. Replace `REPLACE_PASSWORD` in `DATABASE_URL` with one secret and fill the three empty secret fields with the others. From the repository root, run
 
 ```sh
 docker compose up -d --wait
@@ -105,13 +105,15 @@ docker compose -f docker-compose.dev.yaml up -d --wait
 bun run dev
 ```
 
-`bun run setup` creates `.env` from [`.env.dev.example`](.env.dev.example) with random secrets. It will not overwrite an existing file. The `x-printer-dev` project starts PostgreSQL and RustFS on loopback. Open `http://localhost:3000/admin` and use the generated credentials.
+`bun run setup` creates `.env` from [`.env.dev.example`](.env.dev.example) with random secrets and preserves an existing file. The `x-printer-dev` project starts PostgreSQL and RustFS on loopback. The API and PostgreSQL container share one `DATABASE_URL`. Open `http://localhost:3000/admin` and sign in as `admin` with the generated `ADMIN_PASSWORD`.
 
-Run `bun run dev` from the repository root or `apps/web`. Vite updates React components and styles as you edit them. It forwards `/api/` requests and device WebSockets to Bun. Bun restarts the development server when backend code changes. Keep `APP_URL` and `PORT` in `.env` consistent with the browser address.
+Run `bun run dev` from the repository root or `apps/web`. Vite listens on port 3000, updates React components and styles as you edit them, and forwards `/api/` requests and device WebSockets to Bun. Bun restarts the development server when backend code changes. Set `APP_URL` to the origin you open in the browser.
 
-For API-only development, run `bun run --cwd apps/api dev` from the repository root with PostgreSQL and RustFS running. This starts the same API on `PORT` without Vite or a Web build. Stop the combined server first if it uses the same port. Check `http://localhost:3000/api/health` with the default configuration.
+For API-only development, stop the combined server and run `bun run --cwd apps/api dev` from the repository root with PostgreSQL and RustFS running. This starts the same API on port 3000 without Vite or a Web build. Check `http://localhost:3000/api/health`.
 
-To test the production build locally, stop the development server with Ctrl+C, then run `bun run build` and `bun run start`. For a separate phone or Windows machine, use a reachable origin and signed download endpoint. The production Compose stack handles both from one domain.
+To test the production build locally, stop the development server with Ctrl+C, then run `bun run build` and `bun run start`. Signed downloads use `S3_ENDPOINT` by default. If a Windows station needs a different reachable address, add `S3_PUBLIC_ENDPOINT`. The production Compose stack serves the site and downloads from one domain.
+
+Optional overrides include `ADMIN_USERNAME` (default `admin`), `S3_BUCKET` (`x-printer`), `S3_ACCESS_KEY_ID` (`xprinter`) and `S3_REGION` (`us-east-1`).
 
 ### Code quality
 

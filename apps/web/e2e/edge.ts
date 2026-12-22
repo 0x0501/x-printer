@@ -1,10 +1,13 @@
 import { get } from "node:http"
 import worker from "@/edge"
+import { startWeb } from "@/web/server"
+import { bucketName } from "@/api/storage"
 
 const publicUrl = new URL(process.env.APP_URL!)
 const storage = new URL(process.env.S3_ENDPOINT!)
 const domain = "print.example.org"
-const upstream = `http://127.0.0.1:${process.env.PORT}`
+const port = Number(process.argv[2])
+const upstream = `http://127.0.0.1:${port}`
 
 function download(path: string) {
   return new Promise<Response>((resolve, reject) => {
@@ -17,7 +20,7 @@ function download(path: string) {
   })
 }
 
-await import("../server")
+await startWeb(port)
 Bun.serve({
   hostname: "127.0.0.1",
   port: Number(publicUrl.port),
@@ -34,7 +37,7 @@ Bun.serve({
           if (target.host !== domain || target.protocol !== "http:" || headers.get("host") !== domain)
             return new Response(null, { status: 400 })
           const path = target.pathname + target.search
-          if (target.pathname.startsWith(`/${process.env.S3_BUCKET}/jobs/`)) {
+          if (target.pathname.startsWith(`/${bucketName}/jobs/`)) {
             if (headers.has("x-printer-edge-ip") || headers.has("authorization"))
               return new Response(null, { status: 403 })
             return download(path)

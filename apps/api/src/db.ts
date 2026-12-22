@@ -9,8 +9,6 @@ export function required(key: string) {
   return value
 }
 
-export const databaseUrl =
-  process.env.DATABASE_URL ||
-  `postgres://xprinter:${encodeURIComponent(required("POSTGRES_PASSWORD"))}@postgres:5432/xprinter`
+export const databaseUrl = required("DATABASE_URL")
 
 export const db = drizzle(postgres(databaseUrl, { onnotice: () => {} }))
