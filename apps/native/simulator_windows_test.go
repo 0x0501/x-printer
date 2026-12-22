@@ -10,6 +10,65 @@ import (
 	"testing"
 )
 
+func TestSimulatorFaults(t *testing.T) {
+	for _, fault := range []string{"offline", "paper_jam", "paper_out"} {
+		t.Run(fault, func(t *testing.T) {
+			t.Setenv("X_PRINTER_SIMULATOR_BEHAVIOR", fault)
+			system, err := newSimulator(t.TempDir(), "office")
+			if err != nil {
+				t.Fatal(err)
+			}
+			devices, err := system.discover(t.Context())
+			if err != nil || len(devices) != 1 || devices[0].Fault != fault {
+				t.Fatalf("expected %s, got %v, %v", fault, devices, err)
+			}
+			plan, err := printPlan(devices[0], settings{"A4", "landscape", false, false, 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				err := system.print(t.Context(), "0123456789ABCDEF", samplePDF(), plan, nil)
+				if !errors.Is(err, printerFault(fault)) {
+					t.Fatalf("expected print to report %s, got %v", fault, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSimulatorJamOnce(t *testing.T) {
+	t.Setenv("X_PRINTER_SIMULATOR_BEHAVIOR", "jam-once")
+	output := t.TempDir()
+	system, err := newSimulator(output, "office")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	devices, err := system.discover(ctx)
+	if err != nil || len(devices) != 1 || devices[0].Fault != "" {
+		t.Fatalf("expected a ready printer, got %v, %v", devices, err)
+	}
+	plan, err := printPlan(devices[0], settings{"A4", "landscape", false, false, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789ABCDEF"
+	pdf := samplePDF()
+	path := filepath.Join(output, id+".pdf")
+	if err := system.print(ctx, id, pdf, plan, nil); !errors.Is(err, printerFault("paper_jam")) {
+		t.Fatalf("expected a paper jam, got %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected output after jam: %v", err)
+	}
+	if err := system.print(ctx, id, pdf, plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, pdf) {
+		t.Fatalf("invalid retry output: %v", err)
+	}
+}
+
 func TestSimulator(t *testing.T) {
 	ctx := t.Context()
 	directory := t.TempDir()

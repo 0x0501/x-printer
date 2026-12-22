@@ -20,6 +20,7 @@ type simulator struct {
 	provider *virtualprinter.Provider
 	output   string
 	behavior string
+	fault    string
 	release  string
 }
 
@@ -40,7 +41,7 @@ func newSimulator(directory, profile string) (printBackend, error) {
 	}
 	behavior := os.Getenv("X_PRINTER_SIMULATOR_BEHAVIOR")
 	switch behavior {
-	case "", "fault", "offline", "hold":
+	case "", "fault", "offline", "paper_jam", "jam-once", "paper_out", "hold":
 	case "latency":
 		value, err := strconv.Atoi(os.Getenv("X_PRINTER_SIMULATOR_LATENCY_MS"))
 		if err != nil || value < 1 || value > 300000 {
@@ -48,7 +49,7 @@ func newSimulator(directory, profile string) (printBackend, error) {
 		}
 		office.Latency = time.Duration(value) * time.Millisecond
 	default:
-		return nil, errors.New("expected X_PRINTER_SIMULATOR_BEHAVIOR to be empty, fault, offline, hold or latency")
+		return nil, errors.New("expected X_PRINTER_SIMULATOR_BEHAVIOR to be empty, fault, offline, paper_jam, jam-once, paper_out, hold or latency")
 	}
 	output, err := filepath.Abs(directory)
 	if err != nil {
@@ -67,8 +68,10 @@ func newSimulator(directory, profile string) (printBackend, error) {
 	switch behavior {
 	case "fault":
 		sim.provider.FailNext(errors.New("simulated printer fault"))
-	case "offline":
-		sim.provider.SetOffline(simulatorName, true)
+	case "jam-once":
+		sim.provider.FailNext(printerFault("paper_jam"))
+	case "offline", "paper_jam", "paper_out":
+		sim.fault = behavior
 	case "hold":
 		if sim.release == "" {
 			return nil, errors.New("X_PRINTER_SIMULATOR_RELEASE is required for hold behavior")
@@ -87,7 +90,7 @@ func (sim *simulator) discover(ctx context.Context) ([]printer, error) {
 		return nil, errors.New("expected a single simulated printer")
 	}
 	queue := queues[0]
-	return []printer{{queue.Name, queue.Caps.Color, queue.Caps.Duplex, ""}}, nil
+	return []printer{{queue.Name, queue.Caps.Color, queue.Caps.Duplex, sim.fault}}, nil
 }
 
 func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan goprint.Settings, run *execution) error {
@@ -99,7 +102,15 @@ func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan gop
 	}
 	plan.Provider = sim.provider.Name()
 	defer sim.provider.Reset()
+	if sim.fault == "offline" {
+		sim.provider.SetOffline(simulatorName, true)
+	} else if sim.fault != "" {
+		sim.provider.FailNext(printerFault(sim.fault))
+	}
 	job, err := sim.provider.Print(ctx, goprint.PDFBytes("X Printer "+id, pdf), plan)
+	if sim.fault == "offline" && errors.Is(err, goprint.ErrBusy) {
+		return printerFault("offline")
+	}
 	if err != nil {
 		return err
 	}

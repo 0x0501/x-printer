@@ -7,7 +7,8 @@ export async function checkExternalPrinting(
   origin: string,
   database: postgres.Sql,
   printer: string,
-  tokens: { mcp: string; http: string; other: string; device: string; deviceId: string; simulatorName: string }
+  tokens: { mcp: string; http: string; other: string; device: string; deviceId: string; simulatorName: string },
+  startFault: (fault: string) => Promise<Bun.Subprocess>
 ) {
   const post = (path: string, token: string, data: object, headers?: Record<string, string>) =>
     fetch(`${origin}/api/${path}`, {
@@ -84,12 +85,6 @@ export async function checkExternalPrinting(
   const status = await (await rest(`printers/${encodeURIComponent(printer)}`)).json()
   assert(status.online)
   assert.deepEqual((await call("get_printer_status", { printer })).structuredContent, status)
-  await database`UPDATE printers SET ready=false, fault='paper_out' WHERE name=${printer}`
-  assert.deepEqual((await (await rest("printers")).json()).printers, [])
-  const offline = (await call("get_printer_status", { printer })).structuredContent
-  assert.equal(offline.online, false)
-  assert.equal(offline.fault, "paper_out")
-  await database`UPDATE printers SET ready=true, fault=null WHERE name=${printer}`
   const pdf = await PDFDocument.create()
   pdf.addPage().drawText("First")
   pdf.addPage().drawText("Second")
@@ -205,7 +200,30 @@ export async function checkExternalPrinting(
     duplex: true
   })
   assert.equal(simulated.status, 201)
-  await database`UPDATE api_uploads SET expires_at=now() WHERE api_key_id=${keyId}`
+  const simulatedId = (await simulated.json()).id as string
+  await database`UPDATE api_uploads SET expires_at=now() WHERE api_key_id=${keyId} AND id=${fileKeys[1]}`
   assert.equal((await post("v1/jobs", tokens.http, { printer, fileKeys })).status, 404)
-  return (await simulated.json()).id as string
+  for (const fault of ["paper_jam", "offline", "paper_out"]) {
+    const child = await startFault(fault)
+    try {
+      for (let attempt = 0; attempt < 50; attempt++) {
+        const current = await (await rest(`printers/${encodeURIComponent(printer)}`)).json()
+        if (current.fault === fault) break
+        await Bun.sleep(100)
+      }
+      const offline = (await call("get_printer_status", { printer })).structuredContent
+      assert.equal(offline.online, false)
+      assert.equal(offline.fault, fault)
+      assert.deepEqual((await (await rest("printers")).json()).printers, [])
+      assert.deepEqual((await call("list_printers", {})).structuredContent.printers, [])
+      assert.equal((await post("v1/jobs", tokens.http, { printer, fileKeys: [fileKeys[0]] })).status, 409)
+      assert.equal((await call("print_files", { ...args, printer })).isError, true)
+      assert.equal((await (await rest(`jobs/${simulatedId}`)).json()).state, "queued")
+    } finally {
+      if (child.exitCode === null) child.kill()
+      await child.exited
+    }
+  }
+  console.log("PASS goprint paper jam, offline, paper out, rejected submissions and queued job preservation")
+  return simulatedId
 }

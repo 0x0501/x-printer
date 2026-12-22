@@ -619,10 +619,10 @@ async function waitForJobState(id: string, state: string) {
   throw new Error(`Job ${id} did not reach ${state}, current state is ${row?.state}`)
 }
 
-async function startSimulator(site: string, id: string, address = origin, behavior = "") {
+async function startSimulator(site: string, id: string, address = origin, behavior = "", once = true) {
   const release = behavior === "hold" ? resolve(stationFolder(site), `${id}.release`) : undefined
   if (release) await rm(release, { force: true })
-  const child = Bun.spawn([nativeExecutable, "--simulate", "--headless", "--once"], {
+  const child = Bun.spawn([nativeExecutable, "--simulate", "--headless", ...(once ? ["--once"] : [])], {
     env: {
       ...env,
       X_PRINTER_URL: address,
@@ -3145,14 +3145,13 @@ async function checkApiKeys() {
       401
     )
   }
-  const printId = await checkExternalPrinting(origin, database, printer, {
-    mcp: token,
-    http: http.token,
-    other,
-    device: station.token,
-    deviceId: unique,
-    simulatorName
-  })
+  const printId = await checkExternalPrinting(
+    origin,
+    database,
+    printer,
+    { mcp: token, http: http.token, other, device: station.token, deviceId: unique, simulatorName },
+    async fault => (await startSimulator(unique, "", origin, fault, false)).child
+  )
   await printNext(unique, printId)
   browser("reload")
   await text("Front desk")

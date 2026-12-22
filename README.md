@@ -222,6 +222,16 @@ The default development command uses the in-process `goprint/virtualprinter` Off
 
 On first registration the simulator copies its encrypted profile and SQLite outbox from `apps/native/.mygo/simulator/` into `%ProgramData%\XPrinterSimulator`. The controller keeps using this database after opting out. Simulation only saves PDFs and never discovers physical queues. The default `office` preset supports color and duplex. Set `X_PRINTER_SIMULATOR_PROFILE` to `mono-duplex` or `color-simplex` before launching to test capability restrictions. Restart with `office` to restore defaults.
 
+For a foreground or headless simulator, set `X_PRINTER_SIMULATOR_BEHAVIOR` before launch. Clear it and restart with the same device credentials and SQLite file to restore normal operation. A running Windows service keeps its own environment.
+
+| Value | Expected behavior |
+| --- | --- |
+| `offline`, `paper_jam`, `paper_out` | Report the fault on every heartbeat. The printer disappears from the available list and rejects new jobs until recovery. |
+| `jam-once` | Report a paper jam on the first submission. The next healthy heartbeat lets the worker retry the same job automatically. |
+| `fault` | Fail the first submission and leave the job in review for an administrator. |
+| `hold` | Wait for the file named by `X_PRINTER_SIMULATOR_RELEASE` before completing a job. |
+| `latency` | Delay printing by `X_PRINTER_SIMULATOR_LATENCY_MS` (1–300000 ms). |
+
 ## Build Windows x64
 
 Use Windows x64 and Go 1.27.3 or newer. Set `X_PRINTER_URL` to the public origin of your deployment. Use HTTPS for a public server. The build rejects an empty address, credentials, paths, queries and fragments. From the repository root in PowerShell, run
