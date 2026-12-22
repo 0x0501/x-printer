@@ -172,7 +172,7 @@ Distribute only `x-printer.exe`. SQLite, the MyGo interface, icons and the Go wo
 
 The header shows the server connection. The footer shows printing activity. A paused station stays connected and reports its status without claiming new jobs. Only paused stations offer **Resume printing**. Until setup is complete, or if the server rejects the device credentials, the tray menu offers **Open X Printer** and **Quit**. Open the app to finish setup or update the device credentials.
 
-When an error occurs, a panel opens above **Error details** in the footer. Press Escape or click outside to dismiss it. Use **Error details** to reopen it. The client retries network failures automatically every ten seconds and clears the warning when the connection recovers. For diagnostics, check `%LOCALAPPDATA%\x-printer\logs` or the `logs` folder beside a custom SQLite database.
+When an error occurs, a panel opens above **Error details** in the footer. Press Escape or click outside to dismiss it. Use **Error details** to reopen it. The client retries network failures with exponential backoff and jitter, honors `Retry-After` and clears the warning when the connection recovers. For diagnostics, check `%LOCALAPPDATA%\x-printer\logs` or the `logs` folder beside a custom SQLite database.
 
 The installer registers `x-printer-<Windows SID>` through the Windows Task Scheduler API. The task uses the signed-in user's interactive token with least privilege, an unlimited execution time, a single instance and a one-minute restart interval on failure. If Windows denies new task registration with `0x80070005`, the installer places `x-printer.lnk` in the current user's Startup folder. That shortcut starts the same executable with `--supervise`. The supervisor restarts a failed worker after increasing delays up to 60 seconds and stops after ten rapid retries. An intentional tray quit stops the current run. Launch the installed copy to resume or sign in again.
 
@@ -207,9 +207,9 @@ Get-Content -Encoding UTF8 "$env:LOCALAPPDATA\x-printer\setup.log"
 | `--headless` | Supply `X_PRINTER_DEVICE_ID`, the station's `X_PRINTER_DEVICE_TOKEN` and the exact Windows queue name in `X_PRINTER_PRINTER`. The release uses its built-in server. Restart the process after changing the token. |
 | `--headless --once` | Report pending receipts, perform one claim cycle and exit. |
 
-If several printers on one PC need independently revocable tokens, run a separate `--headless` process for each printer. Give each process its own device name, token, `X_PRINTER_DB` file and `X_PRINTER_PRINTER` queue. Set these values in the process environment and exclude those queues from any other worker. Each device processes its own jobs in order. Keep a single station for queues that must share one serial print order.
+If several printers on one PC need independently revocable tokens, run a separate `--headless` process for each printer. Give each process its own device name, token, `X_PRINTER_DB` file and `X_PRINTER_PRINTER` queue. Set these values in the process environment and exclude those queues from any other worker. Each printer processes its own jobs in order.
 
-For upgrades, drain current work, quit from the tray, back up the station data while stopped and run the new downloaded copy with `--install`. Keep the same Windows account, device ID and local printer names. The existing SQLite profile and pending receipts are reused. Do not copy the profile to another account. `X_PRINTER_DB` overrides the local database location for isolated tests. The default is `%LOCALAPPDATA%\x-printer\queue.sqlite3`. A lock prevents two workers using the same database.
+The default station database is `%LOCALAPPDATA%\x-printer\station.sqlite3`. `X_PRINTER_DB` overrides its location for isolated tests. A lock prevents two workers using the same database. Keep the profile under the same Windows account. Drain current work and quit from the tray before backing up station data or replacing the executable.
 
 ## 5. Publish printers and QR codes
 
@@ -245,7 +245,7 @@ Open **Print queue** for pending, downloading, printing and review jobs in submi
 
 **Print history** lists all submissions in reverse order, 25 per page. Each record keeps the public printer name at submission. Use **Job details** for the status, timestamps and source information, or **Document preview** to inspect the submitted PDF. Rows with three or more actions group them under **…**. The finish time records the server's first terminal transition, including failure or cancellation. Timestamps use the administrator's local time. A submission's time zone is shown separately.
 
-PostgreSQL assigns work in FIFO order per device. A blocked job holds subsequent work on that station, including its other local printers. Other stations continue independently. A job keeps its chosen destination. Renaming the public label does not reroute it. Renaming a Windows queue creates a new directory entry. Changing the local device name requires a new key. Drain or cancel old work before changing either identifier.
+PostgreSQL assigns work in FIFO order per printer. A blocked job holds only its destination. Other printers on the same station can run in parallel. A job keeps its chosen destination. Renaming the public label does not reroute it. Renaming a Windows queue creates a new directory entry. Changing the local device name requires a new key. Drain or cancel old work before changing either identifier.
 
 WebSockets wake workers and carry event notifications. A five-second polling fallback remains active. A claimed job has a 60-second lease, renewed every 15 seconds with a ten-minute maximum. The station downloads a PDF through a 120-second signed URL and checks its SHA-256 digest. It records the lease in SQLite before printing. The server rechecks the target before granting print approval.
 
@@ -254,11 +254,15 @@ WebSockets wake workers and carry event notifications. A five-second polling fal
 | `queued` | Check that the exact target remains enabled, online and compatible. Restore that printer or cancel the waiting job. |
 | `leased` | Allow time for the download. An interrupted lease before approval can return to the queue. After three failed attempts it fails. |
 | `printing` | Inspect the Windows queue before touching the job. The client waits for the spooler. Never submit a second copy solely because the Web page is slow. |
-| `review` | Stop the affected station from claiming work. Inspect the output tray and Windows spooler. Confirm completion if printed, retry only after excluding a pending or partially printed copy, or cancel. |
-| `completed` | Windows reported completion. This is not a physical page sensor. Confirm paper delivery separately when required. |
-| `failed` | Check the reason in the dashboard. Correct the problem before submitting another job. |
+| `review` | The affected printer queue is held. Inspect the output tray and Windows spooler. Confirm completion if printed, retry only after excluding a pending or partially printed copy, or cancel. |
+| `completed` | The Windows print system or an administrator confirmed completion. Some port monitors can report completion before sheets emerge. Confirm paper delivery separately when required. |
+| `failed` | Check the reason in the dashboard. A damaged PDF or a driver that rejects the requested settings before spooling ends the job immediately. Correct the problem before submitting another job. |
 
-After an interrupted submission, SQLite replays saved outcomes to the original server and device. Uncertain output goes to review to limit duplicates. Do not delete SQLite, its WAL or pending receipts to clear an error. A restored server snapshot can predate a physical print. Keep stations offline until all affected jobs are reconciled.
+Before Windows submission, paper, jam and offline faults pause the printer without spending the three ordinary retries. A successful heartbeat after recovery makes the printer eligible again. If Windows already accepted the job, clear the fault at that printer. Never resubmit based on the warning alone. Reset the device key after an authorization failure. If the execution log cannot be written, restore disk space and permissions and restart the client.
+
+SQLite stores the job and lease, PDF digest, spooler ID when available, submission, completion and acknowledgement times and the last execution state. Keep the SQLite file and its WAL together. After an interruption the station replays saved results. It checks the printer queue for the exact document title and lease-specific suffix, plus the spooler ID when available. A missing, reused or ambiguous record goes to review. Requeue authorizes a new execution. Replaying an old server snapshot against the same station journal cannot authorize that copy again. A fresh client, new origin or lost journal has no such protection.
+
+**Device logs** searches the latest 100 matching events by device label, job number, code or HTTP status. Device time and server receipt time can differ. The client queues up to 256 diagnostic events locally, separately from print receipts. An unclean session can indicate a crash, forced termination or power loss. The client sends fixed categories and identifiers only. Raw error messages, paths, credentials, signed URLs, stack dumps and documents stay out of diagnostic uploads. Server diagnostics expire after 30 days. Use the protected local logs for further investigation.
 
 ## 7. Backup, restore and rollback
 
@@ -312,17 +316,11 @@ docker compose up -d --wait
 bash deploy/verify.sh
 ```
 
-Verify the administrator login, printer names, QR validity and historical jobs. A restored database also restores the device authorizations present at backup time. Revoke or reset affected tokens before exposing the restored service. Review all nonterminal jobs against actual Windows output. Reconnect one station, run a test print and then resume the remaining stations.
+Verify the administrator login, printer names, QR validity and job history before reconnecting stations. A restored database includes the device authorizations present at backup time. Revoke or reset affected tokens before exposing the service. Check any outstanding jobs against the Windows queues and physical output before resuming printing.
 
 ### Upgrade or roll back
 
-Before upgrading, drain the queues, take a maintenance backup and keep the matching release and environment file. Deploy the new checkout or pinned image, run the startup and verification commands, then upgrade one Windows station at a time. Compare a test print before expanding the rollout.
-
-**PostgreSQL migrations** ship in the Web image. At startup Web takes a database lock and applies pending Drizzle migrations before accepting requests. Keep the existing PostgreSQL volume and its `drizzle.__drizzle_migrations` journal when upgrading. Fresh installations run the full chain.
-
-`0002_station_routes` upgrades databases with text device IDs and preserves device pairings, printer assignments and job history. Databases initialized with the UUID-based `0000_initial` already have the target schema. If a historical job has no identifiable printer, the migration rolls back. Check `docker compose logs x-printer`, verify the job's `target`, `device_id` and `printer` against the original printer records, correct the affected rows and restart the service.
-
-If the new release fails and the schema is compatible, restore the previous checkout and image reference and start Compose again. If migrations changed compatibility, restore the matching backup into fresh volumes. Never run two active servers with the same public identity. Never reuse a PostgreSQL data directory across incompatible major versions.
+Use the same revision for Web, API and Windows clients. The API initializes PostgreSQL at startup and each station creates its SQLite tables on first launch. During development, use fresh databases after incompatible schema changes. For rollback, use a matching checkout and backup. Never run two active servers with the same public identity.
 
 ## 8. Operations and troubleshooting
 

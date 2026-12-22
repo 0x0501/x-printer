@@ -18,6 +18,10 @@ Each station has an independent key. Use its **…** menu to disable printing, r
 
 **Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview the submitted PDF in either view. Public job lookup never returns visitor metadata or file access.
 
+If a submission loses its response, reopen the same print link in the same browser. The browser saves a pending request ID before uploading and checks it against the server after reconnecting. The recovery screen offers the existing job and an explicit option to start another job. The pending record contains no document or print link. Clearing site data or switching browsers loses that record. Check the original job before submitting again.
+
+**Device logs** lets administrators search recent client diagnostics by device label, job number, event code or HTTP status. **Printers** shows paper, jam and connectivity alerts when Windows reports them. Each printer has an independent FIFO queue.
+
 The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery. For a private origin behind Cloudflare, see [Worker and Tunnel setup](deploy/README.md#optional-cloudflare-worker-and-tunnel).
 
 ## Project layout
@@ -125,9 +129,9 @@ bun run db:check
 bun run db:migrate
 ```
 
-Review the generated SQL before applying it. Commit the schema, SQL, snapshots and journal in `apps/api/drizzle` together. For a data-only change, run `bun run db:generate --custom --name=describe_the_backfill` and fill in the new SQL file. Add a new migration for each subsequent change. Keep applied files immutable.
+Review the generated SQL and commit the schema, SQL, snapshot and journal in `apps/api/drizzle` together. Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. API startup runs the same Drizzle migrator before creating the first administrator or serving requests.
 
-Generation and snapshot checks work offline. `db:migrate` uses `DATABASE_URL` from the environment or the root `.env`. API startup runs the same Drizzle migrator before creating the first administrator or serving requests. A new database runs the full migration chain. For upgrades, back up the database and keep its `drizzle.__drizzle_migrations` journal intact. Replacing an applied migration with a newer baseline can cause Drizzle to recreate existing tables.
+The project is in active development. Use a fresh PostgreSQL database and a new SQLite file for incompatible schema changes. Keep the API, Web and Native client on the same revision.
 
 ### Windows development
 
@@ -135,7 +139,7 @@ On Windows x64 with Go 1.27.3 or newer, run `bun run native:dev` from the root o
 
 Development builds expose **Server URL**. A new profile defaults to `X_PRINTER_URL`, then `APP_URL`, then `http://localhost:3000`. Saved profiles keep the address you entered.
 
-To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode uses the original `.mygo/queue.sqlite3` database and can print to physical devices. `bun run native` starts the ordinary client without the watcher. Leave startup registration to the release executable.
+To develop against installed Windows printers, run `bun run dev:system` in `apps/native`. This mode uses `.mygo/station.sqlite3` and can print to physical devices. `bun run native` starts the ordinary client without the watcher. Leave startup registration to the release executable.
 
 ### Simulate a printer
 
