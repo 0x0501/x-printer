@@ -187,6 +187,12 @@ export async function checkExternalPrinting(
   const event = { id: next.id, lease: printing.lease }
   assert((await device("event", { ...event, state: "printing" })).ok)
   assert.equal((await call("cancel_print", next)).structuredContent.cancelled, false)
+  const waiting = (await call("print_files", { ...args, printer })).structuredContent
+  assert.equal((await call("get_print_progress", waiting)).structuredContent.ahead, 1)
+  assert.equal((await call("cancel_print", waiting)).structuredContent.cancelled, true)
+  const cancelled = (await call("get_print_progress", waiting)).structuredContent
+  assert.equal(cancelled.state, "cancelled")
+  assert.equal(cancelled.ahead, 0)
   assert((await device("event", { ...event, state: "completed" })).ok)
   assert.equal((await call("get_print_progress", next)).structuredContent.state, "completed")
   console.log("PASS REST, MCP discovery and handshake, private files, printer selection, printing and cancellation")

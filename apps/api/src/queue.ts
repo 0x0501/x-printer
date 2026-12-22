@@ -403,10 +403,14 @@ export async function cancelJob(tx: Transaction, id: string, key: Grant) {
 export async function status(id: string, key?: Grant) {
   const [job] = await db.select().from(jobs).where(ownedJob(id, key))
   if (!job) throw new HttpError(404, "missing")
-  const [{ ahead }] = await db
-    .select({ ahead: count() })
-    .from(jobs)
-    .where(and(active, eq(jobs.target, job.target), lt(jobs.seq, job.seq)))
+  let ahead = 0
+  if (!job.finishedAt) {
+    const [queue] = await db
+      .select({ ahead: count() })
+      .from(jobs)
+      .where(and(active, eq(jobs.target, job.target), lt(jobs.seq, job.seq)))
+    ahead = queue.ahead
+  }
   return {
     id,
     state: job.state,
