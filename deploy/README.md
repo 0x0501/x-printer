@@ -145,7 +145,7 @@ Test from a separate network as well. The site defaults to Simplified Chinese an
 
 ### Optional prebuilt image
 
-The image workflow tests the complete stack before publishing the Web image on pushes to the default branch or version tags. Keep the matching release checkout on the host, including `docker-compose.yaml`, `deploy/init.sql`, `deploy/Caddyfile` and the verification scripts. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Add these two lines to `.env`, substituting the published owner, repository and immutable commit tag.
+Push a `web-v*` tag to publish the Web image after the Compose checks pass. For example, `web-v1.0.0` publishes `v1.0.0` and the full commit SHA to GHCR, then updates `latest` to the same image. Keep the matching release checkout on the host, including `docker-compose.yaml`, `deploy/init.sql`, `deploy/Caddyfile` and the verification scripts. For a private GHCR package, authenticate the deployment account with read access using `docker login ghcr.io`. Add these two lines to `.env`, substituting the published owner, repository and commit tag.
 
 ```dotenv
 X_PRINTER_IMAGE=ghcr.io/owner/x-printer:commit-sha
@@ -166,7 +166,7 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 
 Use a Windows x64 station with Print Spooler running. Install each printer and driver for the machine, grant the service permission to print, and disable driver prompts for filenames, PINs and per-job confirmation. The service runs as `NT AUTHORITY\LocalService` with the `NT SERVICE\XPrinter` service SID. Network shares requiring the signed-in user's credentials and user-only printer connections may be unavailable. Verify each printer through the service before leaving the station unattended.
 
-Build one `x-printer.exe` per server. In GitHub, create the repository variable `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables**. Set it to the same public origin as `APP_URL`, for example `https://print.example.org`. Use the same public HTTPS address behind Cloudflare. Run **Actions → Windows x86_64 → Run workflow** and download the artifact. For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
+Build one `x-printer.exe` per server. In GitHub, create the repository variable `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables**. Set it to the same public origin as `APP_URL`, for example `https://print.example.org`. Use the same public HTTPS address behind Cloudflare. Push a `win-v*` tag such as `win-v1.0.0`, open the corresponding run under **Actions → Windows x86_64** and download `x-printer.exe` from **Artifacts**. For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
 
 The Windows build embeds this public address. It ignores runtime URL overrides, including in background and headless modes. If the server origin changes, rebuild and distribute the new executable. A profile from a different origin requires pairing again before it can print. Device tokens belong only on the stations. The VPS and Docker Compose do not require `X_PRINTER_URL`.
 

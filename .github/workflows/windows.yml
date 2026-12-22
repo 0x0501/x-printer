@@ -2,6 +2,8 @@ name: Windows x86_64
 
 on:
   push:
+    branches: ["**"]
+    tags-ignore: ["web-v*"]
   pull_request:
   workflow_dispatch:
 
@@ -44,13 +46,17 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
       - name: Build the Windows client for the configured server
+        id: build
+        if: github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/win-v')
         working-directory: apps/native
         env:
           X_PRINTER_URL: ${{ vars.X_PRINTER_URL }}
         run: |
-          if (!$env:X_PRINTER_URL -and $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
-            Write-Output '::notice::Set the X_PRINTER_URL repository variable to produce x-printer.exe.'
-            exit 0
+          if ($env:GITHUB_REF_NAME -cnotmatch '^win-v[^/]+$') {
+            throw 'Expected a win-v* tag, for example win-v1.0.0.'
+          }
+          if (!$env:X_PRINTER_URL) {
+            throw 'Set the X_PRINTER_URL repository variable to produce x-printer.exe.'
           }
           go run -mod=readonly ./cmd/build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -59,7 +65,7 @@ jobs:
             throw 'Unexpected Windows application name'
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: vars.X_PRINTER_URL != ''
+        if: steps.build.outcome == 'success'
         with:
           path: apps/native/dist/x-printer.exe
           archive: false

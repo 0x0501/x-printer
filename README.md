@@ -243,7 +243,7 @@ $env:X_PRINTER_URL = "https://print.example.org"
 bun run native:build
 ```
 
-The equivalent Go command is `go run -mod=readonly ./cmd/build` in `apps/native` with the same environment variable. For GitHub Actions, set `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables** and run **Windows x86_64**. Without the variable, automatic runs perform checks only and a manual release build fails with setup instructions.
+The equivalent Go command is `go run -mod=readonly ./cmd/build` in `apps/native` with the same environment variable. For GitHub Actions, set `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables** before pushing a `win-v*` tag. A Windows release fails if the variable is missing. Ordinary CI checks do not need a server URL.
 
 The executable embeds the server origin. The release UI shows **Device name** and **Device token**. Runtime environment variables and saved settings cannot change the server. Changing the origin requires a new build and a new pairing. Never include a device key in the build.
 
@@ -284,4 +284,15 @@ Two MyGo tray clients use independent credentials and SQLite files. The default 
 
 `go test -run 'TestService|TestUnattended|TestBackground' -count=1 .` in `apps/native` tests migration, service controls, printing with the controller closed, and the checkbox without changing Windows startup. To test real service registration in an elevated PowerShell session, set `$env:X_PRINTER_TEST_SERVICE = "1"` and run `go test -tags simulator -run '^TestInstalledSimulatorService$' -count=1 .`. The test uses a temporary loopback server and a uniquely named service, checks the PDF and receipt, restarts the service and cleans up its own installation.
 
-GitHub Actions builds the Windows executable and tests the Compose deployment before publishing the Web image to GHCR on default-branch or version-tag pushes. To reproduce the deployment check, run `docker build -t x-printer:ci .` and `bash deploy/smoke.sh x-printer:ci`. The script creates a disposable project with random loopback ports and removes its test volumes on exit.
+To reproduce the Web workflow's deployment check, run `docker build -t x-printer:ci .` and `bash deploy/smoke.sh x-printer:ci`. The script creates a disposable project with random loopback ports and removes its test volumes on exit.
+
+## Releases
+
+Branch pushes (including `main`), pull requests, manual runs and unrelated tags run CI only. To publish, push the tag for the component you want to release. Each workflow runs its own checks before publishing.
+
+| Component | Example commands | Output |
+| --- | --- | --- |
+| Web server | `git tag web-v1.0.0` then `git push origin web-v1.0.0` | GHCR image tagged `v1.0.0` and the full commit SHA. After both pushes succeed, `latest` points to the same image. |
+| Windows x64 | `git tag win-v1.0.0` then `git push origin win-v1.0.0` | `x-printer.exe` under **Actions → Windows x86_64 → Artifacts** for that run. Set [`X_PRINTER_URL`](#build-windows-x64) first. |
+
+Web releases run one at a time. `latest` follows the last successful publication, including a prerelease or a rerun of an older Web release. Pin a version or commit SHA to keep a deployment on a specific build.
