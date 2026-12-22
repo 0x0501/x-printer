@@ -180,6 +180,32 @@ func TestInitialPrinterSelection(test *testing.T) {
 	}
 }
 
+func TestJobHistoryLayout(test *testing.T) {
+	stamp := time.Date(2026, time.January, 2, 15, 4, 5, 0, time.Local)
+	item := record{ID: "0123456789ABCDEF", Printer: "X Printer Simulator", Status: "Completed", JobTime: stamp.UTC().Format(time.RFC3339)}
+	app := testPanel(&station{}, testProfile())
+	app.records = ui.NewSignalFunc([]record{item}, slices.Equal[[]record])
+	app.history.Set(true)
+	for _, width := range []float32{428, 596} {
+		window := ui.NewTester(app.jobs, width, 320)
+		window.Frame()
+		number, hasNumber := window.Find(item.ID)
+		header, hasHeader := window.Find("Job time")
+		date, hasDate := window.Find("2026-01-02 15:04:05")
+		printer, hasPrinter := window.Find(item.Printer)
+		window.Close()
+		if !hasNumber || !hasHeader || !hasDate || !hasPrinter || date.X != header.X || header.Y >= date.Y ||
+			date.X < number.X+number.W || date.X+date.W > printer.X || date.Y >= number.Y+number.H || date.Y+date.H <= number.Y {
+			test.Fatalf("unexpected history layout at width %v: number=%v header=%v date=%v printer=%v", width, number, header, date, printer)
+		}
+	}
+	window := ui.NewTester(app.footer, 792, 44)
+	defer window.Close()
+	if _, found := window.Find("Hide to tray"); found {
+		test.Fatal("job history still offers a tray action in the footer")
+	}
+}
+
 func TestIncompleteProfileCannotResume(test *testing.T) {
 	for _, profile := range []config{
 		{URL: "http://localhost:3000", Device: "Office"},

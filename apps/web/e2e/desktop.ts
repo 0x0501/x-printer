@@ -72,7 +72,7 @@ export function desktop(session: string) {
     assert.equal(iconStart, sidebar.x + sidebar.width + 24)
     assert.equal(toggle.bounds.y, control("theme", nodes).bounds.y)
     assert.equal(toggle.bounds.height, 32)
-    const action = nodes.find(node => node.key === "cancel" || node.key === "tray")
+    const action = nodes.find(node => node.key === "cancel")
     if (action) assert(toggle.bounds.x + toggle.bounds.width < action.bounds.x)
   }
   function checkEdits(editing: boolean, language: "zh" | "en" = "zh") {
@@ -149,7 +149,7 @@ export function desktop(session: string) {
     assert.equal(theme.x, language.x + language.width + 4)
     assert(theme.x + theme.width < sidebar.x + sidebar.width)
     checkPrintingAction(locale === "en" ? "Pause printing" : zh["Pause printing"])
-    if (actions.some(node => node.key === "tray")) assert.equal(boundsFor("tray").y, theme.y)
+    assert(!actions.some(node => node.key === "tray"), "Unexpected tray action in the footer")
   }
   async function waitFor(check: () => boolean, message: string) {
     for (let count = 0; count < 90; count++) {
@@ -350,13 +350,11 @@ export function desktop(session: string) {
       checkActions()
       press("maximize")
       await waitFor(() => control("maximize").label === zh.Maximize, "Window did not restore")
-      const baseline = control("save").bounds
+      const baseline = control("toggle").bounds
       for (const tab of ["history", "settings", "history", "settings"]) {
         press(tab)
         checkEdits(tab === "settings")
-        const next = control(tab === "history" ? "tray" : "save").bounds
-        assert.equal(next.y, baseline.y, "Footer moved on tab change")
-        assert(Math.abs(next.x + next.width - baseline.x - baseline.width) < 0.01, "Footer edge moved on tab change")
+        assert.deepEqual(control("toggle").bounds, baseline, "Printing action moved on tab change")
       }
       run("click", "key=history", "--settle")
       assert.equal(control("empty").role, "text")
@@ -437,9 +435,15 @@ export function desktop(session: string) {
       await showWindow(input)
       press("history")
       await waitFor(() => tree().some(node => node.label === id), `Missing job ${id} on ${site}`)
-      assert.equal(tree().filter(node => /^[A-F0-9]{16}$/.test(node.label ?? "")).length, 1)
+      const nodes = tree()
+      assert.equal(nodes.filter(node => /^[A-F0-9]{16}$/.test(node.label ?? "")).length, 1)
+      assert(
+        nodes.some(node => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(node.label ?? "")),
+        "Missing job time"
+      )
+      assert(!nodes.some(node => node.key === "tray"))
       await shot(`${site}-history`)
-      press("tray")
+      press("hide")
       assert(run("windows").includes("hidden"))
     },
     close() {

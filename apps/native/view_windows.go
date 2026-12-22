@@ -2,6 +2,7 @@ package main
 
 import (
 	"strconv"
+	"time"
 
 	"x-printer/internal/controls"
 
@@ -246,14 +247,26 @@ func (app *panel) jobs() {
 	ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
 			ui.Text(app.tr("Job history")).Style(controls.Title)
-			ui.Column().Style(style.Width(style.Fill), style.BorderColor(controls.Border), style.BorderWidth(1), style.Radius(controls.Radius)).Children(func() {
-				ui.Dynamic(app.historyRows)
+			table := ui.Column().Style(style.Width(style.Fill), style.BorderColor(controls.Border), style.BorderWidth(1), style.Radius(controls.Radius))
+			size := table.Size()
+			table.Children(func() {
+				ui.DynamicOn(func() bool { return size.Get().Width < 520 }, func(compact bool) {
+					ui.Dynamic(func() { app.historyRows(compact) })
+				})
 			})
 		})
 	})
 }
 
-func (app *panel) historyRows() {
+func (item record) localTime() string {
+	stamp, err := time.Parse(time.RFC3339Nano, item.JobTime)
+	if err != nil {
+		return "—"
+	}
+	return stamp.Local().Format(time.DateTime)
+}
+
+func (app *panel) historyRows(compact bool) {
 	tr := app.tr
 	history := app.records.Get()
 	if len(history) == 0 {
@@ -263,16 +276,24 @@ func (app *panel) historyRows() {
 		})
 		return
 	}
-	ui.Row().Style(controls.Row, style.Padding(controls.Field, controls.Group), style.Background(controls.Surface)).Children(func() {
-		ui.Text(tr("Job number")).Style(controls.Small, style.Width(148))
+	inset, fontSize := float32(controls.Group), 13
+	numberWidth, timeWidth, statusWidth := 132, 136, 92
+	if compact {
+		inset, fontSize = controls.Field, 12
+		numberWidth, timeWidth, statusWidth = 118, 76, 80
+	}
+	ui.Row().Style(controls.Row, style.Padding(controls.Field, inset), style.Background(controls.Surface)).Children(func() {
+		ui.Text(tr("Job number")).Style(controls.Small, style.Width(numberWidth))
+		ui.Text(tr("Job time")).Style(controls.Small, style.Width(timeWidth))
 		ui.Text(tr("Printer")).Style(controls.Small, controls.Fill)
-		ui.Text(tr("Status")).Style(controls.Small, style.Width(112))
+		ui.Text(tr("Status")).Style(controls.Small, style.Width(statusWidth))
 	})
 	for _, item := range history {
 		controls.Divider()
-		ui.Row().Style(controls.Row, style.Padding(controls.Group)).Children(func() {
-			ui.Text(item.ID).Style(controls.Label, style.Font("monospace"), style.Width(148))
-			ui.Text(item.Printer).Tooltip(item.Printer).Style(controls.Small, controls.Fill, style.SingleLine(true))
+		ui.Row().Style(controls.Row, style.Padding(controls.Inset, inset)).Children(func() {
+			ui.Text(item.ID).Style(controls.Label, style.Font("monospace"), style.FontSize(fontSize), style.Width(numberWidth))
+			ui.Text(item.localTime()).Style(controls.Small, style.FontSize(fontSize), style.Width(timeWidth))
+			ui.Text(item.Printer).Tooltip(item.Printer).Style(controls.Small, style.FontSize(fontSize), controls.Fill, style.SingleLine(true))
 			color := controls.Muted
 			if item.Status == "Completed" && item.Detail == "" {
 				color = controls.Success
@@ -281,9 +302,9 @@ func (app *panel) historyRows() {
 			if item.Detail != "" {
 				label += " · " + tr(item.Detail)
 			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(controls.Field), style.Width(112)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(controls.Field), style.Width(statusWidth)).Children(func() {
 				ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(color), style.NoShrink(true))
-				ui.Text(label).Style(controls.Label, controls.Fill)
+				ui.Text(label).Style(controls.Label, style.FontSize(fontSize), controls.Fill)
 			})
 		})
 	}
@@ -400,18 +421,14 @@ func (app *panel) footer() {
 	footer.Children(func() {
 		app.preferenceControls()
 		app.printingControls()
-		ui.Show(app.history.Get, func() {
-			controls.Action("tray", "PanelBottomClose", tr("Hide to tray"), controls.Outline, app.window.Hide)
-		}, func() {
-			ui.Show(app.hasEdits, func() {
-				ui.Row().Style(style.Gap(controls.Field), style.NoShrink(true)).Children(func() {
-					compact := func() bool {
-						return size.Get().Width-controls.SidebarWidth < 128*controls.Unit && app.hasNotice()
-					}
-					controls.GhostAction("cancel", func() string { return "X" }, func() string { return tr("Cancel edits") },
-						controls.DangerGhost, compact, app.restoreSettings)
-					controls.Action("save", "Check", tr("Save and enable"), controls.Primary, func() { app.send(saveSettings) })
-				})
+		ui.Show(func() bool { return !app.history.Get() && app.hasEdits() }, func() {
+			ui.Row().Style(style.Gap(controls.Field), style.NoShrink(true)).Children(func() {
+				compact := func() bool {
+					return size.Get().Width-controls.SidebarWidth < 128*controls.Unit && app.hasNotice()
+				}
+				controls.GhostAction("cancel", func() string { return "X" }, func() string { return tr("Cancel edits") },
+					controls.DangerGhost, compact, app.restoreSettings)
+				controls.Action("save", "Check", tr("Save and enable"), controls.Primary, func() { app.send(saveSettings) })
 			})
 		})
 	})

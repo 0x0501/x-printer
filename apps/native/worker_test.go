@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func testProfile() config {
@@ -111,6 +112,13 @@ func TestDurableOutbox(t *testing.T) {
 	if err := local.begin(server, message, &job{Printer: "Office"}); err != nil {
 		t.Fatal(err)
 	}
+	initial, err := local.history()
+	if err != nil || len(initial) != 1 {
+		t.Fatalf("missing initial history %+v, %v", initial, err)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, initial[0].JobTime); err != nil {
+		t.Fatal(err)
+	}
 	for _, state := range []phase{retry, review, completed} {
 		message.State = state
 		if err := local.update(server, message); err != nil {
@@ -138,7 +146,8 @@ func TestDurableOutbox(t *testing.T) {
 		t.Fatal("duplicate lease accepted")
 	}
 	history, err := local.history()
-	if err != nil || len(history) != 1 || history[0] != (record{ID: message.ID, Printer: "Office", Status: "Completed"}) {
+	want := record{ID: message.ID, Printer: "Office", Status: "Completed", JobTime: initial[0].JobTime}
+	if err != nil || len(history) != 1 || history[0] != want {
 		t.Fatalf("unexpected history %+v, %v", history, err)
 	}
 }

@@ -73,7 +73,6 @@ var (
 	Button  = style.Of(Target, style.Height(ButtonHeight), style.NoShrink(true), style.Padding(0, ButtonInset), style.Gap(ButtonGap))
 	Sidebar = style.Of(style.Width(SidebarWidth), style.Height(style.Fill), style.NoShrink(true),
 		style.BorderWidth(0, 1, 0, 0), style.BorderColor(Border))
-	Outline     = ActionStyle{style.Of(style.Background(Paper), style.BorderWidth(1), style.BorderColor(Stroke)), Ink}
 	Primary     = ActionStyle{style.Of(style.Background(Ink), style.Hover(style.Background(pair("#383838", "#cccccc")))), Paper}
 	Ghost       = ActionStyle{style.Hover(style.Background(Hover)), Ink}
 	DangerGhost = ActionStyle{style.Hover(style.Background(pair("#ffebeb", "#3c1618"))), Error}

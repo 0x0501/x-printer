@@ -67,7 +67,8 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 	CREATE TABLE IF NOT EXISTS outbox(
 		origin TEXT NOT NULL, device TEXT NOT NULL, job TEXT NOT NULL, lease TEXT NOT NULL,
 		printer TEXT NOT NULL, event TEXT NOT NULL, receipt TEXT CHECK(receipt IN ('accepted','stale')),
-		pdf_sha256 TEXT NOT NULL, spooler_job_id TEXT, submitted_at TEXT, completed_at TEXT, reported_at TEXT,
+		pdf_sha256 TEXT NOT NULL, spooler_job_id TEXT, received_at TEXT NOT NULL,
+		submitted_at TEXT, completed_at TEXT, reported_at TEXT,
 		execution_state TEXT NOT NULL, reprint INTEGER NOT NULL,
 		PRIMARY KEY(origin, device, job, lease)
 	);
@@ -246,9 +247,9 @@ func (local *store) begin(server *api, message event, item *job) error {
 	if err != nil {
 		return err
 	}
-	return local.change(`INSERT INTO outbox(origin, device, job, lease, printer, event, pdf_sha256, reprint, execution_state)
-		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, server.base.String(), message.Device, message.ID, message.Lease,
-		item.Printer, string(payload), item.SHA256, item.Reprint, message.State)
+	return local.change(`INSERT INTO outbox(origin, device, job, lease, printer, event, pdf_sha256, reprint, execution_state, received_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, server.base.String(), message.Device, message.ID, message.Lease,
+		item.Printer, string(payload), item.SHA256, item.Reprint, message.State, timestamp())
 }
 
 func (local *store) executed(server *api, item *job) (bool, error) {
@@ -341,11 +342,13 @@ func (local *store) pendingEvents(server *api) ([]pendingEvent, error) {
 }
 
 type record struct {
-	ID, Printer, Status, Detail string
+	ID, Printer, Status, Detail, JobTime string
 }
 
 func (local *store) history() ([]record, error) {
-	rows, err := local.db.Query("SELECT job, printer, event, receipt FROM outbox ORDER BY rowid DESC LIMIT 20")
+	rows, err := local.db.Query(`SELECT job, printer, event, receipt,
+		coalesce(received_at, submitted_at, completed_at, reported_at, '')
+		FROM outbox ORDER BY rowid DESC LIMIT 20`)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +359,7 @@ func (local *store) history() ([]record, error) {
 		var data string
 		var receipt sql.NullString
 		var message event
-		if err := rows.Scan(&row.ID, &row.Printer, &data, &receipt); err != nil {
+		if err := rows.Scan(&row.ID, &row.Printer, &data, &receipt, &row.JobTime); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(data), &message); err != nil {
