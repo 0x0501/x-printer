@@ -357,6 +357,20 @@ async function verifyForm(touch = false) {
   return evaluate("document.querySelector('cap-widget').token") as string
 }
 
+async function checkFirstRender() {
+  const home = await fetch(origin).then(response => response.text())
+  assert(home.includes(`<h1>${zh.begin}</h1>`))
+  assert.match(home, /<input [^>]*id="link"/)
+  assert.doesNotMatch(home, /<script [^>]*src="\/api\/cap\/widget\.js"/)
+  assert.doesNotMatch(home, /<link [^>]*href="\/assets\/workspace-/)
+  const response = await fetch(`${origin}/jobs?id=9999999999999999`, { redirect: "error" })
+  const jobs = await response.text()
+  assert(jobs.includes(`<h1>${zh.track}</h1>`))
+  assert.match(jobs, /<input [^>]*value="9999999999999999"/)
+  assert.match(jobs, /<script [^>]*src="\/api\/cap\/widget\.js"/)
+  console.log("PASS server-rendered entry forms and deferred print resources")
+}
+
 async function checkSetup() {
   const status = async () => (await fetch(`${origin}/api/setup`)).json()
   assert.deepEqual(await status(), { initialized: false })
@@ -3277,6 +3291,7 @@ let server = launchTestServer()
 try {
   if (!setupOnly) await makeFiles()
   await ready()
+  await checkFirstRender()
   await checkSetup()
   if (setupOnly) {
     await submitLogin()

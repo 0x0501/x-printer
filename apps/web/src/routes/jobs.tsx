@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { createFileRoute, Link } from "@tanstack/react-router"
+import { createFileRoute, Link, useHydrated } from "@tanstack/react-router"
 import { ArrowRight, Check, CircleAlert, CircleCheck, Clock3, Download, History, Printer, Search } from "lucide-react"
-import { useContext, useState, type FormEvent } from "react"
+import { useContext, useEffect, useRef, useState, type FormEvent } from "react"
 import type { JobTracking, Status } from "@x-printer/shared"
 import { Busy, CopyButton, ErrorText } from "@/components/shared"
 import { LanguageContext } from "@/components/preferences"
@@ -13,7 +13,7 @@ import { m } from "@/paraglide/messages.js"
 import type { Locale } from "@/paraglide/runtime.js"
 
 export const Route = createFileRoute("/jobs")({
-  validateSearch: (search): { id?: string } => (typeof search.id === "string" ? { id: search.id } : {}),
+  validateSearch: (search): { id?: string } => ({ id: typeof search.id === "string" ? search.id : undefined }),
   component: Track
 })
 
@@ -112,8 +112,13 @@ function JobLookup({ id }: { id: string }) {
   const locale = useContext(LanguageContext)
   const navigate = Route.useNavigate()
   const client = useQueryClient()
-  const last = localStorage.getItem("recent")
+  const hydrated = useHydrated()
+  const last = hydrated && localStorage.getItem("recent")
+  const input = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState(id)
+  useEffect(() => {
+    if (input.current) setValue(input.current.value)
+  }, [])
   const [token, setToken] = useState("")
   const [challenge, setChallenge] = useState(0)
   const [waiting, setWaiting] = useState(false)
@@ -166,16 +171,17 @@ function JobLookup({ id }: { id: string }) {
     <div className="center-page">
       <section className="entry panel">
         <form className="entry-form" onSubmit={lookup}>
-          <h1>{m.track()}</h1>
+          <h1>{m.track({}, { locale })}</h1>
           <div className={verified ? "query link-input" : "query grid gap-3"}>
             <Input
               name="job"
               required
-              aria-label={m.job_id()}
+              aria-label={m.job_id({}, { locale })}
               autoCapitalize="characters"
               spellCheck={false}
-              placeholder={m.query_tip()}
-              value={value}
+              placeholder={m.query_tip({}, { locale })}
+              ref={input}
+              defaultValue={id}
               readOnly={waiting}
               onChange={event => {
                 setValue(event.target.value)
@@ -183,13 +189,13 @@ function JobLookup({ id }: { id: string }) {
               }}
             />
             {!verified && <Verification key={challenge} onToken={setToken} />}
-            {value && !valid && (jobId.length >= 16 || value === id) && <ErrorText text={m.no_job()} />}
+            {value && !valid && (jobId.length >= 16 || value === id) && <ErrorText text={m.no_job({}, { locale })} />}
             <Button
               type="submit"
               className="justify-self-end"
               caption={!verified}
               size="icon"
-              label={m.check()}
+              label={m.check({}, { locale })}
               disabled={!valid || waiting || (verified ? isFetching : !token)}
             >
               <Search />

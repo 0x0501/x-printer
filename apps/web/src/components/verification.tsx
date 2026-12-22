@@ -38,5 +38,10 @@ export function Verification({ onToken }: { onToken: (value: string) => void }) 
     const widget = container.current?.querySelector<CapWidget>("cap-widget")
     if (widget && widget.getAttribute("data-cap-lang") !== locale) localizeWidget(widget, locale)
   }, [locale, onToken])
-  return <div ref={container} className="verification" />
+  return (
+    <>
+      <script async src="/api/cap/widget.js" />
+      <div ref={container} className="verification" />
+    </>
+  )
 }

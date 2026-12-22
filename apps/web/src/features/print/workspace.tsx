@@ -185,17 +185,17 @@ function MarginSettings({
   )
 }
 
-export function Workspace({
-  access,
-  accessKey,
-  disconnected,
-  locale
-}: {
-  access: Access
+type WorkspaceProps = {
   accessKey: string
   disconnected: boolean
   locale: Locale
-}) {
+}
+
+export default function Workspace({ access, ...props }: WorkspaceProps & { access?: Access }) {
+  return access ? <PrintWorkspace access={access} {...props} /> : <Busy />
+}
+
+function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspaceProps & { access: Access }) {
   const { settings: draft, update } = useSettings()
   const navigate = useNavigate()
   const client = useQueryClient()

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
-import { createFileRoute, Link } from "@tanstack/react-router"
+import { createFileRoute, Link, useHydrated } from "@tanstack/react-router"
 import { ArrowRight, ChevronRight, Link2, Link2Off, ScanQrCode } from "lucide-react"
-import { useContext, useEffect, useState } from "react"
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react"
 import type { Access } from "@x-printer/shared"
 import { Busy, ErrorText } from "@/components/shared"
 import { LanguageContext } from "@/components/preferences"
@@ -9,9 +9,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-import { Workspace } from "@/features/print/workspace"
 
 export const Route = createFileRoute("/")({ component: Home })
+
+const Workspace = lazy(() => import("@/features/print/workspace"))
 
 function readKey() {
   const key = new URLSearchParams(location.hash.slice(1)).get("access")
@@ -24,9 +25,10 @@ function readKey() {
 
 function Home() {
   const locale = useContext(LanguageContext)
-  const [key, setKey] = useState(readKey)
+  const hydrated = useHydrated()
+  const [key, setKey] = useState("")
   const [invalid, setInvalid] = useState(false)
-  const [link, setLink] = useState("")
+  const link = useRef<HTMLInputElement>(null)
   const access = useQuery({
     queryKey: ["access", key],
     queryFn: () => request<Access>("access", { headers: { "X-Print-Access": key } }),
@@ -35,6 +37,7 @@ function Home() {
   })
   useEffect(() => {
     const read = () => setKey(readKey())
+    read()
     window.addEventListener("hashchange", read)
     return () => window.removeEventListener("hashchange", read)
   }, [])
@@ -50,7 +53,7 @@ function Home() {
 
   function openLink() {
     try {
-      const url = new URL(link.trim())
+      const url = new URL(link.current!.value.trim())
       const next = new URLSearchParams(url.hash.slice(1)).get("access")
       if (url.origin !== location.origin || !next || !/^[a-f\d-]{36}$/i.test(next)) throw new Error()
       sessionStorage.setItem("access", next)
@@ -61,11 +64,14 @@ function Home() {
       setInvalid(true)
     }
   }
-  if (key && access.isPending) return <Busy />
   const revoked = access.error instanceof ApiError && access.error.status === 403
-  if (access.data && !revoked)
-    return <Workspace key={key} accessKey={key} access={access.data} disconnected={!!access.error} locale={locale} />
-  const recent = localStorage.getItem("recent")
+  if (key && !revoked && (access.isPending || access.data))
+    return (
+      <Suspense fallback={<Busy />}>
+        <Workspace key={key} accessKey={key} access={access.data} disconnected={!!access.error} locale={locale} />
+      </Suspense>
+    )
+  const recent = hydrated && localStorage.getItem("recent")
   return (
     <div className="center-page">
       <section className="entry panel">
@@ -76,13 +82,13 @@ function Home() {
           }}
           className="entry-form"
         >
-          <h1>{revoked ? m.link_inactive() : m.begin()}</h1>
+          <h1>{revoked ? m.link_inactive() : m.begin({}, { locale })}</h1>
           <p className={revoked ? "subtitle unavailable" : "subtitle"}>
             {revoked ? <Link2Off size={16} /> : <ScanQrCode size={16} />}
-            {revoked ? m.expired() : m.scan()}
+            {revoked ? m.expired() : m.scan({}, { locale })}
           </p>
           <label className="sr-only" htmlFor="link">
-            {m.link()}
+            {m.link({}, { locale })}
           </label>
           <div className="link-input">
             <div className="icon-input">
@@ -90,29 +96,26 @@ function Home() {
               <Input
                 id="link"
                 inputMode="url"
-                value={link}
+                ref={link}
                 aria-invalid={invalid}
-                onChange={event => {
-                  setLink(event.target.value)
-                  setInvalid(false)
-                }}
+                onChange={() => setInvalid(false)}
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder={m.paste()}
+                placeholder={m.paste({}, { locale })}
                 required
               />
             </div>
-            <Button type="submit" size="icon" label={m.enter()}>
+            <Button type="submit" size="icon" label={m.enter({}, { locale })} disabled={!hydrated}>
               <ArrowRight />
             </Button>
           </div>
           <ErrorText text={invalid ? m.bad_link() : !revoked && access.error ? explain(access.error) : undefined} />
         </form>
         <div className="panel-footer">
-          <span>{recent ? m.recent() : m.has_job()}</span>
+          <span>{recent ? m.recent() : m.has_job({}, { locale })}</span>
           <Link className="continue" to="/jobs" search={recent ? { id: recent } : {}}>
-            {recent ? <span className="font-mono">{recent}</span> : m.track()}
+            {recent ? <span className="font-mono">{recent}</span> : m.track({}, { locale })}
             <ChevronRight size={16} />
           </Link>
         </div>

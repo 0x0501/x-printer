@@ -1,21 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
-import {
-  ArrowRight,
-  Check,
-  Copy,
-  Download,
-  ExternalLink,
-  LoaderCircle,
-  Pause,
-  PenLine,
-  Play,
-  Trash2
-} from "lucide-react"
+import { Check, Copy, Download, ExternalLink, LoaderCircle, Pause, PenLine, Play, Trash2 } from "lucide-react"
 import QRCode from "qrcode"
-import { useEffect, useRef, useState, type FormEvent } from "react"
+import { useRef, useState, type FormEvent } from "react"
 import { colorModes, type Code, type ColorMode, type Dashboard } from "@x-printer/shared"
-import { Busy, CopyButton, ErrorText, useCopy } from "@/components/shared"
-import { Verification } from "@/components/verification"
+import { CopyButton, ErrorText, useCopy } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { DateTimePicker } from "@/components/ui/date-time-picker"
@@ -29,71 +17,13 @@ import {
   DialogTitle,
   DialogTrigger
 } from "@/components/ui/dialog"
-import { ApiError, explain, request, useSetupStatus } from "@/lib/api"
+import { explain } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 import { getLocale } from "@/paraglide/runtime.js"
 import { RowActions } from "@/features/admin/row-actions"
 
 export function date(iso: string) {
   return new Date(iso).toLocaleString(getLocale(), { dateStyle: "medium", timeStyle: "short" })
-}
-
-export function Login({ done }: { done: () => Promise<unknown> }) {
-  const status = useSetupStatus()
-  useEffect(() => {
-    if (status.data?.initialized === false) location.replace("/setup")
-  }, [status.data])
-  const [error, setError] = useState<unknown>()
-  const invalid = error instanceof ApiError && error.code !== "captcha" && [400, 401, 403].includes(error.status)
-  const [waiting, setWaiting] = useState(false)
-  const [token, setToken] = useState("")
-  const [challenge, setChallenge] = useState(0)
-  async function login(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (waiting || !token) return
-    setWaiting(true)
-    setError(undefined)
-    const form = new FormData(event.currentTarget)
-    try {
-      await request("auth/sign-in/username", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Cap-Token": token },
-        body: JSON.stringify({ username: form.get("username"), password: form.get("password") })
-      })
-      await done()
-    } catch (error) {
-      setError(error)
-      setToken("")
-      setChallenge(value => value + 1)
-    } finally {
-      setWaiting(false)
-    }
-  }
-  if (status.isPending || status.data?.initialized === false) return <Busy />
-  return (
-    <div className="center-page">
-      <form className="entry panel login" onSubmit={login}>
-        <div className="entry-form">
-          <h1>{m.signin()}</h1>
-          <label>
-            {m.username()}
-            <Input name="username" autoComplete="username" required />
-          </label>
-          <label>
-            {m.password()}
-            <Input name="password" type="password" autoComplete="current-password" required />
-          </label>
-          <Verification key={challenge} onToken={setToken} />
-          <ErrorText text={invalid ? m.wrong() : error ? explain(error) : undefined} />
-        </div>
-        <div className="panel-footer">
-          <Button type="submit" label={m.login()} caption disabled={waiting || !token}>
-            {waiting ? <LoaderCircle className="animate-spin" /> : <ArrowRight />}
-          </Button>
-        </div>
-      </form>
-    </div>
-  )
 }
 
 export function printerLabel({ name, enabled, online }: Dashboard["printers"][number]) {

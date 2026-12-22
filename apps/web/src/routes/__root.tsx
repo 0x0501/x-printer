@@ -15,8 +15,7 @@ export const Route = createRootRoute({
     links: [
       { rel: "icon", type: "image/png", href: "/favicon.png" },
       { rel: "apple-touch-icon", href: "/app-icon.png" }
-    ],
-    scripts: [{ src: "/api/cap/widget.js", defer: true }]
+    ]
   }),
   shellComponent: ({ children }) => (
     <html lang="zh-CN" suppressHydrationWarning>

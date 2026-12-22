@@ -1,10 +1,11 @@
 import { Link, useLocation } from "@tanstack/react-router"
 import { Tooltip } from "radix-ui"
 import { useEffect, useRef, useState, type ReactNode } from "react"
+import { Boot } from "@/components/boot"
 import { LanguageContext, LanguageMenu, ThemeButton } from "@/components/preferences"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { m } from "@/paraglide/messages.js"
-import { getLocale, localStorageKey, setLocale, type Locale } from "@/paraglide/runtime.js"
+import { baseLocale, getLocale, localStorageKey, setLocale, type Locale } from "@/paraglide/runtime.js"
 
 export function Shell({ children }: { children: ReactNode }) {
   const path = useLocation({ select: location => location.pathname })
@@ -42,14 +43,11 @@ export function Shell({ children }: { children: ReactNode }) {
     await setLocale(next, { reload: false })
     setLanguage(getLocale())
   }
-  if (!locale)
-    return (
-      <div className="boot">
-        <img src="/app-icon.png" width="48" alt="X Printer" />
-      </div>
-    )
+  const publicPage = path === "/" || path === "/jobs"
+  const language = locale ?? baseLocale
   return (
     <Tooltip.Provider delayDuration={350}>
+      <Boot ready={!!locale} inline={publicPage} />
       <header className="topbar">
         <Link to="/" className="brand" aria-label="X Printer">
           <img src="/brand-mark.svg" width="20" height="20" alt="" />
@@ -57,19 +55,19 @@ export function Shell({ children }: { children: ReactNode }) {
         </Link>
         <nav>
           <Link to="/" activeOptions={{ exact: true }}>
-            {m.home()}
+            {m.home({}, { locale: language })}
           </Link>
-          <Link to="/jobs">{m.track()}</Link>
+          <Link to="/jobs">{m.track({}, { locale: language })}</Link>
           <span className="tab-indicator" aria-hidden="true" />
         </nav>
         <div className="tools">
-          <LanguageMenu locale={locale} change={changeLanguage} />
-          <ThemeButton />
+          {locale && <LanguageMenu locale={locale} change={changeLanguage} />}
+          {locale && <ThemeButton />}
         </div>
       </header>
       <main>
         <ScrollArea className="h-[calc(100dvh-var(--header))]" viewportProps={{ ref: viewport }}>
-          <LanguageContext.Provider value={locale}>{children}</LanguageContext.Provider>
+          <LanguageContext.Provider value={language}>{(publicPage || locale) && children}</LanguageContext.Provider>
         </ScrollArea>
       </main>
     </Tooltip.Provider>

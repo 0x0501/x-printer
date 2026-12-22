@@ -30,7 +30,7 @@ export default defineConfig({
       emitTsDeclarations: true
     }),
     tailwindcss(),
-    tanstackStart(),
+    tanstackStart({ server: { build: { inlineCss: true } } }),
     react()
   ]
 })

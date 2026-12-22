@@ -41,13 +41,16 @@
 .icon-input input {
   padding-left: calc(9 * var(--spacing));
 }
+.verification {
+  --cap-widget-height: 48px;
+  min-height: var(--cap-widget-height);
+}
 cap-widget {
-  display: block;
+  display: grid;
   width: 100%;
   --cap-widget-width: 100%;
   --cap-widget-padding: 12px;
   --cap-gap: 12px;
-  --cap-widget-height: 48px;
   --cap-border-radius: var(--radius-md);
   --cap-color: var(--color-foreground);
   --cap-font: var(--font-sans);
