@@ -260,6 +260,8 @@
   "doc_preview": "Document preview",
   "doc_editing": "Edit text",
   "doc_loading": "Opening document…",
+  "doc_timeout": "Opening this PDF took too long. Check your connection and try again.",
+  "doc_retry": "Retry preview",
   "doc_locked": "This PDF requires a password. Open an unlocked copy.",
   "doc_invalid": "The margin must leave room for the page content.",
   "doc_export": "Unable to export these pages.",

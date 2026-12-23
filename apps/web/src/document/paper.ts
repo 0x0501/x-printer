@@ -13,6 +13,14 @@ export type DocumentPreviewProps = {
   action: ReactNode
   onReady: (api: { pages: number; exportPdf: (pages: number[]) => Promise<Blob> } | null) => void
   onError: (
-    message: "bad_file" | "doc_locked" | "doc_invalid" | "doc_export" | "doc_font_failed" | "doc_font_missing"
+    message:
+      | ""
+      | "bad_file"
+      | "doc_locked"
+      | "doc_invalid"
+      | "doc_timeout"
+      | "doc_export"
+      | "doc_font_failed"
+      | "doc_font_missing"
   ) => void
 }

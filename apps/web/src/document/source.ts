@@ -11,6 +11,10 @@ export type Source = FixedSource | { kind: "docx"; editor: Editor; fonts: Docume
 
 type WordSource = Extract<Source, { kind: "docx" }>
 
+export function isPdf(file: File) {
+  return /\.pdf$/i.test(file.name) || file.type === "application/pdf"
+}
+
 export async function openFile(
   file: File,
   host: HTMLDivElement,
@@ -93,19 +97,44 @@ export async function openFile(
     }
   }
 
-  if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
-    const [pdfjs, worker, { BinaryDataFactory }, data] = await Promise.all([
-      import("pdfjs-dist"),
-      import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
+  if (isPdf(file)) {
+    // Mobile WebKit needs the PDF.js polyfills in both the window and the worker.
+    const [pdfjs, { default: workerUrl }, { BinaryDataFactory }, data] = await Promise.all([
+      import("pdfjs-dist/legacy/build/pdf.mjs"),
+      import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"),
       import("@/document/pdfAssets"),
       file.arrayBuffer()
     ])
     signal.throwIfAborted()
-    pdfjs.GlobalWorkerOptions.workerSrc = worker.default
-    const task = pdfjs.getDocument({ data, BinaryDataFactory, useWorkerFetch: false })
-    signal.addEventListener("abort", () => void task.destroy(), { once: true })
-    const pdf = await task.promise
-    return { kind: "pdf", pdf, file }
+    // Keep a handle so cancellation also stops a worker stalled before its first message.
+    let port: Worker | undefined
+    try {
+      port = new Worker(workerUrl, { type: "module" })
+    } catch {
+      // Let PDF.js fall back to its main-thread implementation when workers are blocked.
+      pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
+    }
+    const worker = port ? pdfjs.PDFWorker.create({ port }) : undefined
+    const task = pdfjs.getDocument({ data, worker, BinaryDataFactory, useWorkerFetch: false })
+    const dispose = () => {
+      // PDF.js normally waits for the worker to acknowledge shutdown.
+      const limit = window.setTimeout(() => port?.terminate(), 1000)
+      const stop = () => {
+        window.clearTimeout(limit)
+        worker?.destroy()
+        port?.terminate()
+      }
+      void task.destroy().then(stop, stop)
+    }
+    signal.addEventListener("abort", dispose, { once: true })
+    try {
+      const pdf = await task.promise
+      return { kind: "pdf", pdf, file }
+    } catch (error) {
+      signal.removeEventListener("abort", dispose)
+      if (!signal.aborted) dispose()
+      throw error
+    }
   }
 
   // The browser infers file.type from the extension. Preserve alpha on mislabeled PNGs.

@@ -13,7 +13,7 @@ import {
   RotateCw
 } from "lucide-react"
 import { MissingGlyphError, paperSize, pixelsPerPoint, type DocumentPreviewProps } from "@/document/paper"
-import { configureEditor, openFile, renderPage, type Source } from "@/document/source"
+import { configureEditor, isPdf, openFile, renderPage, type Source } from "@/document/source"
 import { m } from "@/paraglide/messages.js"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -32,7 +32,7 @@ import "@/styles/features/document.css"
 export type { DocumentPreviewProps } from "@/document/paper"
 
 const Toolbar = lazy(() => import("@/document/toolbar"))
-type Failure = "bad_file" | "doc_locked" | "doc_invalid"
+type Failure = "bad_file" | "doc_locked" | "doc_invalid" | "doc_timeout"
 
 function pageHeight(host: HTMLDivElement) {
   const first = host.querySelector("canvas[data-index]")
@@ -53,6 +53,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
 
   const [loaded, setLoaded] = useState<{ file: File; source: Source; signal: AbortSignal } | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [loadingFonts, setLoadingFonts] = useState(false)
   const [pages, setPages] = useState(0)
   const [page, setPage] = useState(1)
@@ -94,6 +95,13 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     setZoom("page")
     viewport.current!.scrollTo(0, 0)
     latest.current.onReady(null)
+    // A worker can stop responding without settling the PDF.js loading promise.
+    const timeout = isPdf(file)
+      ? window.setTimeout(() => {
+          controller.abort()
+          setFailure("doc_timeout")
+        }, 30_000)
+      : undefined
     openFile(
       file,
       mount,
@@ -129,12 +137,14 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
       .catch(reason => {
         if (!signal.aborted) setFailure(reason?.name === "PasswordException" ? "doc_locked" : "bad_file")
       })
+      .finally(() => window.clearTimeout(timeout))
     return () => {
+      window.clearTimeout(timeout)
       controller.abort()
       mount.replaceChildren()
       latest.current.onReady(null)
     }
-  }, [file, viewportId])
+  }, [file, viewportId, attempt])
 
   useLayoutEffect(() => {
     if (!editor || !sheet || !scale) return
@@ -342,6 +352,16 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
         <div className="xp-message" role={error ? "alert" : "status"}>
           {error ? <FileWarning size={24} /> : <LoaderCircle size={24} className="xp-spinner" />}
           {error ? m[error]() : m.doc_loading()}
+          {error === "doc_timeout" && (
+            <Button
+              label={m.doc_retry()}
+              caption
+              onClick={() => {
+                props.onError("")
+                setAttempt(value => value + 1)
+              }}
+            />
+          )}
         </div>
       )}
     </section>

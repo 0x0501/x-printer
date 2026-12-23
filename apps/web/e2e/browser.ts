@@ -855,12 +855,46 @@ function checkExportedMargins() {
   console.log("PASS custom DOCX margins in the stored PDF")
 }
 
+async function checkMobilePdf() {
+  // Emulate WebKit 18.0 in the worker, independently of the browser's mobile user agent.
+  evaluate(`(() => {
+    const OriginalWorker = window.Worker
+    window.Worker = class extends OriginalWorker {
+      constructor(url, options) {
+        if (!String(url).includes("pdf.worker")) {
+          super(url, options)
+          return
+        }
+        window.Worker = OriginalWorker
+        const source = 'import "data:text/javascript,delete%20Promise.try"; import ' + JSON.stringify(new URL(url, location.href).href)
+        const script = URL.createObjectURL(new Blob([source], { type: "text/javascript" }))
+        super(script, options)
+        this.addEventListener("message", () => URL.revokeObjectURL(script), { once: true })
+      }
+    }
+  })()`)
+  browser("upload", "#file", resolve(folder, "pages.pdf"))
+  browser("wait", ".xp-paper canvas")
+  browser("tap", `button[aria-label="${en.doc_next}"]`)
+  await until(
+    () =>
+      evaluate(
+        `document.querySelector('.xp-pager input').value === '2' && !!document.querySelector('.xp-paper canvas')`
+      ),
+    "Mobile PDF did not render the second page"
+  )
+  click(en.remove_file)
+  waitAction(en.choose)
+  console.log("PASS mobile PDF preview and navigation without native Promise.try")
+}
+
 async function checkEditorTouch() {
   const id = crypto.randomUUID()
   await database`INSERT INTO access_codes (id, name, enabled, starts_at) VALUES (${id}, 'Office', true, now())`
   browser("set", "device", "iPhone 14")
   browser("open", `${origin}/#access=${id}`)
   browser("wait", ".intake-title")
+  await checkMobilePdf()
   const button = (label: string) => `button[aria-label="${label}"]`
   browser("upload", "#file", resolve(folder, "test.docx"))
   browser("wait", ".xp-toolbar button")
