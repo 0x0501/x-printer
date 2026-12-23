@@ -3205,14 +3205,15 @@ async function checkApiKeys() {
       401
     )
   }
-  const printId = await checkExternalPrinting(
+  const printIds = await checkExternalPrinting(
     origin,
     database,
     printer,
     { mcp: token, http: http.token, other, device: station.token, deviceId: unique, simulatorName },
     async fault => (await startSimulator(unique, "", origin, fault, false)).child
   )
-  await printNext(unique, printId)
+  for (const printId of printIds) await printNext(unique, printId)
+  console.log("PASS REST and MCP multi-file jobs printed by the native simulator")
   const [crash] = await database`SELECT ip, local_ip, mac FROM device_diagnostics
     WHERE device_id=${station.id} AND code='crash' ORDER BY received_at DESC LIMIT 1`
   assert.equal(crash?.ip, "127.0.0.1")

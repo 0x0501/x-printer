@@ -78,7 +78,8 @@ export type ApiKey = Pick<Code, "id" | "name" | "enabled" | "startsAt" | "expire
   printerIds: string[] | null
   suffix: string
 }
-export type JobState = "queued" | "leased" | "printing" | "review" | "completed" | "failed" | "cancelled"
+export const jobStates = ["queued", "leased", "printing", "review", "completed", "failed", "cancelled"] as const
+export type JobState = (typeof jobStates)[number]
 export type JobTracking = { id: string; trackingToken: string }
 export type Status = {
   id: string

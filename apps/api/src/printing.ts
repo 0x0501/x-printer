@@ -13,12 +13,13 @@ export const uploadInput = z.strictObject({
   files: z
     .array(
       z.strictObject({
-        name: fileName,
-        data: z.base64().min(1).describe("Base64-encoded PDF, PNG, JPEG or WebP bytes, without a data URL prefix.")
+        name: fileName.describe("Original filename including extension, e.g. report.pdf."),
+        data: z.base64().min(1).describe("Raw Base64 of the file bytes. Omit the data URL prefix, paths and URLs.")
       })
     )
     .min(1)
     .max(200)
+    .describe("Files in document order. The decoded batch and the converted PDFs must each fit in 30 MiB.")
 })
 export const printerInput = z.strictObject({
   printer: z
@@ -26,18 +27,41 @@ export const printerInput = z.strictObject({
     .trim()
     .min(1, "Ask the user which printer to use.")
     .max(80)
-    .describe("Exact printer name chosen by the user from list_printers. Never guess.")
+    .describe("Exact user-chosen printer name, matching printers[].name from list_printers.")
 })
-export const jobInput = z.strictObject({ id: idSchema })
+export const jobInput = z.strictObject({
+  id: idSchema.describe("Job id returned by print_files under this MCP key. Preserve all 16 uppercase hex characters.")
+})
 export const printInput = printerInput.extend({
-  fileKeys: z.array(z.uuid().toLowerCase()).min(1).max(200).describe("Keys returned by upload_files, in print order."),
-  range: z.string().trim().max(1024).default("all").describe("One-based pages across all files, e.g. 1-3,5 or all."),
-  orientation: printSettings.shape.orientation.default("landscape"),
-  paper: printSettings.shape.paper.default("A4"),
-  copies: printSettings.shape.copies.default(1),
-  color: printSettings.shape.color.default(false),
-  duplex: printSettings.shape.duplex.default(false),
-  margin: printSettings.shape.margin.default(0).describe("Margins in millimetres, uniform or per side.")
+  fileKeys: z
+    .array(z.uuid().toLowerCase())
+    .min(1)
+    .max(200)
+    .describe("Copy files[].key from upload_files in merge order. At most 200 pages combined before page selection."),
+  range: z
+    .string()
+    .trim()
+    .max(1024)
+    .default("all")
+    .describe(
+      "One-based pages across the merged document, e.g. 1-3,5 or all. Pages print once each in ascending order per copy."
+    ),
+  orientation: printSettings.shape.orientation
+    .default("landscape")
+    .describe("Sheet orientation. Use portrait for vertical pages."),
+  paper: printSettings.shape.paper.default("A4").describe("Target paper size for the entire job."),
+  copies: printSettings.shape.copies
+    .default(1)
+    .describe("Copies of the selection. Selected pages times copies must be at most 500."),
+  color: printSettings.shape.color
+    .default(false)
+    .describe("Enable color only if the chosen printer reports color support."),
+  duplex: printSettings.shape.duplex
+    .default(false)
+    .describe("Enable two-sided printing only if the chosen printer reports duplex support."),
+  margin: printSettings.shape.margin
+    .default(0)
+    .describe("Whole millimetres (0–50). Supply one value or all four sides (top, right, bottom, left).")
 })
 
 export function decodeFiles(input: z.infer<typeof uploadInput>) {

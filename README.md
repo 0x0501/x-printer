@@ -39,6 +39,8 @@ Copy the token when it is issued. The server keeps its hash and the last six cha
 
 Configure an MCP client with the Streamable HTTP URL `https://print.example.org/api/mcp` and the MCP bearer token. The same endpoint handles SDK v2 requests (`2026-07-28`, `server/discover`) and SDK v1 Streamable HTTP clients (`initialize`, including `2025-11-25`). Use the HTTP token with the REST base URL `https://print.example.org/api/v1`.
 
+For agents that support skills, copy [skills/x-printer](skills/x-printer/SKILL.md) into the agent’s skills directory. It includes a multi-file print example and guidance for ambiguous destinations, lost submission responses and cancellation. The server also advertises instructions, tool descriptions and input and output schemas directly over MCP.
+
 | MCP tool | REST request relative to `/api/v1` | Input and result |
 | --- | --- | --- |
 | `list_printers` | `GET /printers` | Returns `printers` with the configured `name`, `id`, `color` and `duplex` for each authorized, enabled and online printer. |

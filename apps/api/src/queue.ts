@@ -195,7 +195,7 @@ export async function printerStatus(key: Grant, name: string) {
       id: printers.id,
       name: printers.name,
       online: live,
-      fault: sql<string | null>`case when ${recent} then ${printers.fault} end`,
+      fault: sql<(typeof printers.$inferSelect)["fault"]>`case when ${recent} then ${printers.fault} end`,
       color: printers.color,
       duplex: printers.duplex,
       seen: printers.seen
