@@ -21,7 +21,11 @@ In **Printer setup**, choose **Add device**, enter a label and click **Add**. Op
 
 Each station has an independent key. Use its **…** menu to disable printing, regenerate the key, revoke access or delete the printer. Disabling preserves the key. Deletion retires the station and all its queues after outstanding jobs are resolved. Historical jobs remain accessible.
 
-**Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview the submitted PDF in either view.
+**Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview retained PDFs in either view.
+
+**Storage** lists private print PDFs and temporary API uploads for this installation. The dashboard totals the file sizes returned by RustFS for both groups. Use **Refresh** to read the current inventory. Search by file name, job number, upload ID, printer or API key label. Filter by file type and sort by time or size. Preview and download use the stored PDF, including for converted images and Word documents. Combined jobs use the job number as their file name.
+
+Deleting an upload invalidates its key. Submitted jobs keep a separate PDF. Only completed, failed and cancelled jobs allow PDF deletion. Deletion is permanent and leaves the job history and tracking status intact.
 
 **Track job** accepts job numbers from print links, MCP and REST. Anyone with the job number who completes verification can see the status, queue position, printer name, page and copy counts and submission time. Public lookup never returns visitor metadata, API key details or file access.
 
@@ -293,6 +297,8 @@ go test ./...
 go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
+
+Run `bun run e2e --storage` to verify the administrator file inventory, RustFS byte totals, filtering, preview, download, deletion safeguards and retained history with agent-browser.
 
 Run `bun run e2e --external` to verify API key management, both MCP revisions, REST, RustFS, printer isolation, cancellation and simulator output. Run `bun run e2e --access` to verify Cap, administrator sign-in limits, job lookup and automatic tracking with the simulator. Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-width text runs, selected-page subsetting, PDF-only uploads and simulator output.
 

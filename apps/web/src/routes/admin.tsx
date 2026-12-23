@@ -7,7 +7,7 @@ import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Verification } from "@/components/verification"
-import type { Section } from "@/features/admin/dashboard"
+import type { Section } from "@/features/admin/sidebar"
 import { ApiError, explain, request, useSetupStatus } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 
@@ -17,6 +17,7 @@ export const Route = createFileRoute("/admin")({
     search.section === "keys" ||
     search.section === "queue" ||
     search.section === "history" ||
+    search.section === "storage" ||
     search.section === "logs"
       ? { section: search.section }
       : {},

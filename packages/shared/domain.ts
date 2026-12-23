@@ -113,6 +113,7 @@ export type JobRecord = {
   state: JobState
   createdAt: string
   finishedAt: string | null
+  hasFile: boolean
   client: JobClient
   detail: string | null
   attempt: number
@@ -120,6 +121,17 @@ export type JobRecord = {
   settings: Settings
 }
 export type JobHistory = { jobs: JobRecord[]; next: number | null }
+export type StoredFile = {
+  id: string
+  name: string
+  source: string
+  bytes: number
+  pages: number
+  createdAt: string
+} & ({ kind: "jobs"; state: JobState; settings: Settings } | { kind: "uploads"; expiresAt: string })
+export function canDeleteJobFile(state: JobState) {
+  return state === "completed" || state === "failed" || state === "cancelled"
+}
 export type Dashboard = {
   apiKeys: ApiKey[]
   codes: Code[]

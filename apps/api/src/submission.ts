@@ -31,6 +31,7 @@ export async function readPdf(data: Uint8Array) {
 type Submission = {
   selected: typeof printers.$inferSelect
   data: Uint8Array
+  fileName: string | null
   sha256: string
   pages: number
   settings: Settings

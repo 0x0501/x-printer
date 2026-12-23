@@ -362,6 +362,7 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
           "X-Print-Access": accessKey,
           "X-Printer-Id": printer.id,
           "X-Cap-Token": token,
+          "X-Print-File": encodeURIComponent(file.name),
           "X-Print-Settings": JSON.stringify(settings),
           "X-Print-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone,
           "Idempotency-Key": key

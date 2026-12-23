@@ -5,7 +5,7 @@ import { z } from "zod"
 import { createApiKey, listApiKeys, updateApiKey } from "@/api/api-keys"
 import { isAdmin, origin } from "@/api/auth"
 import { searchDiagnostics } from "@/api/diagnostics"
-import { codes, db, devices, jobs, printers as registry } from "@/api/db"
+import { codes, db, devices, printers as registry } from "@/api/db"
 import {
   changeKey,
   deviceChange,
@@ -17,7 +17,7 @@ import {
 } from "@/api/devices"
 import { HttpError, idSchema, json, ok } from "@/api/http"
 import { catalog, history, jobRecord, printQueue, resolve } from "@/api/queue"
-import { bucket } from "@/api/storage"
+import { deleteFile, listFiles, readFile } from "@/api/stored-files"
 import { disconnect, wake } from "@/api/websocket"
 
 const codeSchema = z
@@ -95,21 +95,15 @@ adminRoutes.get("/jobs", async context => {
 
 adminRoutes.get("/jobs/:id{[0-9A-F]{16}}", async context => json(await jobRecord(context.req.param("id"))))
 
-adminRoutes.get("/jobs/:id{[0-9A-F]{16}}/pdf", async context => {
-  const id = context.req.param("id")
-  const [job] = await db.select({ key: jobs.objectKey }).from(jobs).where(eq(jobs.id, id))
-  if (!job) throw new HttpError(404, "missing")
-  const file = bucket.file(job.key)
-  if (!(await file.exists())) throw new HttpError(404, "missing")
-  return new Response(file.stream(), {
-    headers: {
-      "Content-Type": "application/pdf",
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-      "X-Frame-Options": "DENY",
-      "Content-Disposition": `inline; filename="${id}.pdf"`
-    }
-  })
+adminRoutes.get("/storage", async () => json(await listFiles()))
+
+adminRoutes.get("/:kind{jobs|uploads}/:id/pdf", context =>
+  readFile(context.req.param(), context.req.query("download") === "1")
+)
+
+adminRoutes.delete("/:kind{jobs|uploads}/:id/pdf", async context => {
+  await deleteFile(context.req.param())
+  return ok()
 })
 
 adminRoutes.post("/devices", async context => {

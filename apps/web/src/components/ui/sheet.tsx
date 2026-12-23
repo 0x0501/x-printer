@@ -4,14 +4,23 @@ import { cn } from "@/lib/utils"
 
 export const SheetContainer = createContext<HTMLElement | null>(null)
 export const Sheet = SheetPrimitive.Root
+export const SheetTrigger = SheetPrimitive.Trigger
+export const SheetTitle = SheetPrimitive.Title
 export const SheetClose = SheetPrimitive.Close
 
-export function SheetContent({ inline, children, className, ...props }: ComponentProps<"div"> & { inline: boolean }) {
+type SheetContentProps = ComponentProps<"div"> &
+  ({ side: "left"; inline?: false } | { side?: "bottom"; inline: boolean })
+
+export function SheetContent({ side = "bottom", inline, children, className, ...props }: SheetContentProps) {
   const [host, setHost] = useState<HTMLDivElement | null>(null)
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   return (
     <div className="contents" ref={setHost}>
-      <SheetPrimitive.Portal container={host} keepMounted className="contents">
+      <SheetPrimitive.Portal
+        container={side === "bottom" ? host : undefined}
+        keepMounted={side === "bottom"}
+        className="contents"
+      >
         <SheetPrimitive.Backdrop data-slot="sheet-overlay" className="fixed inset-0 z-40 bg-(--scrim)" />
         <SheetPrimitive.Popup
           data-slot="sheet-content"
@@ -26,7 +35,8 @@ export function SheetContent({ inline, children, className, ...props }: Componen
           )}
           className={cn(
             "bg-background outline-none",
-            !inline && "fixed inset-x-0 bottom-0 z-50 rounded-t-lg shadow-modal",
+            !inline && "fixed z-50 shadow-modal",
+            side === "left" ? "inset-y-0 left-0" : !inline && "inset-x-0 bottom-0 rounded-t-lg",
             className
           )}
           {...props}

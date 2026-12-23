@@ -12,13 +12,13 @@ import { RowActions, type RowAction } from "@/features/admin/row-actions"
 
 const DocumentPreview = lazy(() => import("@/document"))
 
-function Preview({ job }: { job: JobRecord }) {
+export function PdfPreview({ path, name, settings }: { path: string; name: string; settings?: JobRecord["settings"] }) {
   const pdf = useQuery({
-    queryKey: ["admin", "pdf", job.id],
+    queryKey: ["admin", "pdf", path],
     queryFn: async ({ signal }) => {
-      const response = await fetch(`/api/admin/jobs/${job.id}/pdf`, { signal, cache: "no-store" })
+      const response = await fetch(path, { signal, cache: "no-store" })
       if (!response.ok) throw new Error("PDF unavailable")
-      return new File([await response.blob()], `${job.id}.pdf`, { type: "application/pdf" })
+      return new File([await response.blob()], name, { type: "application/pdf" })
     },
     gcTime: 0,
     staleTime: Infinity
@@ -30,8 +30,8 @@ function Preview({ job }: { job: JobRecord }) {
       <Suspense fallback={<Busy />}>
         <DocumentPreview
           file={pdf.data}
-          paper={job.settings.paper}
-          orientation={job.settings.orientation}
+          paper={settings?.paper ?? "A4"}
+          orientation={settings?.orientation ?? "portrait"}
           margin={0}
           onReady={() => {}}
           onError={() => {}}
@@ -42,7 +42,7 @@ function Preview({ job }: { job: JobRecord }) {
   )
 }
 
-function JobStatus({ job }: { job: JobRecord }) {
+export function JobStatus({ job }: { job: Pick<JobRecord, "state"> }) {
   const tone =
     job.state === "completed" ? "good" : job.state === "review" ? "warning" : job.state === "failed" ? "failed" : ""
   return <span className={`status ${tone}`}>{m[job.state]()}</span>
@@ -179,7 +179,12 @@ export function JobList({ jobs, actions }: { jobs: JobRecord[]; actions?: (job: 
                       name={job.id}
                       actions={[
                         { label: m.job_details(), icon: ListTree, run: () => inspect(job, "details") },
-                        { label: m.doc_preview(), icon: FileSearch, run: () => inspect(job, "pdf") },
+                        {
+                          label: job.hasFile ? m.doc_preview() : m.file_deleted(),
+                          icon: FileSearch,
+                          disabled: !job.hasFile,
+                          run: () => inspect(job, "pdf")
+                        },
                         ...(actions?.(job) ?? [])
                       ]}
                     />
@@ -204,7 +209,15 @@ export function JobList({ jobs, actions }: { jobs: JobRecord[]; actions?: (job: 
           <DialogTitle>{preview ? m.doc_preview() : m.job_details()}</DialogTitle>
           <DialogDescription className="-mt-3 font-mono">{inspection?.job.id}</DialogDescription>
           {inspection &&
-            (preview ? <Preview job={inspection.job} /> : <Details id={inspection.job.id} current={selected} />)}
+            (preview ? (
+              <PdfPreview
+                path={`/api/admin/jobs/${inspection.job.id}/pdf`}
+                name={`${inspection.job.id}.pdf`}
+                settings={inspection.job.settings}
+              />
+            ) : (
+              <Details id={inspection.job.id} current={selected} />
+            ))}
         </DialogContent>
       </Dialog>
     </>

@@ -1,19 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { Link } from "@tanstack/react-router"
-import {
-  Activity,
-  Check,
-  History,
-  KeyRound,
-  ListChecks,
-  LogOut,
-  Plus,
-  Printer,
-  QrCode,
-  RotateCcw,
-  Trash2,
-  X
-} from "lucide-react"
+import { Check, Plus, QrCode, RotateCcw, Trash2, X } from "lucide-react"
 import { useRef, useState } from "react"
 import type { Code, Dashboard } from "@x-printer/shared"
 import { ErrorText } from "@/components/shared"
@@ -24,11 +10,11 @@ import { ApiKeyForm, ApiKeys, type KeyEdit } from "@/features/admin/api-keys"
 import { Diagnostics } from "@/features/admin/diagnostics"
 import { JobList, PrintHistory } from "@/features/admin/jobs"
 import type { RowAction } from "@/features/admin/row-actions"
+import { AdminSidebar, sections, type Section } from "@/features/admin/sidebar"
 import { StationForm, Stations, type StationEdit } from "@/features/admin/stations"
+import { Storage } from "@/features/admin/storage"
 import { explain, post } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-
-export type Section = "codes" | "printers" | "queue" | "history" | "logs" | "keys"
 
 type Edit =
   | StationEdit
@@ -110,40 +96,12 @@ export default function AdminDashboard({
   }
   const { codes, printers, stations, jobs } = data
   const printerById = new Map(printers.map(printer => [printer.id, printer]))
-  const sections = [
-    { name: "codes", title: m.codes(), short: m.links_nav(), icon: QrCode },
-    { name: "printers", title: m.devices(), short: m.device_nav(), icon: Printer },
-    { name: "keys", title: m.api_keys(), short: m.keys_nav(), icon: KeyRound },
-    { name: "queue", title: m.queue(), short: m.queue_nav(), icon: ListChecks },
-    { name: "history", title: m.history(), short: m.history_nav(), icon: History },
-    { name: "logs", title: m.diagnostics(), short: m.logs_nav(), icon: Activity }
-  ] as const
   return (
     <div className="admin">
-      <aside className="admin-nav">
-        <nav aria-label={m.admin()}>
-          {sections.map(({ name, title, short, icon: Icon }) => (
-            <Link
-              key={name}
-              to="/admin"
-              search={name === "codes" ? {} : { section: name }}
-              activeOptions={{ exact: true }}
-              data-section={name}
-              aria-label={title}
-            >
-              <Icon size={16} />
-              <span className="nav-title">{title}</span>
-              <span className="nav-short">{short}</span>
-            </Link>
-          ))}
-        </nav>
-        <Button variant="ghost" label={m.signout()} caption onClick={() => logout().catch(setError)}>
-          <LogOut />
-        </Button>
-      </aside>
+      <AdminSidebar signOut={() => logout().catch(setError)} />
       <section className="admin-content" key={section}>
         <div className="admin-title">
-          <h1>{sections.find(item => item.name === section)?.title}</h1>
+          <h1>{sections.find(item => item.name === section)?.title()}</h1>
           {section === "codes" && (
             <Button
               ref={createButton}
@@ -211,6 +169,7 @@ export default function AdminDashboard({
         )}
         {section === "queue" && <JobList jobs={jobs} actions={jobActions} />}
         {section === "history" && <PrintHistory />}
+        {section === "storage" && <Storage />}
         {section === "logs" && <Diagnostics />}
       </section>
       <Dialog

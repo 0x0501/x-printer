@@ -116,10 +116,11 @@ export function printing(key: Grant, client: JobClient) {
         const target = await printerStatus(key, printer)
         const selected = await db.transaction(tx => destination(tx, target.id, settings))
         if (selected.name !== printer) throw new HttpError(409, "printer_changed")
-        const { data, pages } = await composeFiles(key, fileKeys, range, settings)
+        const { data, pages, fileName } = await composeFiles(key, fileKeys, range, settings)
         const job = await enqueue({
           request,
           data,
+          fileName,
           pages,
           settings,
           selected,

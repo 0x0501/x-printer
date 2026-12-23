@@ -8,7 +8,7 @@ import { allowTracking, canTrack, verifyCap } from "@/api/cap"
 import { codes, db, jobs } from "@/api/db"
 import { type ApiEnv, getOnly, HttpError, idSchema, json } from "@/api/http"
 import { destination, onlinePrinters, status } from "@/api/queue"
-import { maxPdf } from "@/api/storage"
+import { maxPdf, storedName } from "@/api/storage"
 import { checksum, enqueue, readPdf } from "@/api/submission"
 import { jobClient } from "@/api/visitor"
 
@@ -102,6 +102,7 @@ jobRoutes.post("/jobs", async context => {
   const result = await enqueue({
     selected,
     data,
+    fileName: storedName(request.headers.get("x-print-file")),
     sha256,
     submission,
     settings,

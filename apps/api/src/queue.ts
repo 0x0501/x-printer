@@ -52,6 +52,7 @@ const jobFields = {
   state: jobs.state,
   createdAt: jobs.createdAt,
   finishedAt: jobs.finishedAt,
+  hasFile: sql<boolean>`${jobs.fileDeletedAt} is null`,
   client: jobs.client,
   attempt: jobs.attempt,
   pages: jobs.pages,

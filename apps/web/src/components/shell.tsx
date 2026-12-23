@@ -8,10 +8,11 @@ import { m } from "@/paraglide/messages.js"
 
 export function Shell({ children }: { children: ReactNode }) {
   const path = useLocation({ select: location => location.pathname })
+  const adminSearch = useLocation({ select: location => (location.pathname === "/admin" ? location.searchStr : "") })
   const viewport = useRef<HTMLDivElement>(null)
   useEffect(() => {
     viewport.current?.scrollTo(0, 0)
-  }, [path])
+  }, [path, adminSearch])
   const [ready, setReady] = useState(false)
   useEffect(() => {
     const root = document.documentElement
@@ -35,6 +36,7 @@ export function Shell({ children }: { children: ReactNode }) {
     <Tooltip.Provider delayDuration={350}>
       <Boot ready={ready} inline={publicPage} />
       <header className="topbar">
+        {path === "/admin" && <div id="admin-menu" className="contents" />}
         <Link to="/" className="brand" aria-label="X Printer">
           <img src="/brand-mark.svg" width="20" height="20" alt="" />
           <span>X Printer</span>

@@ -62,6 +62,10 @@ export function explain(error: unknown) {
         return m.duplicate_device()
       case "device_busy":
         return m.device_busy()
+      case "file_busy":
+        return m.file_busy()
+      case "file_missing":
+        return m.file_missing()
       case "stale_device":
         return m.stale_device()
       case "missing":

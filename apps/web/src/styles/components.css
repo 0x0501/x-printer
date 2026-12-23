@@ -170,7 +170,7 @@ cap-widget {
     position: absolute;
     inset: calc(-1 * var(--button-inset));
   }
-  [data-slot="button"][data-size="sm"]:not(.admin-nav button)::after {
+  [data-slot="button"][data-size="sm"]::after {
     inset-inline: 0;
   }
   :is([data-slot="select-trigger"], [data-slot="date-trigger"]) {

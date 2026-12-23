@@ -51,6 +51,10 @@ test("admin middleware protects the dashboard, nested PDFs and mutations", async
   for (const [path, method] of [
     ["/admin", "GET"],
     ["/admin/diagnostics", "GET"],
+    ["/admin/storage", "GET"],
+    ["/admin/uploads/invalid/pdf", "GET"],
+    ["/admin/uploads/invalid/pdf", "DELETE"],
+    ["/admin/jobs/0123456789ABCDEF/pdf", "DELETE"],
     ["/admin/jobs/0123456789ABCDEF/pdf", "GET"],
     ["/admin/devices", "PATCH"],
     ["/admin/keys", "POST"],
@@ -61,6 +65,15 @@ test("admin middleware protects the dashboard, nested PDFs and mutations", async
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ error: "unauthorized" })
   }
+})
+
+test("stored PDFs use a safe leaf name for browser and API uploads", async () => {
+  const { pdfName, storedName } = await import("@/api/storage")
+  expect(storedName(encodeURIComponent("Café report.pdf"))).toBe("Café report.pdf")
+  expect(storedName("bad%")).toBeNull()
+  expect(pdfName("C:\\Users\\Example\\report.docx")).toBe("report.docx.pdf")
+  expect(pdfName("../photo.png")).toBe("photo.png.pdf")
+  expect(pdfName("\r\nmemo\u202e.PDF")).toBe("memo.pdf")
 })
 
 test("all external routes require a protocol-specific Bearer key before parsing", async () => {

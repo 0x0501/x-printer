@@ -119,6 +119,7 @@ export const uploads = pgTable(
   "api_uploads",
   {
     id: uuid().primaryKey(),
+    fileName: text("file_name"),
     apiKeyId: uuid("api_key_id")
       .notNull()
       .references(() => apiKeys.id),
@@ -142,6 +143,8 @@ export const jobs = pgTable(
     requestId: uuid("request_id"),
     requestHash: text("request_hash"),
     objectKey: text("object_key").notNull(),
+    fileName: text("file_name"),
+    fileDeletedAt: instant("file_deleted_at"),
     sha256: text().notNull(),
     settings: jsonb().$type<Settings>().notNull(),
     pages: integer().notNull(),
@@ -165,6 +168,7 @@ export const jobs = pgTable(
     foreignKey({ name: "print_jobs_access_fkey", columns: [table.access], foreignColumns: [codes.id] }),
     check("print_jobs_owner", sql`num_nonnulls(${table.access}, ${table.apiKeyId}) = 1`),
     unique("print_jobs_api_request_key").on(table.apiKeyId, table.requestId),
+    index("job_object_key").on(table.objectKey),
     index("api_job_history")
       .on(table.apiKeyId, table.seq)
       .where(sql`${table.apiKeyId} is not null`),

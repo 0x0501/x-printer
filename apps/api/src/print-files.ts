@@ -5,11 +5,11 @@ import { degrees, PDFDocument } from "pdf-lib"
 import { recheck, type Grant } from "@/api/api-keys"
 import { db, uploads } from "@/api/db"
 import { HttpError } from "@/api/http"
-import { bucket, maxPdf } from "@/api/storage"
+import { bucket, maxPdf, pdfName } from "@/api/storage"
 import { readPdf } from "@/api/submission"
 
 export type SourceFile = { name: string; data: Uint8Array }
-const uploadFile = (id: string) => bucket.file(`uploads/${id}.pdf`)
+export const uploadFile = (id: string) => bucket.file(`uploads/${id}.pdf`)
 
 export async function normalizeFile(data: Uint8Array) {
   if (data.length > maxPdf) throw new HttpError(413, "large")
@@ -39,7 +39,7 @@ export async function uploadFiles(key: Grant, files: SourceFile[]) {
   if (!files.length || files.length > 200) throw new HttpError(400, "invalid")
   if (files.some(file => !file.name.trim() || file.name.length > 255)) throw new HttpError(400, "invalid")
   if (files.reduce((size, file) => size + file.data.length, 0) > maxPdf) throw new HttpError(413, "large")
-  const pending: { id: string; apiKeyId: string; bytes: number; pages: number }[] = []
+  const pending: { id: string; apiKeyId: string; fileName: string | null; bytes: number; pages: number }[] = []
   let total = 0
   try {
     for (const file of files) {
@@ -47,7 +47,7 @@ export async function uploadFiles(key: Grant, files: SourceFile[]) {
       total += data.length
       if (total > maxPdf) throw new HttpError(413, "large")
       const id = crypto.randomUUID()
-      pending.push({ id, apiKeyId: key.id, pages, bytes: data.length })
+      pending.push({ id, apiKeyId: key.id, fileName: pdfName(file.name), pages, bytes: data.length })
       await uploadFile(id).write(data, { type: "application/pdf" })
     }
     const [created] = await db.transaction(async tx => {
@@ -146,5 +146,5 @@ export async function composeFiles(key: Grant, fileKeys: string[], range: string
   const data = await output.save().catch(() => {
     throw new HttpError(400, "pdf")
   })
-  return { data, pages: output.getPageCount() }
+  return { data, pages: output.getPageCount(), fileName: files.length === 1 ? files[0].fileName : null }
 }

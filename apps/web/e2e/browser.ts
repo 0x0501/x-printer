@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, readdir, rm } from "node:fs/promises"
+import { mkdir, readdir, rm, rmdir } from "node:fs/promises"
 import { networkInterfaces } from "node:os"
 import { resolve } from "node:path"
 import { Database } from "bun:sqlite"
@@ -19,7 +19,7 @@ import {
 } from "docx"
 import { PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib"
 import postgres from "postgres"
-import type { Access, JobHistory, JobRecord } from "@x-printer/shared"
+import type { Access, JobHistory, JobRecord, StoredFile } from "@x-printer/shared"
 import en from "@/web/messages/en.json"
 import { buildDesktop, desktop, folder, nativeExecutable } from "@/web/e2e/desktop"
 import { checkExternalPrinting } from "@/web/e2e/external"
@@ -30,10 +30,14 @@ import { fontCatalogue } from "@x-printer/api/fonts"
 
 const windowsQueues = process.argv.includes("--native")
 const externalOnly = process.argv.includes("--external")
+const storageOnly = process.argv.includes("--storage")
 const devicesOnly = process.argv.includes("--devices")
-const setupOnly = process.argv.includes("--setup") || externalOnly || devicesOnly
+const setupOnly = process.argv.includes("--setup") || externalOnly || devicesOnly || storageOnly
 await mkdir(folder, { recursive: true })
 const unique = `xp_test_${crypto.randomUUID().replaceAll("-", "")}`
+const downloadFolder = resolve(folder, unique)
+const downloadName = "Quarterly café report.pdf"
+if (storageOnly) await mkdir(downloadFolder)
 const dbUrl = new URL(databaseUrl)
 const endpoint = new URL(storageEndpoint)
 for (const host of [dbUrl.hostname, endpoint.hostname])
@@ -53,6 +57,7 @@ const env = {
   S3_PUBLIC_ENDPOINT: endpoint.origin,
   BETTER_AUTH_SECRET: crypto.randomUUID(),
   AGENT_BROWSER_SESSION: unique,
+  ...(storageOnly && { AGENT_BROWSER_DOWNLOAD_PATH: downloadFolder }),
   BEHIND_CADDY: "false"
 }
 if (externalOnly || (!setupOnly && !process.argv.includes("--editor"))) await buildDesktop()
@@ -107,8 +112,10 @@ function checkLayout(name: string) {
     evaluate(`(() => {
     const mark = document.querySelector('.brand img')
     const style = getComputedStyle(mark)
+    const trigger = document.querySelector('.admin-trigger')
+    const inset = trigger ? (innerWidth <= 680 ? 64 : 56) : (innerWidth <= 352 ? 12 : 16)
     return mark.src.endsWith('/brand-mark.svg') && mark.naturalWidth > 0 && mark.width === 20 && mark.height === 20
-      && mark.getBoundingClientRect().left === (innerWidth <= 352 ? 12 : 16)
+      && mark.getBoundingClientRect().left === inset
       && style.boxShadow === 'none' && style.borderWidth === '0px'
   })()`),
     `${name} has an incorrect brand mark or inset`
@@ -138,7 +145,11 @@ function checkLayout(name: string) {
   assert(
     evaluate(`(() => {
     const sidebar = document.querySelector('.admin-nav')
-    if (innerWidth <= 1080 || !sidebar) return true
+    if (!document.querySelector('.admin')) return true
+    const trigger = document.querySelector('.admin-trigger')
+    if (innerWidth <= 1080) return !!trigger && !document.querySelector('aside.admin-nav')
+      && !document.querySelector('.topbar nav').offsetWidth && !!document.querySelector('.brand span').offsetWidth
+    if (trigger || !sidebar) return false
     const brandLeft = document.querySelector('.brand span').getBoundingClientRect().left
     const aligned = Array.from(sidebar.querySelectorAll('nav a, button')).every(item => {
       const label = document.createRange()
@@ -419,7 +430,7 @@ async function checkTouch() {
     "Mobile brand link has a dead edge"
   )
   const theme = themeButtons()
-  for (const selector of [".admin-title button", codeMenu, theme.system]) {
+  for (const selector of [".admin-trigger", ".admin-title button", codeMenu, theme.system]) {
     assert(
       evaluate(`(() => {
       const button = document.querySelector('${selector}')
@@ -460,14 +471,34 @@ async function checkTouch() {
   await checkHistory()
   console.log("PASS touch emulation, button hit targets, menu and dialog")
 }
-function section(name: string) {
-  browser("click", `[data-section=${name}]`)
+function openAdminMenu() {
+  if (!evaluate("!!document.querySelector('.admin-trigger')")) return false
+  browser("click", ".admin-trigger")
+  browser("wait", ".admin-drawer[data-open]")
   assert.deepEqual(
     evaluate(
-      `Array.from(document.querySelectorAll('.admin-nav a[aria-current="page"]'), link => link.dataset.section)`
+      `Array.from(document.querySelectorAll('.admin-drawer [aria-current="page"]'), link => link.dataset.section)`
     ),
-    [name]
+    [evaluate("new URLSearchParams(location.search).get('section') || 'codes'")]
   )
+  return true
+}
+function section(name: string) {
+  const mobile = openAdminMenu()
+  browser("click", `[data-section=${name}]`)
+  assert.equal(evaluate("new URLSearchParams(location.search).get('section') || 'codes'"), name)
+  if (mobile) assert(!evaluate("!!document.querySelector('.admin-drawer[data-open]')"))
+  else
+    assert.deepEqual(
+      evaluate(
+        `Array.from(document.querySelectorAll('.admin-nav a[aria-current="page"]'), link => link.dataset.section)`
+      ),
+      [name]
+    )
+}
+function signOut() {
+  openAdminMenu()
+  click(en.signout)
 }
 async function until(condition: () => unknown, message: string, attempts = 60) {
   for (let tries = 0; tries < attempts; tries++) {
@@ -1174,7 +1205,7 @@ async function checkDeviceAccess() {
   await text(en.no_stations)
   assert.deepEqual(
     evaluate("Array.from(document.querySelectorAll('.admin-nav nav a'), item => item.dataset.section)"),
-    ["codes", "printers", "keys", "queue", "history", "logs"]
+    ["codes", "printers", "keys", "queue", "history", "storage", "logs"]
   )
   assert.equal(evaluate("location.search"), "?section=printers")
   const dialog = "[role=dialog]"
@@ -1397,6 +1428,8 @@ async function checkStationDeletion() {
   const printers = [...drivers(true), { name: "Private Windows queue", color: false, duplex: true }]
   const report = () => device("heartbeat", { deviceId: west, enabled: true, printers })
   assert((await report()).ok)
+  browser("tap", ".admin-trigger")
+  browser("wait", ".admin-drawer[data-open]")
   browser("tap", "[data-section=printers]")
   await until(
     () => evaluate(`!!document.querySelector('${row} + .printer-row.nested + .printer-row.nested')`),
@@ -1816,7 +1849,7 @@ async function signIn() {
   waitAction(en.new_code)
   browser("set", "viewport", "1280", "800")
   await configureRestrictedCode()
-  click(en.signout)
+  signOut()
   await text(en.signin)
   assert.equal((await fetch(`${origin}/api/admin`)).status, 401)
   return url as string
@@ -2178,7 +2211,7 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
     await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Retry did not close")
     assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, "queued")
   }
-  click(en.signout)
+  signOut()
   await text(en.signin)
   browser("open", previous)
   await lookupJob(new URL(previous).searchParams.get("id")!)
@@ -2901,7 +2934,7 @@ async function checkProtectedAccess(address: string, upstream: string, id: strin
   })
   assert.equal(independent.status, 403)
   assert.equal((await independent.json()).error, "captcha")
-  click(en.signout)
+  signOut()
   await text(en.signin)
   console.log("PASS login verification, credential retry, IP throttling behind Worker and independent sign-out")
 }
@@ -2977,7 +3010,8 @@ async function checkEdge() {
     browser("click", ".send button")
     await until(() => evaluate("!!document.querySelector('.result strong')"), "Missing Edge job")
     const id = evaluate("document.querySelector('.result strong').innerText")
-    const [row] = await database`SELECT settings, client FROM print_jobs WHERE id=${id}`
+    const [row] = await database`SELECT settings, client, file_name FROM print_jobs WHERE id=${id}`
+    assert.equal(row.file_name, "test.docx.pdf")
     assert(row.settings.color && row.settings.duplex && row.settings.copies === 2)
     assert.equal(row.client.ip, "203.0.113.19")
     assert.equal(row.client.region, "TW / Taipei")
@@ -3102,10 +3136,264 @@ function checkKeyTab(protocol: "MCP" | "HTTP") {
   )
 }
 
-async function checkApiKeys() {
-  const create = (path: string, data: object) =>
-    evaluate(`fetch('/api/admin/${path}', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+const create = (path: string, data: object) =>
+  evaluate(`fetch('/api/admin/${path}', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(${JSON.stringify(data)}) }).then(response => response.json())`)
+
+async function checkMobileNavigation() {
+  browser("set", "viewport", "360", "780")
+  assert(openAdminMenu())
+  checkLayout("admin-drawer")
+  assert.deepEqual(
+    evaluate(`Array.from(document.querySelectorAll('.admin-drawer a'), link => link.innerText.trim())`),
+    [en.codes, en.devices, en.api_keys, en.queue, en.history, en.storage, en.diagnostics, en.home, en.track]
+  )
+  assert(evaluate("Array.from(document.querySelectorAll('.admin-drawer a')).every(link => link.offsetHeight >= 44)"))
+  browser("press", "Escape")
+  await until(() => evaluate("document.activeElement.matches('.admin-trigger')"), "Menu did not restore focus")
+  section("history")
+  await text(en.history)
+  section("storage")
+  await text(en.storage_used)
+  browser("set", "viewport", "680", "320")
+  assert(openAdminMenu())
+  checkLayout("admin-drawer-landscape")
+  assert(
+    evaluate(`(() => {
+      const link = document.querySelector('.admin-drawer a[href="/jobs"]')
+      link.scrollIntoView({ block: 'end' })
+      const bounds = link.getBoundingClientRect()
+      const footer = document.querySelector('.admin-drawer button[aria-label="${en.signout}"]')
+      return bounds.top >= 48 && bounds.bottom <= footer.getBoundingClientRect().top
+        && footer.getBoundingClientRect().bottom <= innerHeight
+    })()`),
+    "Landscape menu cannot scroll to its last link above sign-out"
+  )
+  browser("click", `[aria-label="${en.doc_close}"]`)
+  await until(() => evaluate("!document.querySelector('.admin-drawer')"), "Close button did not dismiss menu")
+  browser("set", "viewport", "1080", "720")
+  assert(openAdminMenu())
+  browser("set", "viewport", "1081", "720")
+  browser("wait", "aside.admin-nav")
+  checkLayout("admin-sidebar")
+  assert(!evaluate("!!document.querySelector('.admin-drawer, [data-slot=sheet-overlay]')"))
+  browser("set", "viewport", "320", "640")
+  signOut()
+  await text(en.signin)
+  assert(!evaluate("!!document.querySelector('.admin-trigger')"))
+  browser("set", "device", "iPhone 14")
+  browser("open", origin + "/admin")
+  await text(en.signin)
+  await submitLogin(true)
+  browser("wait", ".admin-trigger")
+  browser("tap", ".admin-trigger")
+  browser("wait", ".admin-drawer[data-open]")
+  browser("tap", "[data-section=storage]")
+  await text(en.storage_used)
+  browser("tap", "[data-file]:first-child [aria-haspopup=menu]")
+  browser("wait", "[role=menu][data-state=open]")
+  browser("tap", "[role=menuitem][data-variant=destructive]")
+  await text(en.file_delete_upload)
+  browser("tap", `[role=dialog] [aria-label="${en.cancel}"]`)
+  await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Touch cancellation failed")
+  browser("tap", ".admin-trigger")
+  browser("wait", ".admin-drawer[data-open]")
+  browser("tap", '.admin-drawer a[href="/jobs"]')
+  browser("wait", ".query input[name=job]")
+  assert(!evaluate("!!document.querySelector('.admin-trigger, .admin-drawer')"))
+  assert(evaluate("!!document.querySelector('.topbar nav').offsetWidth"))
+  console.log("PASS mobile sidebar, touch navigation, focus, landscape scrolling, desktop resize and sign-out")
+}
+
+async function checkStorage() {
+  const inventory = (): StoredFile[] => evaluate("fetch('/api/admin/storage').then(response => response.json())")
+  const row = (id: string) => `[data-file="${id}"]`
+  const trigger = (id: string) => `${row(id)} [aria-haspopup=menu]`
+  const openFileMenu = (id: string) => openMenu(trigger(id), [en.doc_preview, en.download, en.file_delete])
+  const count = () => evaluate("document.querySelectorAll('[data-file]').length")
+  const close = () => until(() => evaluate("!document.querySelector('[role=dialog]')"), "Dialog did not close")
+  const printer = "Front desk"
+  const station = create("devices", { remark: printer })
+  tokens.set(unique, station.token)
+  assert((await publish(unique, true)).ok)
+  await database`UPDATE printers SET enabled=true, timeout_seconds=3600`
+  const { token } = create("keys", {
+    protocol: "http",
+    name: "Office",
+    printerIds: null,
+    enabled: true,
+    expiresAt: null,
+    startsAt: new Date().toISOString()
+  })
+  const rest = (path: string, body: object) =>
+    fetch(`${origin}/api/v1/${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    })
+  section("storage")
+  await text(en.storage_empty)
+  assert.deepEqual(inventory(), [])
+  const pdf = await PDFDocument.create()
+  pdf.addPage().drawText("Printer storage check", { x: 48, y: 720 })
+  const bytes = await pdf.save()
+  const data = Buffer.from(bytes).toString("base64")
+  const upload = await rest("files", {
+    files: [
+      { name: downloadName, data },
+      { name: "Office floor plan.pdf", data }
+    ]
+  })
+  assert.equal(upload.status, 201)
+  const [source, second] = (await upload.json()).files
+  const submission = { printer, fileKeys: [source.key] }
+  const job = await rest("jobs", submission)
+  assert.equal(job.status, 201)
+  const { id } = await job.json()
+  const [{ object_key: key }] = await database`SELECT object_key FROM print_jobs WHERE id=${id}`
+  const jobBytes = (await storage.file(key).stat()).size
+  const adminFile = `/api/admin/jobs/${id}/pdf`
+  const sourcePath = `/api/admin/uploads/${source.key}/pdf`
+  for (const path of ["/api/admin/storage", adminFile, sourcePath]) {
+    assert.equal((await fetch(origin + path)).status, 401)
+    assert.equal((await fetch(origin + path, { method: "DELETE" })).status, 401)
+  }
+  click(en.refresh)
+  browser("wait", row(id))
+  assert.equal(count(), 3)
+  assert.equal(evaluate(`document.querySelector('${row(id)} td:first-child p').innerText`), id)
+  assert(
+    evaluate(
+      "Array.from(document.querySelectorAll('[data-file]')).every(row => row.querySelectorAll('button, a').length === 1)"
+    )
+  )
+  openFileMenu(id)
+  assert(evaluate("document.querySelector('[role=menuitem]:last-child').matches('[aria-disabled=true]')"))
+  checkLayout("storage-menu-locked")
+  await dismissMenu()
+  assert.equal(evaluate(`fetch('${adminFile}', { method: 'DELETE' }).then(response => response.status)`), 409)
+  const files = inventory()
+  assert.equal(
+    files.reduce((sum, file) => sum + file.bytes, 0),
+    bytes.length * 2 + jobBytes
+  )
+  assert.equal(files.find(file => file.id === id)?.bytes, jobBytes)
+  assert(!JSON.stringify(files).includes(key))
+  const total = () => evaluate("document.querySelector('.storage-usage strong').title")
+  assert.equal(total(), `${(bytes.length * 2 + jobBytes).toLocaleString("en")} B`)
+  checkLayout("storage")
+  for (const width of [961, 821, 681, 430, 360, 320]) {
+    browser("set", "viewport", String(width), "800")
+    checkLayout(`storage-${width}`)
+  }
+  browser("set", "media", "dark")
+  await checkTheme("dark")
+  checkLayout("storage-dark")
+  assert(openAdminMenu())
+  checkLayout("admin-drawer-dark")
+  browser("press", "Escape")
+  await until(() => evaluate("!document.querySelector('.admin-drawer')"), "Menu did not close")
+  openFileMenu(source.key)
+  checkLayout("storage-menu-mobile")
+  click(en.doc_preview)
+  browser("wait", ".job-preview canvas")
+  checkLayout("storage-preview-mobile")
+  browser("click", "[data-slot=dialog-close]")
+  await close()
+  assert(evaluate(`document.activeElement.matches('${trigger(source.key)}')`))
+  browser("set", "media", "light")
+  browser("set", "viewport", "1280", "800")
+  const search = ".storage-filters input"
+  browser("fill", search, "QUARTERLY")
+  assert.equal(count(), 2)
+  chooseOption(`[aria-label="${en.storage_kind}"]`, "uploads")
+  assert.equal(count(), 1)
+  browser("wait", row(source.key))
+  browser("fill", search, id)
+  await text(en.storage_no_matches)
+  click(en.storage_reset)
+  assert.equal(count(), 3)
+  browser("fill", search, id.toLowerCase())
+  assert.equal(count(), 1)
+  openFileMenu(id)
+  click(en.doc_preview)
+  browser("wait", ".job-preview canvas")
+  checkLayout("storage-preview")
+  browser("press", "Escape")
+  await close()
+  browser("focus", search)
+  browser("press", "Control+a")
+  browser("press", "Backspace")
+  assert.equal(count(), 3)
+  chooseOption(`[aria-label="${en.storage_sort}"]`, "largest")
+  assert.equal(evaluate("document.querySelector('[data-file]').dataset.file"), id)
+  openFileMenu(source.key)
+  checkLayout("storage-menu")
+  browser("click", "[role=menu] a[download]")
+  await menuClosed()
+  const downloaded = Bun.file(resolve(downloadFolder, downloadName))
+  for (let attempt = 0; attempt < 50 && !(await downloaded.exists()); attempt++) await Bun.sleep(100)
+  assert.deepEqual(await readdir(downloadFolder), [downloadName])
+  assert.deepEqual(new Uint8Array(await downloaded.arrayBuffer()), bytes)
+  const begin = (file: string) => {
+    openFileMenu(file)
+    browser("click", "[role=menuitem][data-variant=destructive]")
+  }
+  const confirm = async (file: string) => {
+    browser("click", "[role=dialog] [data-variant=destructive]")
+    await close()
+    await until(() => evaluate(`document.querySelector('${row(file)}') === null`), "File still listed")
+  }
+  begin(source.key)
+  await text(en.file_delete_upload)
+  checkLayout("storage-confirm")
+  click(en.cancel)
+  await close()
+  assert(evaluate(`document.activeElement.matches('${trigger(source.key)}')`))
+  assert.equal(count(), 3)
+  begin(source.key)
+  await confirm(source.key)
+  assert.equal(total(), `${(bytes.length + jobBytes).toLocaleString("en")} B`)
+  assert(!(await storage.file(`uploads/${source.key}.pdf`).exists()))
+  assert.equal((await rest("jobs", submission)).status, 404)
+  assert(await storage.file(key).exists())
+  assert.equal(evaluate(`fetch('${sourcePath}').then(response => response.status)`), 404)
+  const { job: claimed } = await (await requestClaim(unique)).json()
+  assert.equal(claimed.id, id)
+  for (const state of ["leased", "printing", "review", "completed"]) {
+    if (state !== "leased") assert((await device("event", { deviceId: unique, id, lease: claimed.lease, state })).ok)
+    if (state !== "completed")
+      assert.equal(evaluate(`fetch('${adminFile}', { method: 'DELETE' }).then(response => response.status)`), 409)
+  }
+  click(en.refresh)
+  await text(en.completed)
+  begin(id)
+  await text(en.file_delete_job)
+  await confirm(id)
+  assert(!(await storage.file(key).exists()))
+  assert.equal(evaluate(`fetch('${adminFile}').then(response => response.status)`), 404)
+  assert.equal(inventory()[0].id, second.key)
+  section("history")
+  await text(id)
+  await text(en.completed)
+  browser("wait", `[data-job="${id}"] [aria-label="${en.file_deleted}"]:disabled`)
+  const bulk = await rest("files", {
+    files: Array.from({ length: 25 }, (_, index) => ({ name: `Sheet ${index}.pdf`, data }))
+  })
+  assert.equal(bulk.status, 201)
+  section("storage")
+  await text("1–25 of 26")
+  assert.equal(count(), 25)
+  click(en.next_page)
+  assert.equal(count(), 1)
+  browser("wait", row(second.key))
+  console.log(
+    "PASS RustFS usage, search, filters, sorting, pagination, mobile and desktop preview, download, deletion and history"
+  )
+  await checkMobileNavigation()
+}
+
+async function checkApiKeys() {
   const allowAll = "fieldset > div > label [role=checkbox]"
   const firstPrinter = "fieldset [data-slot=scroll-area] label:first-child [role=checkbox]"
   const secondPrinter = "fieldset [data-slot=scroll-area] label:nth-child(2) [role=checkbox]"
@@ -3274,7 +3562,11 @@ async function checkApiKeys() {
   await text(en.api_key_empty.replace("{protocol}", "MCP"))
   assert.equal((await probe()).status, 401)
   console.log("PASS MCP and HTTP tabs, admin key creation, isolation, time windows, editing, revocation and deletion")
-  click(en.signout)
+  section("storage")
+  for (const printId of printIds) browser("wait", `[data-file="${printId}"]`)
+  await text("MCP · Front desk")
+  checkLayout("storage-external")
+  signOut()
   await text(en.signin)
   for (const printId of printIds) {
     assert.equal((await fetch(`${origin}/api/jobs/${printId}`)).status, 403)
@@ -3316,6 +3608,7 @@ try {
     waitAction(en.new_code)
     console.log("PASS login after setup")
     if (externalOnly) await checkApiKeys()
+    if (storageOnly) await checkStorage()
     if (devicesOnly) await checkDeviceAccess()
   } else if (process.argv.includes("--edge") || process.argv.includes("--access")) {
     await checkEdge()
@@ -3357,5 +3650,9 @@ try {
     await database.end()
     await admin`DROP DATABASE ${admin(unique)} WITH (FORCE)`
     await admin.end()
+  }
+  if (storageOnly) {
+    await rm(resolve(downloadFolder, downloadName), { force: true })
+    await rmdir(downloadFolder)
   }
 }
