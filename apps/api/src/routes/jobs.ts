@@ -60,9 +60,9 @@ jobRoutes.get("/submission", getOnly, async context => {
 jobRoutes.get("/jobs/:id", getOnly, async context => {
   const id = idSchema.parse(context.req.param("id"))
   const trackingToken = context.req.header("x-job-token")
-  if (trackingToken && canTrack(id, trackingToken)) return json({ ...(await status(id)), trackingToken })
+  if (trackingToken && canTrack(id, trackingToken)) return json({ ...(await status(id, "public")), trackingToken })
   if (!(await verifyCap(context.req.header("x-cap-token") ?? ""))) throw new HttpError(403, "captcha")
-  const job = await status(id)
+  const job = await status(id, "public")
   return json({ ...job, ...(await allowTracking(id)) })
 })
 

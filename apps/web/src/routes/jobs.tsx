@@ -140,7 +140,9 @@ function JobLookup({ id }: { id: string }) {
   })
   const verified = current && !!data && !needsVerification(error)
   const job = verified && "state" in data ? data : undefined
-  const message = failure ?? (current ? error : undefined)
+  const lookupError = failure ?? (current ? error : undefined)
+  const invalid = value && !valid && (jobId.length >= 16 || value === id)
+  const message = invalid ? m.no_job() : lookupError ? explain(lookupError) : undefined
 
   async function lookup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -186,19 +188,21 @@ function JobLookup({ id }: { id: string }) {
               }}
             />
             {!verified && <Verification key={challenge} onToken={setToken} />}
-            {value && !valid && (jobId.length >= 16 || value === id) && <ErrorText text={m.no_job()} />}
-            <Button
-              type="submit"
-              className="justify-self-end"
-              caption={!verified}
-              size="icon"
-              label={m.check()}
-              disabled={!valid || waiting || (verified ? isFetching : !token)}
-            >
-              <Search />
-            </Button>
+            <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+              {!verified && <ErrorText text={message} />}
+              <Button
+                type="submit"
+                className="ml-auto"
+                caption={!verified}
+                size="icon"
+                label={m.check()}
+                disabled={!valid || waiting || (verified ? isFetching : !token)}
+              >
+                <Search />
+              </Button>
+            </div>
           </div>
-          <ErrorText text={message ? explain(message) : undefined} />
+          {verified && <ErrorText text={message} />}
         </form>
         {!id && last && (
           <div className="panel-footer">

@@ -21,7 +21,9 @@ In **Printer setup**, choose **Add device**, enter a label and click **Add**. Op
 
 Each station has an independent key. Use its **…** menu to disable printing, regenerate the key, revoke access or delete the printer. Disabling preserves the key. Deletion retires the station and all its queues after outstanding jobs are resolved. Historical jobs remain accessible.
 
-**Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview the submitted PDF in either view. Public job lookup never returns visitor metadata or file access.
+**Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview the submitted PDF in either view.
+
+**Track job** accepts job numbers from print links, MCP and REST. Anyone with the job number who completes verification can see the status, queue position, printer name, page and copy counts and submission time. Public lookup never returns visitor metadata, API key details or file access.
 
 If a submission loses its response, reopen the same print link in the same browser. The browser saves a pending request ID before uploading and checks it against the server after reconnecting. The recovery screen offers the existing job and an explicit option to start another job. The pending record contains no document or print link. Clearing site data or switching browsers loses that record. Check the original job before submitting again.
 

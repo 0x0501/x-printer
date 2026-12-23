@@ -384,8 +384,8 @@ function apiJobAccess(key: Grant) {
   return and(eq(jobs.apiKeyId, key.id), allowedPrinter(jobs.target, key.printerIds))
 }
 
-function ownedJob(id: string, key?: Grant) {
-  return and(eq(jobs.id, id), key ? apiJobAccess(key) : isNull(jobs.apiKeyId))
+function ownedJob(id: string, key: Grant) {
+  return and(eq(jobs.id, id), apiJobAccess(key))
 }
 
 export async function previousPrint(key: Grant, request: { requestId: string; requestHash: string }) {
@@ -434,8 +434,9 @@ export async function cancelJob(tx: Transaction, id: string, key: Grant) {
   return { deviceId: null, state: current.state }
 }
 
-export async function status(id: string, key?: Grant) {
-  const [job] = await db.select().from(jobs).where(ownedJob(id, key))
+export async function status(id: string, access: Grant | "public") {
+  const filter = access === "public" ? eq(jobs.id, id) : ownedJob(id, access)
+  const [job] = await db.select().from(jobs).where(filter)
   if (!job) throw new HttpError(404, "missing")
   let ahead = 0
   if (!job.finishedAt) {

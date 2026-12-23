@@ -2832,7 +2832,18 @@ async function checkProtectedAccess(address: string, upstream: string, id: strin
   browser("click", ".query button[type=submit]")
   await text(en.no_job)
   assert(evaluate("document.querySelector('.query button[type=submit]').disabled"))
+  const errorLayout = () =>
+    evaluate(`(() => {
+      const error = document.querySelector('.entry-form [role=alert]').getBoundingClientRect()
+      const button = document.querySelector('.query button[type=submit]').getBoundingClientRect()
+      const aligned = Math.abs(error.y + error.height / 2 - button.y - button.height / 2) < 1
+      return { aligned, separated: error.right <= button.left || error.bottom <= button.top || button.bottom <= error.top }
+    })()`)
+  assert.deepEqual(errorLayout(), { aligned: true, separated: true })
+  checkLayout("jobs-not-found")
   browser("set", "viewport", "360", "780")
+  assert.deepEqual(errorLayout(), { aligned: false, separated: true })
+  checkLayout("jobs-not-found-mobile")
   browser("open", `${address}/jobs`)
   browser("wait", ".entry .continue")
   checkLayout("jobs-mobile")
@@ -3263,6 +3274,15 @@ async function checkApiKeys() {
   await text(en.api_key_empty.replace("{protocol}", "MCP"))
   assert.equal((await probe()).status, 401)
   console.log("PASS MCP and HTTP tabs, admin key creation, isolation, time windows, editing, revocation and deletion")
+  click(en.signout)
+  await text(en.signin)
+  for (const printId of printIds) {
+    assert.equal((await fetch(`${origin}/api/jobs/${printId}`)).status, 403)
+    browser("open", `${origin}/jobs?id=${printId}`)
+    await lookupJob(printId)
+    await text(en.completed)
+  }
+  console.log("PASS public tracking of completed HTTP and MCP jobs after verification")
 }
 
 function launchTestServer() {
