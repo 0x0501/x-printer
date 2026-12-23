@@ -133,10 +133,17 @@ export async function checkExternalPrinting(
     files: [{ name: "test.pdf", data: Buffer.from(bytes).toString("base64") }]
   })
   assert.equal(ownUpload.status, 201)
-  const ownJob = await post("v1/jobs", tokens.other, {
-    printer: "Private",
-    fileKeys: [(await ownUpload.json()).files[0].key]
-  })
+  const httpRequestId = crypto.randomUUID()
+  const retryHeaders = { "Idempotency-Key": httpRequestId }
+  const ownJob = await post(
+    "v1/jobs",
+    tokens.other,
+    {
+      printer: "Private",
+      fileKeys: [(await ownUpload.json()).files[0].key]
+    },
+    retryHeaders
+  )
   assert.equal(ownJob.status, 201)
   const ownPath = `jobs/${(await ownJob.json()).id}`
   assert.equal((await (await rest(ownPath, tokens.other)).json()).destination, "Private")
@@ -146,16 +153,41 @@ export async function checkExternalPrinting(
   assert.deepEqual(await missingPrinter.json(), { error: "invalid" })
   assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer: "Private" })).status, 404)
   assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer, range: "4" })).status, 400)
-  const created = await post("v1/jobs", tokens.http, {
+  const historyPath = `jobs?requestId=${httpRequestId}`
+  assert.deepEqual(await (await rest(historyPath)).json(), { jobs: [] })
+  for (const query of ["requestId=bad", "limit=51", "limit=0", "limit=1.5", "unknown=1"]) {
+    assert.equal((await rest(`jobs?${query}`)).status, 400)
+  }
+  const input = {
     fileKeys,
     printer,
     copies: 3,
     range: "2-3",
     paper: "A5",
     orientation: "portrait"
-  })
-  assert.equal(created.status, 201)
-  const { id } = await created.json()
+  }
+  assert.equal((await post("v1/jobs", tokens.http, input, { "Idempotency-Key": "bad" })).status, 400)
+  const created = await Promise.all(
+    Array.from({ length: 10 }, (_, index) =>
+      post("v1/jobs", tokens.http, input, {
+        "Idempotency-Key": index % 2 ? httpRequestId.toUpperCase() : httpRequestId
+      })
+    )
+  )
+  for (const response of created) assert.equal(response.status, 201)
+  await created[0].body?.cancel()
+  const { jobs } = await (await rest(historyPath)).json()
+  assert.equal(jobs.length, 1)
+  const { id } = jobs[0]
+  assert.equal(jobs[0].requestId, httpRequestId)
+  for (const response of created.slice(1)) assert.deepEqual(await response.json(), { id })
+  const conflict = await post("v1/jobs", tokens.http, { ...input, copies: 2 }, retryHeaders)
+  assert.equal(conflict.status, 409)
+  assert.deepEqual(await conflict.json(), { error: "submission_conflict" })
+  const other = await (await rest(historyPath, tokens.other)).json()
+  assert.equal(other.jobs.length, 1)
+  assert.equal(ownPath, `jobs/${other.jobs[0].id}`)
+  assert.notEqual(other.jobs[0].id, id)
   const path = `jobs/${id}`
   const job = await (await rest(path)).json()
   assert.equal(job.pages, 2)
@@ -167,6 +199,7 @@ export async function checkExternalPrinting(
   const [{ api_key_id: keyId, target }] = await database`SELECT api_key_id, target FROM print_jobs WHERE id=${id}`
   await database`UPDATE api_keys SET printer_ids=ARRAY(SELECT id FROM printers WHERE name='Private') WHERE id=${keyId}`
   assert.equal((await rest(path)).status, 404)
+  assert.deepEqual(await (await rest(historyPath)).json(), { jobs: [] })
   assert.equal((await rest(path, tokens.http, "DELETE")).status, 404)
   await database`UPDATE api_keys SET printer_ids=ARRAY[${target}::uuid] WHERE id=${keyId}`
   const [row] = await database`SELECT object_key FROM print_jobs WHERE id=${id}`
@@ -176,9 +209,15 @@ export async function checkExternalPrinting(
   const device = (method: string, data: object) =>
     post(`device/${method}`, tokens.device, { deviceId: tokens.deviceId, ...data })
   const claim = async () => (await (await device("claim", { printers: [tokens.simulatorName] })).json()).job
-  const leased = await claim()
+  const claims = await Promise.all(Array.from({ length: 10 }, claim))
+  const [leased] = claims.filter(Boolean)
+  assert.equal(claims.filter(Boolean).length, 1)
   assert.equal(leased.id, id)
-  assert.equal((await (await rest(path, tokens.http, "DELETE")).json()).cancelled, true)
+  const cancellations = await Promise.all(Array.from({ length: 10 }, () => rest(path, tokens.http, "DELETE")))
+  for (const response of cancellations)
+    assert.deepEqual(await response.json(), { id, cancelled: true, state: "cancelled" })
+  assert.deepEqual(await (await post("v1/jobs", tokens.http, input, retryHeaders)).json(), { id })
+  assert.equal((await (await rest(historyPath)).json()).jobs[0].state, "cancelled")
   assert.equal((await device("event", { id, lease: leased.lease, state: "printing" })).status, 409)
   const saved = await call("upload_files", {
     files: [
@@ -255,7 +294,10 @@ export async function checkExternalPrinting(
   const cancelled = (await call("get_print_progress", waiting)).structuredContent
   assert.equal(cancelled.state, "cancelled")
   assert.equal(cancelled.ahead, 0)
-  assert((await device("event", { ...event, state: "completed" })).ok)
+  const receipts = await Promise.all(
+    Array.from({ length: 10 }, () => device("event", { ...event, state: "completed" }))
+  )
+  for (const receipt of receipts) assert(receipt.ok)
   assert.equal((await call("get_print_progress", next)).structuredContent.state, "completed")
   assert.deepEqual((await call("print_files", { ...concurrent, copies: 1 })).structuredContent, next)
   assert.equal(await claim(), null)

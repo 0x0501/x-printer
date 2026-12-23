@@ -208,7 +208,7 @@ func (station *station) drain(ctx context.Context, server *api, busy map[string]
 		if entry.state == "submitting" || entry.state == "submitted" {
 			spoolID, state := entry.match(spoolJobs(entry.printer))
 			if spoolID != "" && entry.spoolID == "" {
-				run := execution{station.local, server, entry.lease}
+				run := execution{local: station.local, server: server, lease: entry.lease}
 				if err := run.submitted(spoolID); err != nil {
 					return err
 				}
@@ -312,6 +312,7 @@ func (station *station) execute(ctx context.Context, server *api, item *job, dev
 	defer renewing.Wait()
 	defer stop()
 	plan, pdf, err := prepare(work, server, item, devices)
+	run := execution{local: station.local, server: server, lease: item.lease}
 	stage := "download"
 	if err == nil && (ctx.Err() != nil || work.Err() != nil) {
 		err = errors.New("station stopped or lease expired")
@@ -340,8 +341,12 @@ func (station *station) execute(ctx context.Context, server *api, item *job, dev
 			err = errors.New("local storage unavailable")
 		}
 		if err == nil {
-			run := &execution{station.local, server, item.lease}
 			if err := run.submitting(); err != nil {
+				if errors.Is(err, errAlreadyExecuted) {
+					message.State, message.Detail = review, "reconciliation"
+					server.note("reconciliation", item.ID, nil)
+					return station.deliver(ctx, server, message)
+				}
 				server.note("storage", item.ID, err)
 				return err
 			}
@@ -350,7 +355,7 @@ func (station *station) execute(ctx context.Context, server *api, item *job, dev
 			station.history(item.ID, "Printing")
 			station.activity(notice{key: "Printing", job: item.ID, detail: item.Printer})
 			printCtx, finish := context.WithTimeout(work, 5*time.Minute)
-			err = station.system.print(printCtx, item.ID, pdf, plan, run)
+			err = station.system.print(printCtx, item.ID, pdf, plan, &run)
 			finish()
 		}
 	}
@@ -358,6 +363,10 @@ func (station *station) execute(ctx context.Context, server *api, item *job, dev
 	if err != nil {
 		var fault printerFault
 		switch {
+		case run.handedOff:
+			// Windows may already have printed some pages, even for a recoverable printer fault.
+			message.State, message.Detail = review, "reconciliation"
+			server.note("reconciliation", item.ID, err)
 		case errors.As(err, &fault):
 			message.State, message.Detail = blocked, string(fault)
 		case errors.Is(err, errInvalidPDF):

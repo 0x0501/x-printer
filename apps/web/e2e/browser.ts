@@ -20,7 +20,6 @@ import {
 import { PDFDict, PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib"
 import postgres from "postgres"
 import type { Access, JobHistory, JobRecord } from "@x-printer/shared"
-import zh from "@/web/messages/zh.json"
 import en from "@/web/messages/en.json"
 import { buildDesktop, desktop, folder, nativeExecutable } from "@/web/e2e/desktop"
 import { checkExternalPrinting } from "@/web/e2e/external"
@@ -210,32 +209,6 @@ function checkLayout(name: string) {
   shot(name)
 }
 
-function openPreference(label: string, options: string[], checked: string) {
-  click(label)
-  browser("wait", "[role=menuitemradio]")
-  assert.deepEqual(
-    evaluate(`Array.from(document.querySelectorAll('[role=menuitemradio]'), item =>
-    item.offsetHeight >= (innerWidth <= 680 ? 44 : 32) && item.innerText.trim())`),
-    options
-  )
-  assert.deepEqual(
-    evaluate(`Array.from(document.querySelectorAll('[role=menuitemradio][aria-checked=true]'), item =>
-    !!item.querySelector('.lucide-check') && item.innerText.trim())`),
-    [checked]
-  )
-}
-async function changeLanguage(next: "en" | "zh") {
-  const from = next === "en" ? zh : en
-  const to = next === "en" ? en : zh
-  openPreference(from.language, [zh.language_name, en.language_name], from.language_name)
-  click(to.language_name)
-  await menuClosed()
-  await until(
-    () => evaluate("document.documentElement.lang") === (next === "zh" ? "zh-CN" : "en"),
-    "Language was not applied"
-  )
-  waitAction(to.language)
-}
 async function checkTheme(mode: "light" | "dark") {
   await until(
     () => evaluate("getComputedStyle(document.documentElement).colorScheme") === mode,
@@ -250,17 +223,17 @@ async function checkTheme(mode: "light" | "dark") {
     mode === "dark" ? "rgb(237, 237, 237)" : "rgb(23, 23, 23)"
   )
 }
-function themeButtons(labels: typeof zh) {
+function themeButtons() {
   const button = (current: string, next: string) =>
-    `.tools button[aria-label="${labels.theme.replace("{current}", current).replace("{next}", next)}"]`
+    `.tools button[aria-label="${en.theme.replace("{current}", current).replace("{next}", next)}"]`
   return {
-    system: button(labels.theme_system, labels.theme_light),
-    light: button(labels.theme_light, labels.theme_dark),
-    dark: button(labels.theme_dark, labels.theme_system)
+    system: button(en.theme_system, en.theme_light),
+    light: button(en.theme_light, en.theme_dark),
+    dark: button(en.theme_dark, en.theme_system)
   }
 }
 async function checkPreferences() {
-  const theme = themeButtons(zh)
+  const theme = themeButtons()
   browser("set", "media", "dark")
   await checkTheme("dark")
   browser("wait", `${theme.system}:not([aria-haspopup]) .lucide-sun-moon`)
@@ -288,11 +261,12 @@ async function checkPreferences() {
   await checkTheme("light")
   browser("set", "media")
   browser("fill", "#link", "Draft")
-  await changeLanguage("en")
+  browser("click", theme.system)
   assert.equal(evaluate("document.querySelector('#link').value"), "Draft")
-  await changeLanguage("zh")
+  browser("click", theme.light)
+  browser("click", theme.dark)
   browser("fill", "#link", "")
-  console.log("PASS theme cycle, reload, live system changes, keyboard and language menu")
+  console.log("PASS theme cycle, reload, live system changes, keyboard and draft persistence")
 }
 
 function checkTabSwitch(back = false) {
@@ -329,7 +303,7 @@ async function checkFeedback() {
   const normal = background()
   browser("hover", action)
   await until(
-    () => evaluate(`document.querySelector('[role=tooltip]')?.textContent === ${JSON.stringify(zh.enter)}`),
+    () => evaluate(`document.querySelector('[role=tooltip]')?.textContent === ${JSON.stringify(en.enter)}`),
     "Missing action tooltip"
   )
   assert.notEqual(background(), normal)
@@ -359,13 +333,14 @@ async function verifyForm(touch = false) {
 
 async function checkFirstRender() {
   const home = await fetch(origin).then(response => response.text())
-  assert(home.includes(`<h1>${zh.begin}</h1>`))
+  assert.match(home, /<html [^>]*lang="en"/)
+  assert(home.includes(`<h1>${en.begin}</h1>`))
   assert.match(home, /<input [^>]*id="link"/)
   assert.doesNotMatch(home, /<script [^>]*src="\/api\/cap\/widget\.js"/)
   assert.doesNotMatch(home, /<link [^>]*href="\/assets\/workspace-/)
   const response = await fetch(`${origin}/jobs?id=9999999999999999`, { redirect: "error" })
   const jobs = await response.text()
-  assert(jobs.includes(`<h1>${zh.track}</h1>`))
+  assert(jobs.includes(`<h1>${en.track}</h1>`))
   assert.match(jobs, /<input [^>]*value="9999999999999999"/)
   assert.match(jobs, /<script [^>]*src="\/api\/cap\/widget\.js"/)
   console.log("PASS server-rendered entry forms and deferred print resources")
@@ -377,28 +352,26 @@ async function checkSetup() {
   const [{ setup_code: code }] = await database`SELECT setup_code FROM installation`
   assert(code)
   browser("open", origin + "/admin")
-  await text(zh.setup_title)
+  await text(en.setup_title)
   assert.equal(evaluate("location.pathname"), "/setup")
   checkLayout("setup")
   browser("set", "viewport", "360", "780")
-  await changeLanguage("en")
   await text(en.setup_title)
   checkLayout("setup-mobile")
-  await changeLanguage("zh")
   browser("set", "viewport", "1280", "800")
   browser("fill", "input[name=code]", crypto.randomUUID())
   browser("fill", "input[name=username]", credentials.username)
   browser("fill", "input[name=password]", credentials.password)
   browser("fill", "input[name=confirmation]", "different")
-  click(zh.setup_create)
-  await text(zh.password_mismatch)
+  click(en.setup_create)
+  await text(en.password_mismatch)
   browser("fill", "input[name=confirmation]", credentials.password)
-  click(zh.setup_create)
-  await text(zh.setup_code_invalid)
+  click(en.setup_create)
+  await text(en.setup_code_invalid)
   assert.deepEqual(await status(), { initialized: false })
   browser("fill", "input[name=code]", code)
-  click(zh.setup_create)
-  await text(zh.signin)
+  click(en.setup_create)
+  await text(en.signin)
   assert.deepEqual(await status(), { initialized: true })
   assert.equal((await database`SELECT setup_code FROM installation`)[0].setup_code, null)
   const replay = await fetch(`${origin}/api/setup`, {
@@ -408,7 +381,7 @@ async function checkSetup() {
   })
   assert.equal(replay.status, 409)
   browser("open", origin + "/setup")
-  await text(zh.signin)
+  await text(en.signin)
   assert.equal(evaluate("location.pathname"), "/admin")
   console.log("PASS one-time setup, invalid code, password confirmation and admin redirects")
 }
@@ -445,13 +418,8 @@ async function checkTouch() {
   })()`),
     "Mobile brand link has a dead edge"
   )
-  const theme = themeButtons(en)
-  for (const selector of [
-    ".admin-title button",
-    codeMenu,
-    theme.system,
-    `.tools button[aria-label="${en.language}"]`
-  ]) {
+  const theme = themeButtons()
+  for (const selector of [".admin-title button", codeMenu, theme.system]) {
     assert(
       evaluate(`(() => {
       const button = document.querySelector('${selector}')
@@ -468,13 +436,6 @@ async function checkTouch() {
   await checkTheme("light")
   browser("tap", theme.light)
   await checkTheme("dark")
-  browser("tap", `.tools button[aria-label="${en.language}"]`)
-  browser("wait", "[role=menuitemradio]")
-  checkLayout("language-dark-touch")
-  browser("tap", "[role=menuitemradio]:first-child")
-  waitAction(zh.new_code)
-  await checkTheme("dark")
-  await changeLanguage("en")
   browser("tap", theme.dark)
   browser("wait", theme.system)
   browser("tap", codeMenu)
@@ -535,8 +496,8 @@ function openMenu(trigger: string, labels: string[]) {
     "Menu outside viewport"
   )
 }
-const openCodeMenu = (action = zh.disable) =>
-  openMenu(codeMenu, [zh.open, zh.copy_link, zh.download, zh.edit, action, zh.delete_code])
+const openCodeMenu = (action = en.disable) =>
+  openMenu(codeMenu, [en.open, en.copy_link, en.download, en.edit, action, en.delete_code])
 function recordOverlays() {
   evaluate(`(() => {
     window.overlayTransitions = []
@@ -673,7 +634,7 @@ async function printNext(site: string, id: string, address = origin) {
 
 async function checkPrinterFaults(access: string) {
   browser("open", `${origin}/#access=${access}`)
-  waitAction(zh.choose)
+  waitAction(en.choose)
   const held = await send(resolve(folder, "pages.pdf"), "pdf", east, "stalled")
   const heldRun = await startSimulator(east, held, origin, "hold")
   await waitForJobState(held, "printing")
@@ -684,8 +645,8 @@ async function checkPrinterFaults(access: string) {
   await printed()
   assert((await publish(east, false)).ok)
 
-  click(zh.another)
-  waitAction(zh.choose)
+  click(en.another)
+  waitAction(en.choose)
   const failed = await send(resolve(folder, "pages.pdf"), "pdf", east)
   const failedRun = await startSimulator(east, failed, origin, "fault")
   assert.notEqual(await failedRun.child.exited, 0)
@@ -708,7 +669,7 @@ async function checkPrinterFaults(access: string) {
   console.log("PASS goprint held job, printer fault, review state, SQLite outbox receipt and admin retry")
 }
 
-function launch(site: string, language = site === "South" ? "en" : "zh") {
+function launch(site: string) {
   const ui = desktop(`${unique}-${site}`)
   const output = resolve(folder, `${unique}-${site}.pdf`)
   const sqlite = resolve(stationFolder(site), "queue.sqlite3")
@@ -723,7 +684,7 @@ function launch(site: string, language = site === "South" ? "en" : "zh") {
   }
   const args = windowsQueues ? ["--background", "--virtual-printer"] : []
   const child = Bun.spawn([nativeExecutable, ...args], {
-    env: { ...profile, MYGO_AUTOMATION: ui.socket, X_PRINTER_TEST_LANGUAGE: language },
+    env: { ...profile, MYGO_AUTOMATION: ui.socket },
     stdin: "pipe",
     stdout: "inherit",
     stderr: "inherit"
@@ -742,6 +703,10 @@ async function stopClients() {
   clients.length = 0
 }
 
+// Fullwidth digits exercise East Asian font selection alongside English text.
+const fullwidthOne = "\uff11"
+const fullwidthTwo = "\uff12"
+
 async function makeFiles() {
   const pdf = await PDFDocument.create()
   for (const number of [1, 2, 3]) {
@@ -751,7 +716,9 @@ async function makeFiles() {
   }
   await Bun.write(resolve(folder, "pages.pdf"), await pdf.save())
   const doc = new Document({
-    sections: [{ children: [new Paragraph(`X Printer ${zh.doc_preview}`), new Paragraph("Printing from a browser")] }]
+    sections: [
+      { children: [new Paragraph(`X Printer preview ${fullwidthOne}`), new Paragraph("Printing from a browser")] }
+    ]
   })
   await Bun.write(resolve(folder, "test.docx"), await Packer.toBuffer(doc))
   const outline = new Document({
@@ -780,7 +747,7 @@ async function makeFiles() {
           new Paragraph({
             children: [
               new TextRun({
-                text: `X ${zh.doc_preview}`,
+                text: `X ${fullwidthOne}`,
                 font: { ascii: "Liberation Sans", eastAsia: "Noto Sans SC" }
               })
             ]
@@ -883,8 +850,8 @@ function checkExportedMargins() {
     Math.abs(left - customMargins.left) < 2 && top >= customMargins.top - 1 && top < customMargins.top + 5,
     `Unexpected text origin in the exported PDF at ${left}, ${top} mm`
   )
-  click(zh.remove_file)
-  waitAction(zh.choose)
+  click(en.remove_file)
+  waitAction(en.choose)
   console.log("PASS custom DOCX margins in the stored PDF")
 }
 
@@ -894,25 +861,21 @@ async function checkEditorTouch() {
   browser("set", "device", "iPhone 14")
   browser("open", `${origin}/#access=${id}`)
   browser("wait", ".intake-title")
-  const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
   const button = (label: string) => `button[aria-label="${label}"]`
   browser("upload", "#file", resolve(folder, "test.docx"))
   browser("wait", ".xp-toolbar button")
   assert(evaluate(`navigator.maxTouchPoints > 0 && matchMedia("(pointer: coarse)").matches`))
-  browser("tap", button(labels.doc_outline))
+  browser("tap", button(en.doc_outline))
   browser("wait", ".xp-outline a")
-  assert.equal(
-    evaluate(`document.querySelector('.xp-outline a').innerText`),
-    labels.doc_page_number.replace("{page}", "1")
-  )
+  assert.equal(evaluate(`document.querySelector('.xp-outline a').innerText`), en.doc_page_number.replace("{page}", "1"))
   browser("tap", ".xp-outline a")
   await until(() => !evaluate(`!!document.querySelector('.xp-outline')`), "Outline did not dismiss")
   browser("tap", ".xp-editor canvas[data-index]")
   await until(() => evaluate("document.activeElement.matches('.ce-inputarea')"), "Touch did not focus the document")
   browser("press", "End")
   browser("press", "z")
-  await until(() => evaluate(`!document.querySelector('${button(labels.doc_undo)}').disabled`), "Touch editing failed")
-  browser("tap", button(labels.doc_select_all))
+  await until(() => evaluate(`!document.querySelector('${button(en.doc_undo)}').disabled`), "Touch editing failed")
+  browser("tap", button(en.doc_select_all))
   browser("tap", ".xp-font-trigger")
   browser("wait", ".xp-font-menu")
   browser("fill", ".xp-font-menu input", "Liberation")
@@ -923,13 +886,13 @@ async function checkEditorTouch() {
     () => evaluate("document.querySelector('.xp-font-trigger').innerText.trim() === 'Liberation Sans'"),
     "Font selection failed"
   )
-  browser("tap", `.xp-type [aria-description="${labels.doc_size}"]`)
+  browser("tap", `.xp-type [aria-description="${en.doc_size}"]`)
   browser("wait", ".xp-menu")
   checkLayout("editor-size-touch")
   browser("tap", ".xp-menu [role=menuitemradio]:nth-child(8)")
   await menuClosed()
-  assert.equal(evaluate(`document.querySelector('.xp-type [aria-description="${labels.doc_size}"]').innerText`), "20")
-  browser("tap", button(labels.doc_search))
+  assert.equal(evaluate(`document.querySelector('.xp-type [aria-description="${en.doc_size}"]').innerText`), "20")
+  browser("tap", button(en.doc_search))
   browser("fill", ".xp-search input", "z")
   await until(
     () => evaluate(`document.querySelector('.xp-search output').innerText === '1/1'`),
@@ -940,7 +903,7 @@ async function checkEditorTouch() {
     [32, 32]
   )
   checkLayout("editor-search-touch")
-  browser("tap", `.xp-search ${button(labels.doc_close)}`)
+  browser("tap", `.xp-search ${button(en.doc_close)}`)
   browser("tap", ".print-trigger")
   browser("wait", ".settings[role=dialog][data-open]")
   checkLayout("editor-settings-touch")
@@ -985,58 +948,58 @@ async function checkEditor() {
   )
   assert(!wheel("metaKey", 100))
   await until(() => zoom() === original, "Command + wheel did not zoom out")
-  click(zh.doc_fit)
+  click(en.doc_fit)
   checkLayout("editor-desktop")
   assert.equal(evaluate("document.querySelector('#margin').value"), "20")
   browser("fill", "#margin", "18")
-  click(zh.margin_custom)
+  click(en.margin_custom)
   assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('.margin-grid input'), input => input.value)`), [
     "18",
     "18",
     "18",
     "18"
   ])
-  click(zh.margin_uniform)
+  click(en.margin_uniform)
   setCustomMargins()
   checkMarginPreview(210, 297)
   checkLayout("editor-margins")
-  click(zh.landscape)
+  click(en.landscape)
   checkMarginPreview(297, 210)
-  click(zh.portrait)
-  click(zh.margin_uniform)
+  click(en.portrait)
+  click(en.margin_uniform)
   assert.equal(evaluate("document.querySelector('#margin').value"), "18")
-  click(zh.margin_custom)
+  click(en.margin_custom)
   checkMarginPreview(210, 297)
-  click(zh.doc_next_tools)
+  click(en.doc_next_tools)
   await until(
     () => evaluate(`document.querySelector('.xp-strip [data-slot=scroll-area-viewport]').scrollLeft > 0`),
     "Toolbar did not scroll"
   )
-  click(zh.doc_previous_tools)
+  click(en.doc_previous_tools)
   await until(
     () => evaluate(`document.querySelector('.xp-strip [data-slot=scroll-area-viewport]').scrollLeft === 0`),
     "Toolbar did not reset"
   )
-  click(zh.doc_search)
+  click(en.doc_search)
   browser("fill", ".xp-search input", "draft")
   await until(() => evaluate(`document.querySelector('.xp-search output').innerText === '1/2'`), "Cannot search DOCX")
-  browser("fill", `.xp-search input[aria-label="${zh.doc_replace_with}"]`, "edition")
-  click(zh.doc_replace)
+  browser("fill", `.xp-search input[aria-label="${en.doc_replace_with}"]`, "edition")
+  click(en.doc_replace)
   await until(
     () => evaluate(`document.querySelector('.xp-search output').innerText === '1/1'`),
     "Replace changed the wrong number of matches"
   )
-  click(zh.doc_replace_all)
+  click(en.doc_replace_all)
   await until(() => evaluate(`document.querySelector('.xp-search output').innerText === '0/0'`), "Replace all failed")
-  browser("click", `.xp-search button[aria-label="${zh.doc_close}"]`)
-  click(zh.doc_width)
+  browser("click", `.xp-search button[aria-label="${en.doc_close}"]`)
+  click(en.doc_width)
   browser("set", "viewport", "360", "780")
   await until(
     () => evaluate("document.querySelector('.xp-viewport').clientHeight > innerHeight * .65"),
     "Document preview is too short"
   )
   checkLayout("editor-mobile")
-  click(zh.doc_outline)
+  click(en.doc_outline)
   browser("wait", ".xp-outline nav a")
   checkLayout("editor-outline")
   assert.equal(evaluate("getComputedStyle(document.querySelector('.xp-outline')).transitionDuration"), "0.24s")
@@ -1047,14 +1010,14 @@ async function checkEditor() {
   ])
   click("Appendix")
   await until(() => evaluate(`document.querySelector('.xp-pager input').value === '2'`), "Outline navigation failed")
-  browser("click", `[aria-label="${zh.doc_select_all}"]`)
+  browser("click", `[aria-label="${en.doc_select_all}"]`)
   assert(evaluate(`document.querySelector('.xp-strip [data-slot=scroll-area-viewport]').scrollLeft > 0`))
-  browser("click", `[aria-label="${zh.doc_bold}"]`)
+  browser("click", `[aria-label="${en.doc_bold}"]`)
   await until(
-    () => evaluate(`document.querySelector('[aria-label="${zh.doc_bold}"]').ariaPressed === 'true'`),
+    () => evaluate(`document.querySelector('[aria-label="${en.doc_bold}"]').ariaPressed === 'true'`),
     "Bold did not apply"
   )
-  click(zh.doc_undo)
+  click(en.doc_undo)
   await openSettings()
   assert.equal(evaluate("getComputedStyle(document.querySelector('.settings')).transitionDuration"), "0.24s")
   assert(
@@ -1089,7 +1052,7 @@ async function checkEditor() {
   checkLayout("editor-print-small")
   browser("press", "Escape")
   browser("set", "viewport", "1280", "800")
-  click(zh.remove_file)
+  click(en.remove_file)
   console.log("PASS DOCX formatting, outline, search, replace, wheel zoom and mobile print settings")
 }
 
@@ -1097,7 +1060,7 @@ async function insertPageBreak() {
   browser("wait", ".xp-toolbar button")
   browser("click", ".xp-editor canvas[data-index]")
   browser("press", "End")
-  browser("click", `[aria-label="${zh.doc_break}"]`)
+  browser("click", `[aria-label="${en.doc_break}"]`)
   browser("press", "x")
   await until(
     () => evaluate("document.querySelectorAll('.xp-editor canvas[data-index]').length === 2"),
@@ -1124,10 +1087,10 @@ async function checkInsertions() {
   })()`),
     "Image was not drawn on the page"
   )
-  browser("click", `[aria-label="${zh.doc_undo}"]`)
+  browser("click", `[aria-label="${en.doc_undo}"]`)
   browser("click", canvas)
   browser("press", "End")
-  browser("click", `[aria-label="${zh.doc_table}"]`)
+  browser("click", `[aria-label="${en.doc_table}"]`)
   browser("wait", ".xp-menu")
   click("3 × 3")
   await menuClosed()
@@ -1148,10 +1111,10 @@ async function checkInsertions() {
     "Table borders not drawn"
   )
   checkLayout("editor-table")
-  click(zh.remove_file)
+  click(en.remove_file)
   browser("upload", "#file", resolve(folder, "test.docx"))
   await insertPageBreak()
-  click(zh.remove_file)
+  click(en.remove_file)
   console.log("PASS DOCX image, table and page break insertion")
 }
 
@@ -1174,7 +1137,7 @@ async function submitDevice(id: string) {
 
 async function checkDeviceAccess() {
   section("printers")
-  await text(zh.no_stations)
+  await text(en.no_stations)
   assert.deepEqual(
     evaluate("Array.from(document.querySelectorAll('.admin-nav nav a'), item => item.dataset.section)"),
     ["codes", "printers", "keys", "queue", "history", "logs"]
@@ -1182,7 +1145,7 @@ async function checkDeviceAccess() {
   assert.equal(evaluate("location.search"), "?section=printers")
   const dialog = "[role=dialog]"
   for (const id of [east, west, ...nativeSites]) {
-    click(zh.add_device)
+    click(en.add_device)
     browser("wait", `${dialog} input[name=remark]`)
     browser("fill", `${dialog} input[name=remark]`, stationLabel(id))
     if (id === east) checkLayout("device-new")
@@ -1231,11 +1194,11 @@ async function checkDeviceAccess() {
   const ipv6 = { ...incident, eventId: "c".repeat(32), job: "0000000000000002" }
   assert((await device("diagnostics", { deviceId: west, localIp: "2001:db8::5", events: [ipv6] })).ok)
   section("logs")
-  await text(zh.diagnostic_crash)
+  await text(en.diagnostic_crash)
   await text(batch.localIp)
   await text(batch.mac.toUpperCase())
   await text("127.0.0.1")
-  await text(zh.not_recorded)
+  await text(en.not_recorded)
   checkLayout("device-logs")
   browser("set", "viewport", "360", "780")
   checkLayout("device-logs-mobile")
@@ -1246,7 +1209,7 @@ async function checkDeviceAccess() {
   }
   for (const term of [incident.job, batch.localIp, batch.mac, batch.mac.replaceAll(":", "-")]) {
     searchLogs("unrelated")
-    await text(zh.logs_empty)
+    await text(en.logs_empty)
     searchLogs(term)
     await text(incident.job)
     assert.equal(evaluate("document.querySelectorAll('.diagnostics tbody tr').length"), 1)
@@ -1256,7 +1219,7 @@ async function checkDeviceAccess() {
   searchLogs("127.0.0.1")
   await text(legacy.job)
   searchLogs("unrelated")
-  await text(zh.logs_empty)
+  await text(en.logs_empty)
   section("printers")
   assert(
     (
@@ -1267,7 +1230,7 @@ async function checkDeviceAccess() {
       })
     ).ok
   )
-  await text(zh.fault_paper_out)
+  await text(en.fault_paper_out)
   assert((await publish(east, false)).ok)
   console.log("PASS diagnostic redaction, device binding, replay, IP and MAC search and paper-out visibility")
   const plain = await fetch(`${origin}/api/device/ws`, { headers: { Authorization: `Bearer ${initial}` } })
@@ -1280,8 +1243,8 @@ async function checkDeviceAccess() {
     () => [first, second, other].every(socket => socket.readyState === WebSocket.OPEN),
     "Device sockets did not open"
   )
-  stationAction(east, zh.rotate_key)
-  await text(zh.rotate_warning)
+  stationAction(east, en.rotate_key)
+  await text(en.rotate_warning)
   await submitDevice(east)
   await until(
     () => first.readyState === WebSocket.CLOSED && second.readyState === WebSocket.CLOSED,
@@ -1296,11 +1259,11 @@ async function checkDeviceAccess() {
   const current = socketFor(replacement)
   await until(() => current.readyState === WebSocket.OPEN, "Replacement token failed")
   browser("set", "viewport", "360", "780")
-  stationAction(east, zh.revoke_access)
-  await text(zh.revoke_warning)
+  stationAction(east, en.revoke_access)
+  await text(en.revoke_warning)
   checkLayout("device-revoke-mobile")
   browser("click", `${dialog} button[type=submit]`)
-  await text(zh.revoked)
+  await text(en.revoked)
   await until(() => current.readyState === WebSocket.CLOSED, "Revoke left the old socket open")
   assert.equal(other.readyState, WebSocket.OPEN)
   other.close()
@@ -1314,12 +1277,10 @@ async function checkDeviceAccess() {
   assert(rows.some(row => row.device_id === stationId(west) && row.ready))
   checkLayout("devices-mobile")
   browser("set", "viewport", "320", "640")
-  await changeLanguage("en")
   checkLayout("devices-en-small")
-  await changeLanguage("zh")
   browser("set", "viewport", "1280", "800")
   checkLayout("devices")
-  stationAction(east, zh.issue_key)
+  stationAction(east, en.issue_key)
   await submitDevice(east)
   assert.equal((await requestClaim(east, replacement)).status, 401)
   section("codes")
@@ -1330,11 +1291,11 @@ async function checkDeviceAccess() {
 
 async function reconnectStation(client: ReturnType<typeof launch>) {
   section("printers")
-  stationAction(client.site, zh.revoke_access)
+  stationAction(client.site, en.revoke_access)
   browser("click", "[role=dialog] button[type=submit]")
-  await text(zh.revoked)
+  await text(en.revoked)
   await client.ui.waitForRevocation()
-  stationAction(client.site, zh.issue_key)
+  stationAction(client.site, en.issue_key)
   await submitDevice(client.site)
   const token = tokens.get(client.site)!
   await client.ui.reconnect(token)
@@ -1351,13 +1312,13 @@ async function checkStationControls(access: string) {
   }
   assert((await publish(east, false)).ok)
   assert.equal(await publishedName(), stationLabel(east))
-  stationAction(east, zh.manage_device)
+  stationAction(east, en.manage_device)
   browser("wait", ".device input[name=remark]")
   checkLayout("printer-settings-mobile")
   browser("fill", ".device input[name=remark]", stationLabel(west))
   browser("fill", ".device input[name=timeoutSeconds]", "90")
   browser("click", ".device button[type=submit]")
-  await text(zh.duplicate_device)
+  await text(en.duplicate_device)
   assert.equal(await publishedName(), stationLabel(east))
   const [unchanged] = await database`SELECT timeout_seconds FROM printers WHERE id=${targets.get(east)!}`
   assert.equal(unchanged.timeout_seconds, 45)
@@ -1367,23 +1328,23 @@ async function checkStationControls(access: string) {
   await text("East reception")
   assert.equal(await publishedName(), "East reception")
   openMenu(`${row} [aria-haspopup=menu]`, [
-    zh.manage_device,
-    zh.disable,
-    zh.rotate_key,
-    zh.revoke_access,
-    zh.delete_printer
+    en.manage_device,
+    en.disable,
+    en.rotate_key,
+    en.revoke_access,
+    en.delete_printer
   ])
   checkLayout("printer-center-menu")
-  click(zh.disable)
+  click(en.disable)
   await until(
-    () => evaluate(`document.querySelector('${row}').innerText.includes('${zh.paused}')`),
+    () => evaluate(`document.querySelector('${row}').innerText.includes('${en.paused}')`),
     "Station was not disabled"
   )
   assert((await publish(east, false)).ok)
   assert.equal(await publishedName(), undefined)
-  stationAction(east, zh.enable)
+  stationAction(east, en.enable)
   await until(
-    () => evaluate(`document.querySelector('${row}').innerText.includes('${zh.printer_enabled}')`),
+    () => evaluate(`document.querySelector('${row}').innerText.includes('${en.printer_enabled}')`),
     "Printer was not enabled"
   )
   assert.equal(await publishedName(), "East reception")
@@ -1628,7 +1589,7 @@ async function checkHistory() {
 
 async function signIn() {
   browser("open", origin)
-  waitAction(zh.enter)
+  waitAction(en.enter)
   browser("set", "viewport", "1440", "900")
   checkLayout("home")
   checkTabSwitch()
@@ -1637,27 +1598,25 @@ async function signIn() {
   await checkPreferences()
   await checkFeedback()
   browser("set", "viewport", "360", "780")
-  await changeLanguage("en")
   checkTabSwitch()
   checkLayout("jobs-mobile-en")
   checkTabSwitch(true)
-  await changeLanguage("zh")
   browser("hover", ".brand")
   browser("focus", "#link")
   browser("press", "Escape")
   checkLayout("home-mobile")
   browser("fill", "#link", "invalid")
   browser("press", "Enter")
-  await text(zh.bad_link)
+  await text(en.bad_link)
   browser("open", origin + "/admin")
-  await text(zh.signin)
+  await text(en.signin)
   checkLayout("login-mobile")
   browser("set", "viewport", "1280", "800")
   browser("open", origin + "/admin")
-  await text(zh.signin)
+  await text(en.signin)
   checkLayout("login")
   await submitLogin()
-  waitAction(zh.new_code)
+  waitAction(en.new_code)
   await checkDeviceAccess()
   assert((await publish(east, false)).ok)
   assert((await publish(west, true)).ok)
@@ -1682,9 +1641,9 @@ async function signIn() {
   await publish(east, false)
   await publish(west, true)
   browser("open", origin + "/admin")
-  waitAction(zh.new_code)
+  waitAction(en.new_code)
   recordOverlays()
-  click(zh.new_code)
+  click(en.new_code)
   browser("wait", ".code-form input[name=name]")
   expectOverlays("dialog-content:opacity", "dialog-overlay:opacity")
   browser("press", "Escape")
@@ -1715,11 +1674,11 @@ async function signIn() {
   assert(evaluate("document.querySelector('[role=menu] a[download]').href === document.querySelector('.qr img').src"))
   checkLayout("admin-code-menu")
   browser("press", "End")
-  await until(() => evaluate("document.activeElement.innerText") === zh.delete_code, "End did not select the last item")
+  await until(() => evaluate("document.activeElement.innerText") === en.delete_code, "End did not select the last item")
   browser("press", "ArrowUp")
-  assert.equal(evaluate("document.activeElement.innerText"), zh.disable)
+  assert.equal(evaluate("document.activeElement.innerText"), en.disable)
   browser("press", "ArrowUp")
-  assert.equal(evaluate("document.activeElement.innerText"), zh.edit)
+  assert.equal(evaluate("document.activeElement.innerText"), en.edit)
   browser("press", "Enter")
   await menuClosed()
   browser("wait", ".code-form input[name=name]")
@@ -1743,10 +1702,10 @@ async function signIn() {
   browser("set", "media")
   console.log("PASS pointer, keyboard and reduced-motion overlay transitions")
   openCodeMenu()
-  click(zh.copy_link)
-  await text(zh.copied)
+  click(en.copy_link)
+  await text(en.copied)
   await menuClosed()
-  click(zh.view_qr)
+  click(en.view_qr)
   browser("wait", ".qr-view img")
   checkLayout("admin-qr")
   assert(evaluate("document.activeElement.matches('.qr-view [data-slot=dialog-title]')"))
@@ -1758,20 +1717,20 @@ async function signIn() {
   browser("press", "Escape")
   await until(() => evaluate("!document.querySelector('[role=dialog]')"), "QR preview did not close")
   openCodeMenu()
-  click(zh.disable)
+  click(en.disable)
   await menuClosed()
-  await text(zh.paused)
-  openCodeMenu(zh.enable)
-  click(zh.enable)
+  await text(en.paused)
+  openCodeMenu(en.enable)
+  click(en.enable)
   await menuClosed()
-  await text(zh.enabled)
+  await text(en.enabled)
   section("queue")
-  await text(zh.empty_jobs)
+  await text(en.empty_jobs)
   section("printers")
   browser("open", origin + "/admin?section=printers")
   browser("wait", ".admin-bar input")
   browser("fill", ".admin-bar input", "missing-printer")
-  await text(zh.no_matches)
+  await text(en.no_matches)
   browser("press", "Escape")
   await until(
     () => evaluate("document.querySelectorAll('[data-device]').length") === targets.size,
@@ -1780,7 +1739,7 @@ async function signIn() {
   for (const [deviceId, id] of targets) {
     const form = `form[data-printer="${id}"]`
     const row = `[data-device="${id}"]`
-    stationAction(deviceId, zh.manage_device)
+    stationAction(deviceId, en.manage_device)
     browser("wait", form)
     assert.deepEqual(evaluate(`Array.from(document.querySelectorAll('${form} input'), input => input.name)`), [
       "remark",
@@ -1796,13 +1755,13 @@ async function signIn() {
     await until(
       () =>
         evaluate(
-          `!document.querySelector('[role=dialog]') && document.querySelector('${row} strong').innerText === ${JSON.stringify(name)} && document.querySelector('${row}').innerText.includes('${zh.paused}')`
+          `!document.querySelector('[role=dialog]') && document.querySelector('${row} strong').innerText === ${JSON.stringify(name)} && document.querySelector('${row}').innerText.includes('${en.paused}')`
         ),
       "Saving settings changed printer availability"
     )
-    stationAction(deviceId, zh.enable)
+    stationAction(deviceId, en.enable)
     await until(
-      () => evaluate(`document.querySelector('${row}').innerText.includes('${zh.printer_enabled}')`),
+      () => evaluate(`document.querySelector('${row}').innerText.includes('${en.printer_enabled}')`),
       "Printer approval failed"
     )
   }
@@ -1820,17 +1779,11 @@ async function signIn() {
   openCodeMenu()
   checkLayout("admin-code-menu-small")
   await dismissMenu()
-  await changeLanguage("en")
   waitAction(en.new_code)
-  openMenu(codeMenu, [en.open, en.copy_link, en.download, en.edit, en.disable, en.delete_code])
-  checkLayout("admin-code-menu-en-small")
-  await dismissMenu()
-  await changeLanguage("zh")
-  waitAction(zh.new_code)
   browser("set", "viewport", "1280", "800")
   await configureRestrictedCode()
-  click(zh.signout)
-  await text(zh.signin)
+  click(en.signout)
+  await text(en.signin)
   assert.equal((await fetch(`${origin}/api/admin`)).status, 401)
   return url as string
 }
@@ -1838,7 +1791,7 @@ async function signIn() {
 async function configureRestrictedCode() {
   const printer = ".code-form #printerId"
   const mode = ".code-form #colorMode"
-  const trigger = `[aria-label="${zh.actions.replace("{name}", "West")}"]`
+  const trigger = `[aria-label="${en.actions.replace("{name}", "West")}"]`
   const close = () => until(() => evaluate("!document.querySelector('[role=dialog]')"), "QR settings did not save")
   const action = async (label: string) => {
     browser("click", trigger)
@@ -1848,11 +1801,11 @@ async function configureRestrictedCode() {
   }
   await publish(west, true)
   await publish(east, false)
-  click(zh.new_code)
+  click(en.new_code)
   browser("wait", printer)
   browser("fill", ".code-form input[name=name]", "West")
   chooseOption(printer, targets.get(east)!)
-  assert.equal(evaluate(`document.querySelector('${mode}').innerText`), zh.mode_mono)
+  assert.equal(evaluate(`document.querySelector('${mode}').innerText`), en.mode_mono)
   browser("click", mode)
   browser("wait", "[role=listbox]")
   assert(evaluate(`!!document.querySelector('[role=option][data-value=color][aria-disabled=true]')`))
@@ -1866,7 +1819,7 @@ async function configureRestrictedCode() {
   browser("wait", "[role=grid] [data-today] button")
   browser("click", "[role=grid] [data-today] button")
   browser("press", "Escape")
-  await text(zh.invalid_expiry)
+  await text(en.invalid_expiry)
   assert(evaluate("document.querySelector('.code-form button[type=submit]').disabled"))
   browser("click", "#expiresAt")
   browser("wait", "[role=grid] [data-selected] button")
@@ -1874,19 +1827,19 @@ async function configureRestrictedCode() {
   browser("press", "ArrowRight")
   browser("press", "Enter")
   const day = evaluate("document.querySelector('[role=grid] [data-selected]').dataset.day")
-  chooseOption(`[role=combobox][aria-label="${zh.hour}"]`, "9")
-  chooseOption(`[role=combobox][aria-label="${zh.minute}"]`, "5")
+  chooseOption(`[role=combobox][aria-label="${en.hour}"]`, "9")
+  chooseOption(`[role=combobox][aria-label="${en.minute}"]`, "5")
   checkLayout("admin-date")
-  click(zh.step_done)
+  click(en.step_done)
   const expiry = evaluate(`new Date('${day}T09:05').toISOString()`)
   checkLayout("admin-code-color")
   browser("click", ".code-form button[type=submit]")
   await close()
-  await text(`West desk · ${zh.mode_color}`)
-  await action(zh.disable)
-  await text(zh.paused)
-  await action(zh.enable)
-  await until(() => evaluate(`!document.body.innerText.includes('${zh.paused}')`), "QR code was not re-enabled")
+  await text(`West desk · ${en.mode_color}`)
+  await action(en.disable)
+  await text(en.paused)
+  await action(en.enable)
+  await until(() => evaluate(`!document.body.innerText.includes('${en.paused}')`), "QR code was not re-enabled")
   const [code] = await database`SELECT * FROM access_codes WHERE name='West'`
   assert.equal(code.printer_id, targets.get(west))
   assert.equal(code.color_mode, "color")
@@ -1901,34 +1854,34 @@ async function configureRestrictedCode() {
   assert.equal(invalid(crypto.randomUUID()), 409)
   assert.equal(invalid(targets.get(east)!), 409)
   browser("set", "viewport", "360", "780")
-  await action(zh.edit)
+  await action(en.edit)
   browser("wait", printer)
   assert(evaluate(`document.querySelector('${printer}').innerText.startsWith("West desk")`))
-  assert.equal(evaluate(`document.querySelector('${mode}').innerText`), zh.mode_color)
+  assert.equal(evaluate(`document.querySelector('${mode}').innerText`), en.mode_color)
   chooseOption(mode, "mono")
   browser("click", "#expiresAt")
   browser("wait", "[role=grid] [data-selected]")
   assert.equal(evaluate("document.querySelector('[role=grid] [data-selected]').dataset.day"), day)
   checkLayout("admin-date-mobile")
-  click(zh.clear_expiry)
-  assert.equal(evaluate("document.querySelector('#expiresAt').innerText"), zh.forever)
+  click(en.clear_expiry)
+  assert.equal(evaluate("document.querySelector('#expiresAt').innerText"), en.forever)
   checkLayout("admin-code-mono-mobile")
   browser("click", ".code-form button[type=submit]")
   await close()
   assert.equal((await database`SELECT expires_at FROM access_codes WHERE id=${code.id}`)[0].expires_at, null)
-  await text(`West desk · ${zh.mode_mono}`)
+  await text(`West desk · ${en.mode_mono}`)
   checkLayout("admin-code-scope-mobile")
   browser("set", "viewport", "1280", "800")
   console.log("PASS QR printer, color, local date and time selection, validation, edit and toggle")
 }
 
 async function checkNoPrinters(view: "upload" | "preview") {
-  await text(zh.offline)
+  await text(en.offline)
   assert.equal(
-    evaluate(`document.querySelector('.desk').textContent.split(${JSON.stringify(zh.offline)}).length - 1`),
+    evaluate(`document.querySelector('.desk').textContent.split(${JSON.stringify(en.offline)}).length - 1`),
     1
   )
-  assert.equal(evaluate("document.querySelector('output#destination')?.innerText"), zh.offline)
+  assert.equal(evaluate("document.querySelector('output#destination')?.innerText"), en.offline)
   assert(!evaluate("!!document.querySelector('.desk .status, .desk .error, #destination[role=combobox]')"))
   if (view === "preview")
     assert(
@@ -1938,7 +1891,7 @@ async function checkNoPrinters(view: "upload" | "preview") {
   browser("set", "viewport", "360", "780")
   if (view === "preview") {
     await openSettings()
-    assert.equal(evaluate("document.querySelector('output#destination')?.innerText"), zh.offline)
+    assert.equal(evaluate("document.querySelector('output#destination')?.innerText"), en.offline)
   }
   checkLayout(`${view}-offline-mobile`)
   browser("set", "viewport", "1280", "800")
@@ -1956,17 +1909,17 @@ async function checkPrintPolicy() {
   await database`UPDATE printers SET enabled=true, seen=now()-interval '2 minutes' WHERE device_id=${stationId(west)}`
   assert.deepEqual((await read()).printers, [])
   browser("open", `${origin}/#access=${id}`)
-  waitAction(zh.choose)
+  waitAction(en.choose)
   await checkNoPrinters("upload")
   await publish(west, true)
-  await text(`West desk · ${zh.mono}`)
+  await text(`West desk · ${en.mono}`)
   assert.equal(
     evaluate("document.querySelector('.intake-title .status')?.innerText"),
-    zh.online.replace("{count}", "1")
+    en.online.replace("{count}", "1")
   )
   assert(!evaluate("!!document.querySelector('#destination[role=combobox]')"))
   browser("upload", "#file", resolve(folder, "test.docx"))
-  await until(() => radioState(zh.color, "disabled") && radioState(zh.mono, "checked"), "Monochrome policy missing")
+  await until(() => radioState(en.color, "disabled") && radioState(en.mono, "checked"), "Monochrome policy missing")
   checkLayout("print-fixed-mono")
   const verify = async () => {
     browser("upload", "#file", resolve(folder, "pages.pdf"))
@@ -2048,7 +2001,7 @@ async function checkPrintPolicy() {
   )
   console.log("PASS single offline message and automatic printer recovery on upload and preview")
   browser("upload", "#file", resolve(folder, "test.docx"))
-  await until(() => radioState(zh.mono, "disabled") && radioState(zh.color, "checked"), "Color policy missing")
+  await until(() => radioState(en.mono, "disabled") && radioState(en.color, "checked"), "Color policy missing")
   await restricted(await submit(await verify(), west, false))
   await verify()
   browser("click", ".send button")
@@ -2069,25 +2022,25 @@ async function checkCodeDeletion() {
   const [{ access, id }] = await database`SELECT access, print_jobs.id FROM print_jobs
     JOIN access_codes ON access_codes.id=print_jobs.access WHERE access_codes.name='West'`
   const path = `/api/admin/codes/${access}`
-  const trigger = `[aria-label="${zh.actions.replace("{name}", "West")}"]`
+  const trigger = `[aria-label="${en.actions.replace("{name}", "West")}"]`
   const begin = async () => {
     browser("click", trigger)
     browser("wait", "[role=menu]")
-    click(zh.delete_code)
+    click(en.delete_code)
     await menuClosed()
-    await text(zh.delete_code_title.replace("{name}", "West"))
-    assert.equal(evaluate("document.activeElement.getAttribute('aria-label')"), zh.cancel)
+    await text(en.delete_code_title.replace("{name}", "West"))
+    assert.equal(evaluate("document.activeElement.getAttribute('aria-label')"), en.cancel)
   }
   const accessStatus = async () =>
     (await fetch(origin + "/api/access", { headers: { "x-print-access": access } })).status
   assert.equal((await fetch(origin + path, { method: "DELETE" })).status, 401)
   await begin()
   checkLayout("admin-delete-mobile")
-  click(zh.cancel)
+  click(en.cancel)
   await until(() => evaluate(`document.activeElement.matches('${trigger}')`), "Cancel did not restore menu focus")
   assert.equal(await accessStatus(), 200)
   await begin()
-  click(zh.delete_code)
+  click(en.delete_code)
   await until(
     () => evaluate(`!document.querySelector('${trigger}') && !document.querySelector('[role=dialog]')`),
     "QR code still listed"
@@ -2124,17 +2077,17 @@ async function checkCodeDeletion() {
 async function checkAdminQueue(id: string, state: "queued" | "review" = "queued") {
   const previous = evaluate("location.href")
   browser("open", origin + "/admin")
-  await text(zh.signin)
+  await text(en.signin)
   await submitLogin()
-  waitAction(zh.new_code)
+  waitAction(en.new_code)
   if (state === "queued") {
     await checkCodeDeletion()
     section("printers")
-    stationAction(east, zh.delete_printer)
-    await text(zh.delete_printer_warning)
-    click(zh.delete_printer)
-    await text(zh.device_busy)
-    click(zh.cancel)
+    stationAction(east, en.delete_printer)
+    await text(en.delete_printer_warning)
+    click(en.delete_printer)
+    await text(en.device_busy)
+    click(en.cancel)
     await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Busy station dialog did not close")
     assert((await publish(east, false)).ok)
   }
@@ -2150,22 +2103,22 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
   assert(active.every(job => !job.finishedAt && job.client.ip === "127.0.0.1"))
   const menu = `[data-job="${id}"] [aria-haspopup=menu]`
   if (state === "review") {
-    openMenu(menu, [zh.job_details, zh.doc_preview, zh.confirm, zh.retry, zh.stop])
+    openMenu(menu, [en.job_details, en.doc_preview, en.confirm, en.retry, en.stop])
     checkLayout("admin-review-menu")
-    click(zh.retry)
+    click(en.retry)
     await menuClosed()
   } else {
     checkLayout("admin-queue-mobile")
-    openMenu(menu, [zh.job_details, zh.doc_preview, zh.stop])
-    click(zh.job_details)
-    await text(zh.mac_unavailable)
+    openMenu(menu, [en.job_details, en.doc_preview, en.stop])
+    click(en.job_details)
+    await text(en.mac_unavailable)
     checkLayout("admin-details-mobile")
     browser("press", "Escape")
     await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Details did not close")
     browser("set", "viewport", "1280", "800")
     checkLayout("admin-active-queue")
-    openMenu(menu, [zh.job_details, zh.doc_preview, zh.stop])
-    click(zh.doc_preview)
+    openMenu(menu, [en.job_details, en.doc_preview, en.stop])
+    click(en.doc_preview)
     await until(() => evaluate("!!document.querySelector('.job-preview canvas')"), "Queue preview did not render")
     checkLayout("admin-preview")
     browser("press", "Escape")
@@ -2175,24 +2128,24 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
     checkLayout("admin-history")
     section("queue")
     browser("set", "viewport", "390", "844")
-    openMenu(menu, [zh.job_details, zh.doc_preview, zh.stop])
-    click(zh.stop)
+    openMenu(menu, [en.job_details, en.doc_preview, en.stop])
+    click(en.stop)
   }
-  await text(zh.warning)
+  await text(en.warning)
   browser("press", "Escape")
   await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Confirmation did not close")
   assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, state)
   if (state === "review") {
-    openMenu(menu, [zh.job_details, zh.doc_preview, zh.confirm, zh.retry, zh.stop])
-    click(zh.retry)
+    openMenu(menu, [en.job_details, en.doc_preview, en.confirm, en.retry, en.stop])
+    click(en.retry)
     await menuClosed()
-    await text(zh.warning)
-    click(zh.retry)
+    await text(en.warning)
+    click(en.retry)
     await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Retry did not close")
     assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, "queued")
   }
-  click(zh.signout)
-  await text(zh.signin)
+  click(en.signout)
+  await text(en.signin)
   browser("open", previous)
   await lookupJob(new URL(previous).searchParams.get("id")!)
 }
@@ -2295,13 +2248,13 @@ async function send(
 ) {
   const select = (client: string) => chooseOption("#destination", targets.get(client)!)
   if (nativeSites.includes(deviceId)) {
-    const mode = deviceId === "South" ? zh.color : zh.mono
+    const mode = deviceId === "South" ? en.color : en.mono
     await text(`${deviceId} · ${mode}`)
     assert(evaluate("!!document.querySelector('output#destination')"))
   } else {
     assert((await publish(east, false)).ok)
     assert((await publish(west, true)).ok)
-    const online = zh.online.replace("{count}", String(targets.size))
+    const online = en.online.replace("{count}", String(targets.size))
     try {
       await text(online)
     } catch (error) {
@@ -2314,7 +2267,7 @@ async function send(
   }
   browser("upload", "#file", resolve(file))
   if (evaluate("innerWidth <= 840")) await openSettings()
-  const summary = (pages: number) => zh.summary.replace("{pages}", String(pages)).replace("{copies}", "1")
+  const summary = (pages: number) => en.summary.replace("{pages}", String(pages)).replace("{copies}", "1")
   await until(
     () =>
       evaluate(
@@ -2325,18 +2278,18 @@ async function send(
   assert.equal(evaluate("!!document.querySelector('#copies')"), kind === "docx")
   assert.equal(evaluate("!!document.querySelector('.page-margins')"), kind === "docx")
   if (kind === "pdf") {
-    click(zh.custom)
+    click(en.custom)
     browser("fill", ".settings input[data-slot=input]", "2-4")
-    await text(zh.bad_range)
+    await text(en.bad_range)
     browser("fill", ".settings input[data-slot=input]", "1,3")
-    click(zh.all)
+    click(en.all)
     await until(
       () => evaluate("document.querySelector('.range-input').offsetHeight === 0"),
       "Custom page range did not collapse"
     )
-    click(zh.custom)
+    click(en.custom)
     assert.equal(evaluate("document.querySelector('.range-input input').value"), "1,3")
-    click(zh.landscape)
+    click(en.landscape)
     await text(summary(2))
   }
   if (kind === "docx") {
@@ -2344,16 +2297,16 @@ async function send(
     setCustomMargins()
     await text(summary(2))
     const disabled = (name: string) => radioState(name, "disabled")
-    assert.equal(disabled(zh.color), true)
-    assert.equal(disabled(zh.double), false)
+    assert.equal(disabled(en.color), true)
+    assert.equal(disabled(en.double), false)
     select(west)
-    await until(() => !disabled(zh.color) && disabled(zh.double), "Capabilities not refreshed")
-    click(zh.color)
-    assert.equal(disabled(zh.double), true)
-    click(zh.more_copies)
-    click(zh.fewer_copies)
+    await until(() => !disabled(en.color) && disabled(en.double), "Capabilities not refreshed")
+    click(en.color)
+    assert.equal(disabled(en.double), true)
+    click(en.more_copies)
+    click(en.fewer_copies)
     assert.equal(evaluate("document.querySelector('#copies').value"), "1")
-    click(zh.more_copies)
+    click(en.more_copies)
     assert.equal(evaluate("document.querySelector('#copies').value"), "2")
   }
   await until(() => evaluate("!!document.querySelector('cap-widget')?.shadowRoot"), "Missing Cap")
@@ -2370,7 +2323,6 @@ async function send(
     assert(evaluate("document.querySelector('.send button').getBoundingClientRect().bottom <= innerHeight"))
     browser("set", "media", "dark")
     await checkTheme("dark")
-    await changeLanguage("en")
     assert.equal(evaluate("document.querySelector('#copies').value"), "2")
     assert(evaluate("document.querySelector('#destination').innerText.startsWith('West desk')"))
     assert(evaluate(`document.querySelector("cap-widget").token && !document.querySelector(".send button").disabled`))
@@ -2379,7 +2331,6 @@ async function send(
       "rgb(255, 255, 255)"
     )
     checkLayout("docx-dark")
-    await changeLanguage("zh")
     browser("set", "viewport", "360", "780")
     checkLayout("docx-mobile")
     await openSettings()
@@ -2414,16 +2365,16 @@ async function send(
   }
   browser("click", ".send button")
   if (interruption) {
-    if (interruption === "lost") await text(zh.network)
+    if (interruption === "lost") await text(en.network)
     else await until(() => evaluate("!!window.interruptedKey"), "Missing POST response")
     const key = evaluate("window.interruptedKey")
     assert(key && evaluate("Object.values(localStorage).includes(window.interruptedKey)"))
     const rows = await database`SELECT id FROM print_jobs WHERE submission=${key}`
     assert.equal(rows.length, 1)
     if (interruption === "lost") browser("reload")
-    await text(zh.submission_found, 100)
+    await text(en.submission_found, 100)
     assert(!evaluate("!!document.querySelector('#file')"))
-    click(`${zh.track} · ${rows[0].id}`)
+    click(`${en.track} · ${rows[0].id}`)
     await lookupJob(rows[0].id)
     assert.equal((await database`SELECT id FROM print_jobs WHERE submission=${key}`).length, 1)
     console.log(`PASS ${interruption} POST response and recovery of the original job`)
@@ -2543,7 +2494,7 @@ async function desktopPrint() {
     await database`INSERT INTO access_codes (id, name, enabled, starts_at, printer_id, color_mode)
       VALUES (${link}, ${client.site + " lobby"}, true, now(), ${targets.get(client.site)!}, ${mode})`
     browser("open", `${origin}/#access=${link}`)
-    waitAction(zh.choose)
+    waitAction(en.choose)
     const id = await send(resolve(folder, "pages.pdf"), "pdf", client.site)
     await printed()
     const [job] = await database`SELECT state,printer,device_id,access FROM print_jobs WHERE id=${id}`
@@ -2562,8 +2513,8 @@ async function desktopPrint() {
     const result = readStationDatabase(client.sqlite)
     try {
       assert.deepEqual(
-        result.query("SELECT language, theme FROM preferences").all(),
-        client.site === "North" ? [{ language: "zh", theme: "dark" }] : []
+        result.query("SELECT theme FROM preferences").all(),
+        client.site === "North" ? [{ theme: "dark" }] : []
       )
       assert.deepEqual(result.query("SELECT job, printer, receipt FROM outbox").all(), [
         { job: id, printer: job.printer, receipt: "accepted" }
@@ -2609,15 +2560,15 @@ async function desktopPrint() {
   } finally {
     recovered.close()
   }
-  const restarted = launch("North", "en")
+  const restarted = launch("North")
   clients.push(restarted)
   await restarted.ui.connect(restarted.site, true)
   await stopClients()
   browser("set", "viewport", "1280", "800")
-  click(zh.another)
-  waitAction(zh.choose)
+  click(en.another)
+  waitAction(en.choose)
   browser("upload", "#file", path)
-  click(zh.landscape)
+  click(en.landscape)
   for (const fraction of [0.4, 0.6]) {
     await until(
       () =>
@@ -2630,11 +2581,11 @@ async function desktopPrint() {
     })()`),
       `Unexpected Windows page at ${fraction}`
     )
-    if (fraction < 0.5) browser("click", `button[aria-label="${zh.doc_next}"]`)
+    if (fraction < 0.5) browser("click", `button[aria-label="${en.doc_next}"]`)
   }
   browser("screenshot", resolve(folder, "windows-output.png"))
-  click(zh.track)
-  waitAction(zh.check)
+  click(en.track)
+  waitAction(en.check)
   console.log(
     `PASS two concurrent MyGo clients, ${windowsQueues ? "Windows" : "goprint"} routing, recovery and output → ${path}`
   )
@@ -2649,7 +2600,6 @@ async function checkFonts(address: string, site: string, link: string) {
   assert.equal((await fetch(`${address}/api/fonts`, { method: "POST" })).status, 405)
   browser("open", `${address}/#access=${link}`)
   browser("wait", ".intake-title")
-  const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
   evaluate(`(() => {
     const original = window.fetch
     const gate = new Promise(resolve => window.releaseFonts = resolve)
@@ -2705,9 +2655,9 @@ async function checkFonts(address: string, site: string, link: string) {
   )
   browser("press", "Escape")
   await menuClosed()
-  click(labels.custom)
+  click(en.custom)
   browser("fill", ".range-input input", "1")
-  click(labels.landscape)
+  click(en.landscape)
   browser("click", "cap-widget")
   await until(() => evaluate("!document.querySelector('.send button').disabled"), "Font test Cap failed")
   browser("click", ".send button")
@@ -2722,12 +2672,11 @@ async function checkFonts(address: string, site: string, link: string) {
   assert.deepEqual(fonts.sort(), ["LiberationSans", "LiberationSansBoldItalic", "NotoSansSC"])
   assert(pdf.getPage(0).node.Resources()!.lookup(PDFName.XObject, PDFDict).keys().length > 0)
   console.log(
-    "PASS replacement during parallel font loading, selected page, bold italic, mixed-script run, original image and PDF-only submission"
+    "PASS replacement during parallel font loading, selected page, bold italic, mixed-width run, original image and PDF-only submission"
   )
 }
 
 async function checkLocalFonts() {
-  const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
   evaluate(`(() => {
     const original = window.fetch
     window.fontRequests = []
@@ -2744,13 +2693,13 @@ async function checkLocalFonts() {
   browser("wait", ".xp-font-trigger")
   assert.equal(evaluate("window.fontRequests.length"), 2)
   browser("click", ".xp-font-trigger")
-  click(labels.doc_font_local)
-  await text(labels.doc_font_denied)
+  click(en.doc_font_local)
+  await text(en.doc_font_denied)
   browser("press", "Escape")
   await menuClosed()
   browser("click", ".xp-font-error button")
   browser("click", ".xp-editor canvas[data-index]")
-  browser("click", `[aria-label="${labels.doc_select_all}"]`)
+  browser("click", `[aria-label="${en.doc_select_all}"]`)
   browser(
     "upload",
     ".xp-format input[accept*=ttf]",
@@ -2761,7 +2710,7 @@ async function checkLocalFonts() {
     "Local font was not applied"
   )
   assert.equal(evaluate("window.fontRequests.length"), 2)
-  click(labels.remove_file)
+  click(en.remove_file)
   console.log("PASS empty catalogue, bundled fallback, denied font permission and local TTF selection")
 }
 
@@ -2774,12 +2723,12 @@ async function checkDocumentFamilies(address: string, site: string, link: string
   const italic = face("Arial", 400, true)
   const supplied = regular && bold && italic
   const family = supplied ? regular.label : "X Printer Missing Family"
-  const header = new Paragraph({ children: [new TextRun({ text: zh.doc_preview, font: family, bold: true })] })
+  const header = new Paragraph({ children: [new TextRun({ text: fullwidthOne, font: family, bold: true })] })
   const footer = new Paragraph({
     children: [new TextRun({ text: "Footer", font: supplied ? italic.family : "Liberation Sans", italics: true })]
   })
   const cell = new TableCell({
-    children: [new Paragraph({ children: [new TextRun({ text: zh.doc_print, font: family })] })]
+    children: [new Paragraph({ children: [new TextRun({ text: fullwidthTwo, font: family })] })]
   })
   const document = new Document({
     sections: [
@@ -2830,7 +2779,7 @@ async function checkDocumentFamilies(address: string, site: string, link: string
   )
 }
 
-async function checkProtectedAccess(address: string, upstream: string, id: string, labels: typeof zh) {
+async function checkProtectedAccess(address: string, upstream: string, id: string) {
   const other = id === "0000000000000000" ? "1111111111111111" : "0000000000000000"
   const status = (job: string, headers: Record<string, string> = {}) => fetch(`${address}/api/jobs/${job}`, { headers })
   for (const job of [id, other]) {
@@ -2847,7 +2796,7 @@ async function checkProtectedAccess(address: string, upstream: string, id: strin
   browser("fill", ".query input[name=job]", other)
   await verifyForm()
   browser("click", ".query button[type=submit]")
-  await text(labels.no_job)
+  await text(en.no_job)
   assert(evaluate("document.querySelector('.query button[type=submit]').disabled"))
   browser("set", "viewport", "360", "780")
   browser("open", `${address}/jobs`)
@@ -2874,14 +2823,14 @@ async function checkProtectedAccess(address: string, upstream: string, id: strin
   console.log("PASS manual, direct and recent lookup, single-use Cap, job-scoped polling and private metadata")
 
   browser("open", `${address}/admin`)
-  await text(labels.signin)
+  await text(en.signin)
   checkLayout("login-mobile")
   await submitLogin(false, "incorrect")
-  await text(labels.wrong)
+  await text(en.wrong)
   browser("set", "viewport", "1280", "800")
   checkLayout("login-retry")
   await submitLogin()
-  waitAction(labels.new_code)
+  waitAction(en.new_code)
   for (let attempt = 3; attempt <= 6; attempt++) {
     const response = await fetch(`${address}/api/auth/sign-in/username`, {
       method: "POST",
@@ -2907,8 +2856,8 @@ async function checkProtectedAccess(address: string, upstream: string, id: strin
   })
   assert.equal(independent.status, 403)
   assert.equal((await independent.json()).error, "captcha")
-  click(labels.signout)
-  await text(labels.signin)
+  click(en.signout)
+  await text(en.signin)
   console.log("PASS login verification, credential retry, IP throttling behind Worker and independent sign-out")
 }
 
@@ -2967,7 +2916,6 @@ async function checkEdge() {
     browser("open", `${address}/#access=${link}`)
     browser("wait", ".intake-title")
     assert(!evaluate(`!!document.querySelector('.intake .panel-footer')`))
-    const labels = evaluate("document.documentElement.lang.startsWith('zh')") ? zh : en
     browser("upload", "#file", resolve(folder, "test.docx"))
     await until(
       () =>
@@ -2976,9 +2924,9 @@ async function checkEdge() {
         ),
       "Missing Edge preview"
     )
-    click(labels.color)
-    click(labels.double)
-    click(labels.more_copies)
+    click(en.color)
+    click(en.double)
+    click(en.more_copies)
     browser("click", "cap-widget")
     await until(() => evaluate("!document.querySelector('.send button').disabled"), "Edge Cap failed")
     browser("click", ".send button")
@@ -2992,7 +2940,7 @@ async function checkEdge() {
     await printed()
     await checkEmbeddedFonts(simulationOutput(site, id))
     console.log("PASS Worker → local VPC stub → private Web API → signed RustFS download → color duplex simulator")
-    await checkProtectedAccess(address, privateUrl, id, labels)
+    await checkProtectedAccess(address, privateUrl, id)
     if (process.argv.includes("--access")) return
     assert((await heartbeat()).ok)
     await checkFonts(address, site, link)
@@ -3010,10 +2958,10 @@ async function checkApplication() {
   await checkAccessWindow(access)
   await checkPrintPolicy()
   browser("open", origin)
-  waitAction(zh.enter)
+  waitAction(en.enter)
   browser("fill", "#link", url)
   browser("press", "Enter")
-  waitAction(zh.choose)
+  waitAction(en.choose)
   assert.equal(evaluate("location.hash"), "")
   checkLayout("upload")
   assert(!evaluate("!!document.querySelector('.setting, .send')"), "Print options appeared before document selection")
@@ -3025,9 +2973,9 @@ async function checkApplication() {
   await publish(east, false)
   await publish(west, true)
   browser("upload", "#file", resolve("public/app-icon.png"))
-  waitAction(zh.replace)
-  click(zh.remove_file)
-  waitAction(zh.choose)
+  waitAction(en.replace)
+  click(en.remove_file)
+  waitAction(en.choose)
   const socket = socketFor(tokens.get(east)!)
   const other = socketFor(tokens.get(west)!)
   let wakes = 0
@@ -3050,8 +2998,8 @@ async function checkApplication() {
     [resolve(folder, "test.docx"), "docx"],
     [resolve("public/app-icon.png"), "image"]
   ]) {
-    click(zh.another)
-    waitAction(zh.choose)
+    click(en.another)
+    waitAction(en.choose)
     if (kind === "image") {
       checkExportedMargins()
       browser("set", "viewport", "390", "844")
@@ -3066,7 +3014,6 @@ async function checkApplication() {
   await desktopPrint()
   browser("fill", ".query input[name=job]", ids[0])
   await lookupJob(ids[0])
-  await changeLanguage("en")
   await text(en.completed)
   checkLayout("completed-en")
   browser("open", url)
@@ -3086,11 +3033,11 @@ async function checkApplication() {
   await checkReplay(access, ids[0], true)
   await checkRateLimit(ids[0])
   await checkTouch()
-  console.log("PASS admin access, QR revocation, job lookup, polling, language and mobile layout")
+  console.log("PASS admin access, QR revocation, job lookup, polling and mobile layout")
 }
 
 function checkKeyTab(protocol: "MCP" | "HTTP") {
-  const action = zh.create_api_key.replace("{protocol}", protocol)
+  const action = en.create_api_key.replace("{protocol}", protocol)
   waitAction(action)
   assert.deepEqual(
     evaluate(`({
@@ -3129,13 +3076,13 @@ async function checkApiKeys() {
     )
   }
   const issue = async (protocol: "HTTP" | "MCP", name: string) => {
-    const newKey = zh.create_api_key.replace("{protocol}", protocol)
+    const newKey = en.create_api_key.replace("{protocol}", protocol)
     waitAction(newKey)
     click(newKey)
     browser("wait", "input[name=name]")
     browser("fill", "input[name=name]", name)
     assert(evaluate("document.querySelector('button[type=submit]').disabled"))
-    if (protocol === "HTTP") await text(zh.api_key_no_printers)
+    if (protocol === "HTTP") await text(en.api_key_no_printers)
     browser("click", protocol === "HTTP" ? allowAll : firstPrinter)
     checkLayout(protocol === "HTTP" ? "key-form-all-empty" : "key-form")
     if (protocol === "MCP") {
@@ -3145,12 +3092,12 @@ async function checkApiKeys() {
       checkPrinterRows(44)
       browser("set", "viewport", "1280", "800")
     }
-    click(zh.issue_key)
-    await text(zh.api_key_once)
+    click(en.issue_key)
+    await text(en.api_key_once)
     const [url, token] = evaluate("Array.from(document.querySelectorAll('[role=dialog] input'), input => input.value)")
     assert.equal(url, `${origin}/api/${protocol === "HTTP" ? "v1" : "mcp"}`)
     assert.match(token, new RegExp(`^xp_${protocol.toLowerCase()}_[A-Za-z0-9_-]{43}$`))
-    click(zh.step_done)
+    click(en.step_done)
     await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Key did not close")
     return token as string
   }
@@ -3158,9 +3105,9 @@ async function checkApiKeys() {
   browser("wait", "[role=tab][aria-selected=false]")
   browser("click", "[role=tab][aria-selected=false]")
   const other = await issue("HTTP", "Other")
-  await text(zh.all_printers)
+  await text(en.all_printers)
   const station = create("devices", { remark: "Office" })
-  const printer = "前台打印机"
+  const printer = "Front desk printer"
   tokens.set(unique, station.token)
   stationIds.set(unique, station.id)
   assert(
@@ -3237,51 +3184,49 @@ async function checkApiKeys() {
   browser("click", "[role=tab][aria-selected=false]")
   checkKeyTab("MCP")
   checkLayout("api-keys-mobile")
-  await changeLanguage("en")
   browser("set", "viewport", "320", "640")
   checkLayout("api-keys-en-small")
-  await changeLanguage("zh")
   browser("set", "viewport", "1280", "800")
   const actions = "[role=tabpanel] .key-row [aria-haspopup=menu]"
   const probe = () => fetch(`${origin}/api/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}` } })
   for (const enabled of [false, true]) {
     browser("click", actions)
-    click(enabled ? zh.enable : zh.disable)
+    click(enabled ? en.enable : en.disable)
     await menuClosed()
     await until(
       () =>
         evaluate(`document.querySelector('[role=tabpanel] .status').textContent`) ===
-        (enabled ? zh.enabled : zh.paused),
+        (enabled ? en.enabled : en.paused),
       "Key toggle failed"
     )
     assert.equal((await probe()).status === 401, !enabled)
   }
   browser("click", actions)
-  click(zh.edit)
+  click(en.edit)
   browser("wait", secondPrinter)
   browser("click", allowAll)
   browser("wait", `${secondPrinter}:disabled[aria-checked=true]`)
   checkLayout("key-form-all")
-  click(zh.save)
+  click(en.save)
   await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Edit did not close")
-  await text(zh.all_printers)
+  await text(en.all_printers)
   assert.equal((await database`SELECT printer_ids FROM api_keys WHERE id=${id}`)[0].printer_ids, null)
   browser("click", actions)
-  click(zh.edit)
+  click(en.edit)
   browser("wait", `${allowAll}[aria-checked=true]`)
   browser("click", allowAll)
   assert(evaluate("document.querySelector('button[type=submit]').disabled"))
   browser("click", firstPrinter)
   browser("click", secondPrinter)
-  click(zh.save)
+  click(en.save)
   await text("Private")
   await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Edit did not close")
   assert.equal((await database`SELECT cardinality(printer_ids) AS count FROM api_keys WHERE id=${id}`)[0].count, 2)
   browser("click", actions)
-  click(zh.api_key_delete)
-  await text(zh.api_key_delete_warning)
+  click(en.api_key_delete)
+  await text(en.api_key_delete_warning)
   browser("click", "[role=dialog] button[type=submit]")
-  await text(zh.api_key_empty.replace("{protocol}", "MCP"))
+  await text(en.api_key_empty.replace("{protocol}", "MCP"))
   assert.equal((await probe()).status, 401)
   console.log("PASS MCP and HTTP tabs, admin key creation, isolation, time windows, editing, revocation and deletion")
 }
@@ -3314,7 +3259,7 @@ try {
   await checkSetup()
   if (setupOnly) {
     await submitLogin()
-    waitAction(zh.new_code)
+    waitAction(en.new_code)
     console.log("PASS login after setup")
     if (externalOnly) await checkApiKeys()
     if (devicesOnly) await checkDeviceAccess()
@@ -3324,7 +3269,7 @@ try {
     const id = crypto.randomUUID()
     await database`INSERT INTO access_codes (id, name, enabled, starts_at) VALUES (${id}, 'Office', true, now())`
     browser("open", `${origin}/#access=${id}`)
-    waitAction(zh.choose)
+    waitAction(en.choose)
     browser("set", "viewport", "1280", "800")
     await checkEditor()
     await checkInsertions()

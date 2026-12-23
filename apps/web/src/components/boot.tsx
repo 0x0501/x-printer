@@ -1,13 +1,11 @@
 import { ScriptOnce } from "@tanstack/react-router"
 import { useState } from "react"
-import { baseLocale, localStorageKey } from "@/paraglide/runtime.js"
 
 const progressScript = `(() => {
   const bar = document.querySelector(".boot-progress")
   try {
-    const locale = localStorage.getItem("${localStorageKey}")
     const access = location.pathname === "/" && (location.hash.includes("access=") || sessionStorage.getItem("access"))
-    if (access || (locale && locale !== "${baseLocale}")) document.documentElement.dataset.splash = ""
+    if (access) document.documentElement.dataset.splash = ""
   } catch {}
   const assets = document.querySelectorAll('link[rel="stylesheet"], link[rel="modulepreload"], .boot img')
   const steps = assets.length + 1

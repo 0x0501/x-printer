@@ -18,7 +18,7 @@ export const Route = createRootRoute({
     ]
   }),
   shellComponent: ({ children }) => (
-    <html lang="zh-CN" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
       </head>

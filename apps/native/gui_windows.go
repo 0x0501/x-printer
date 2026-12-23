@@ -195,7 +195,7 @@ func (app *panel) showWindow() {
 
 func (app *panel) trayItems() []*mygo.MenuItem {
 	items := []*mygo.MenuItem{
-		{Label: app.tr("Open X Printer"), Click: func(*mygo.MenuItem, *mygo.Window) { app.showWindow() }},
+		{Label: "Open X Printer", Click: func(*mygo.MenuItem, *mygo.Window) { app.showWindow() }},
 	}
 	if app.canTogglePrinting() {
 		items = append(items, &mygo.MenuItem{
@@ -204,7 +204,7 @@ func (app *panel) trayItems() []*mygo.MenuItem {
 		})
 	}
 	return append(items, mygo.Separator(), &mygo.MenuItem{
-		Label: app.tr("Quit"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
+		Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
 	})
 }
 
@@ -252,9 +252,7 @@ func (app *panel) init() {
 		Title: appName, Width: 808, Height: 624, MinWidth: 640, MinHeight: 420,
 		Frameless: true, Hidden: app.background && profile.validate() == nil,
 		BackgroundColor: "light-dark(#ffffff, #111111)",
-		Content: ui.View(func() {
-			ui.DynamicOn(func() string { return app.preferences.Get().Language }, func(string) { app.view() })
-		}),
+		Content:         ui.View(app.view),
 	})
 	app.syncMaximized()
 	app.window.OnMaximize(app.syncMaximized)

@@ -1,8 +1,7 @@
 import { useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, FileSearch, History, ListChecks, ListTree, RefreshCw } from "lucide-react"
-import { lazy, Suspense, useContext, useRef, useState } from "react"
+import { lazy, Suspense, useRef, useState } from "react"
 import type { JobHistory, JobRecord } from "@x-printer/shared"
-import { LanguageContext } from "@/components/preferences"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -14,7 +13,6 @@ import { RowActions, type RowAction } from "@/features/admin/row-actions"
 const DocumentPreview = lazy(() => import("@/document"))
 
 function Preview({ job }: { job: JobRecord }) {
-  const locale = useContext(LanguageContext)
   const pdf = useQuery({
     queryKey: ["admin", "pdf", job.id],
     queryFn: async ({ signal }) => {
@@ -35,7 +33,6 @@ function Preview({ job }: { job: JobRecord }) {
           paper={job.settings.paper}
           orientation={job.settings.orientation}
           margin={0}
-          locale={locale}
           onReady={() => {}}
           onError={() => {}}
           action={null}
@@ -52,7 +49,6 @@ function JobStatus({ job }: { job: JobRecord }) {
 }
 
 function Details({ id, current }: { id: string; current?: JobRecord }) {
-  const locale = useContext(LanguageContext)
   const record = useQuery({
     queryKey: ["admin", "job", id],
     queryFn: ({ signal }) => request<JobRecord>(`admin/jobs/${id}`, { signal }),
@@ -63,8 +59,7 @@ function Details({ id, current }: { id: string; current?: JobRecord }) {
   const job = current ?? record.data
   if (!current && record.error) return <ErrorText text={explain(record.error)} />
   if (!job) return <Busy />
-  const timestamp = (value: string) =>
-    new Date(value).toLocaleString(locale, { dateStyle: "medium", timeStyle: "long" })
+  const timestamp = (value: string) => new Date(value).toLocaleString("en", { dateStyle: "medium", timeStyle: "long" })
   const { client, settings } = job
   const rows = [
     [m.printer(), job.printer],

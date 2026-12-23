@@ -1,9 +1,8 @@
 import { useQuery } from "@tanstack/react-query"
 import { createFileRoute } from "@tanstack/react-router"
 import { ArrowRight, LoaderCircle, RefreshCw } from "lucide-react"
-import { lazy, Suspense, useContext, useEffect, useState, type FormEvent } from "react"
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react"
 import type { Dashboard } from "@x-printer/shared"
-import { LanguageContext } from "@/components/preferences"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -27,7 +26,6 @@ export const Route = createFileRoute("/admin")({
 const AdminDashboard = lazy(() => import("@/features/admin/dashboard"))
 
 function Admin() {
-  useContext(LanguageContext)
   const { section = "codes" } = Route.useSearch()
   const dashboard = useQuery({
     queryKey: ["admin"],

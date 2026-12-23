@@ -62,6 +62,41 @@ func printFixture(test *testing.T, handler http.HandlerFunc) (*station, *api, *j
 	return worker, client, item
 }
 
+func TestConcurrentSubmissionLeases(test *testing.T) {
+	worker, server, item := printFixture(test, nil)
+	prepare := func(name string) execution {
+		item.Lease = name
+		message := event{item.lease, server.device, unsubmitted, ""}
+		if err := worker.local.begin(server, message, item); err != nil {
+			test.Fatal(err)
+		}
+		return execution{local: worker.local, server: server, lease: item.lease}
+	}
+	first, second := prepare("one"), prepare("two")
+	results := make(chan error, 2)
+	go func() { results <- first.submitting() }()
+	go func() { results <- second.submitting() }()
+	var admitted, held int
+	for range 2 {
+		switch err := <-results; err {
+		case nil:
+			admitted++
+		case errAlreadyExecuted:
+			held++
+		default:
+			test.Fatal(err)
+		}
+	}
+	if admitted != 1 || held != 1 {
+		test.Fatalf("got %d spooler handoffs and %d reviews", admitted, held)
+	}
+	item.Reprint++
+	reprint := prepare("authorized")
+	if err := reprint.submitting(); err != nil {
+		test.Fatal(err)
+	}
+}
+
 func TestInterruptedDownloadAndLostReceipt(test *testing.T) {
 	var downloads, receipts atomic.Int32
 	var restored atomic.Bool
@@ -125,6 +160,35 @@ func TestInterruptedDownloadAndLostReceipt(test *testing.T) {
 	}
 	if worker.system.(*testPrinter).prints.Load() != 2 {
 		test.Fatal("admin reprint blocked")
+	}
+}
+
+func TestFaultAfterSpoolingRequiresReview(test *testing.T) {
+	var reviews atomic.Int32
+	worker, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		if request.Method == "GET" {
+			response.Write(samplePDF())
+			return
+		}
+		var message event
+		json.NewDecoder(request.Body).Decode(&message)
+		if message.State == review {
+			reviews.Add(1)
+		}
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	backend := worker.system.(*testPrinter)
+	backend.run = func(context.Context, string) error { return printerFault("paper_jam") }
+	devices := []printer{{Name: item.Printer}}
+	if err := worker.execute(test.Context(), server, item, devices); !errors.Is(err, printerFault("paper_jam")) {
+		test.Fatalf("expected a paper jam, got %v", err)
+	}
+	item.Lease = "replayed"
+	if err := worker.execute(test.Context(), server, item, devices); err != nil {
+		test.Fatal(err)
+	}
+	if reviews.Load() != 1 || backend.prints.Load() != 1 {
+		test.Fatal("a fault after spooling must require review before a reprint")
 	}
 }
 
@@ -404,7 +468,7 @@ func TestCrashBetweenApprovalAndReceipt(test *testing.T) {
 			if err := worker.local.begin(server, message, item); err != nil {
 				test.Fatal(err)
 			}
-			run := execution{worker.local, server, item.lease}
+			run := execution{local: worker.local, server: server, lease: item.lease}
 			if submitted {
 				if err := run.submitting(); err != nil {
 					test.Fatal(err)

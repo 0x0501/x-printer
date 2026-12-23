@@ -27,7 +27,6 @@ import type { DocumentPreviewProps } from "@/document"
 import { MissingGlyphError } from "@/document/paper"
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-import type { Locale } from "@/paraglide/runtime.js"
 
 const Preview = lazy(() => import("@/document"))
 type PreviewApi = Parameters<DocumentPreviewProps["onReady"]>[0]
@@ -60,8 +59,12 @@ function pendingKey(scope: string) {
   }
 }
 
+function withSubmissionLock<T>(scope: string, action: () => T) {
+  return navigator.locks ? navigator.locks.request(scope, action) : action()
+}
+
 function reserve(scope: string) {
-  const store = () => {
+  return withSubmissionLock(scope, () => {
     try {
       const previous = localStorage.getItem(scope)
       const key = previous ?? submissionId()
@@ -70,8 +73,7 @@ function reserve(scope: string) {
     } catch {
       throw new ApiError("submission_storage", 0)
     }
-  }
-  return navigator.locks ? navigator.locks.request(scope, store) : store()
+  })
 }
 
 function lookup(access: string, key: string) {
@@ -189,14 +191,13 @@ function MarginSettings({
 type WorkspaceProps = {
   accessKey: string
   disconnected: boolean
-  locale: Locale
 }
 
 export default function Workspace({ access, ...props }: WorkspaceProps & { access?: Access }) {
   return access ? <PrintWorkspace access={access} {...props} /> : <Busy />
 }
 
-function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspaceProps & { access: Access }) {
+function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { access: Access }) {
   const { settings: draft, update } = useSettings()
   const navigate = useNavigate()
   const client = useQueryClient()
@@ -207,6 +208,7 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
   const alternateMargin = useRef<Settings["margin"]>(undefined)
   const [token, setToken] = useState("")
   const [challenge, setChallenge] = useState(0)
+  const submitting = useRef(false)
   const [sending, setSending] = useState(false)
   const [slowUpload, setSlowUpload] = useState<{ key: string; controller: AbortController }>()
   const [target, setTarget] = useState("")
@@ -314,25 +316,27 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
     setChallenge(value => value + 1)
   }
 
-  function acknowledge(key: string) {
-    if (pendingKey(scope) === key) localStorage.removeItem(scope)
-    setPending(pendingKey(scope))
-    setError("")
+  async function acknowledge(key: string) {
+    await withSubmissionLock(scope, () => {
+      if (pendingKey(scope) === key) localStorage.removeItem(scope)
+      setPending(pendingKey(scope))
+      setError("")
+    })
   }
 
   async function openJob(key: string, id: string) {
     localStorage.setItem("recent", id)
     await navigate({ to: "/jobs", search: { id } })
-    acknowledge(key)
+    await acknowledge(key)
   }
 
   async function send() {
-    if (!preview || !file || !token || !printer || sending || problem) return
+    if (!preview || !file || !token || !printer || submitting.current || problem) return
+    submitting.current = true
     setSending(true)
     setError("")
     try {
-      const pdf = await preview.exportPdf(pages)
-      if (pdf.size > 30 * 1024 * 1024) throw new ApiError("large", 413)
+      // Reserve before export so overlapping tabs share a key even when one export is slow.
       const { key, previous } = await reserve(scope)
       setPending(key)
       if (previous) {
@@ -341,8 +345,10 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
           client.setQueryData(["submission", scope, key], saved)
           return
         }
-        if (pendingKey(scope) !== key) throw new ApiError("submission_conflict", 409)
       }
+      const pdf = await preview.exportPdf(pages)
+      if (pdf.size > 30 * 1024 * 1024) throw new ApiError("large", 413)
+      if (pendingKey(scope) !== key) throw new ApiError("submission_conflict", 409)
       const controller = new AbortController()
       const check = window.setTimeout(() => setSlowUpload({ key, controller }), 12_000)
       // Allow a slow uplink (16 KiB/s) plus time for connection and server processing.
@@ -380,6 +386,7 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
       setToken("")
       setChallenge(value => value + 1)
     } finally {
+      submitting.current = false
       setSending(false)
     }
   }
@@ -515,7 +522,6 @@ function PrintWorkspace({ access, accessKey, disconnected, locale }: WorkspacePr
                 paper={settings.paper}
                 orientation={settings.orientation}
                 margin={settings.margin}
-                locale={locale}
                 action={printAction}
                 onReady={setPreview}
                 onError={setError}

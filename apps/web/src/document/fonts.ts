@@ -29,16 +29,16 @@ const defaults = [
   "Segoe UI",
   "Ink Free",
   "Fantasy",
-  "华文宋体",
-  "华文黑体",
-  "华文仿宋",
-  "华文楷体",
-  "华文琥珀",
-  "华文隶书",
-  "华文新魏",
-  "华文行楷",
-  "华文中宋",
-  "华文彩云"
+  "STSong",
+  "STHeiti",
+  "STFangsong",
+  "STKaiti",
+  "STHupo",
+  "STLiti",
+  "STXinwei",
+  "STXingkai",
+  "STZhongsong",
+  "STCaiyun"
 ]
 const key = (name: string) =>
   name

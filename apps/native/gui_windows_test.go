@@ -26,7 +26,7 @@ func testPanel(worker *station, profile config) *panel {
 		station:      worker,
 		profile:      ui.NewSignal(&profile),
 		state:        ui.NewSignal(&snapshot),
-		preferences:  ui.NewSignal(preferences{Language: "en", Theme: "system"}),
+		preferences:  ui.NewSignal(preferences{Theme: "system"}),
 		tokenVisible: ui.NewSignal(false),
 		formError:    ui.NewSignal(""),
 		history:      ui.NewSignal(false),

@@ -18,7 +18,7 @@ async function relay(headers: Record<string, string>, path = "/api/jobs") {
     headers,
     ...(path === "/api/jobs" ? { method: "POST", body: "pdf" } : {})
   })
-  Object.assign(request, { cf: { country: "TW", region: "臺北市", city: "臺北市", timezone: "Asia/Taipei" } })
+  Object.assign(request, { cf: { country: "TW", region: "Taipei", city: "Taipei", timezone: "Asia/Taipei" } })
   let forwarded: Request | undefined
   await proxy.fetch(request, {
     VPC_SERVICE: {
@@ -76,7 +76,7 @@ assert.equal(upload.headers.get("X-Printer-ID"), "selected")
 const source = visitor(upload.headers, "127.0.0.1")
 assert.deepEqual(jobClient(upload.headers, source), {
   ip: "203.0.113.19",
-  region: "TW / 臺北市",
+  region: "TW / Taipei",
   timeZone: "Europe/London",
   mac: null,
   userAgent: "Windows Chrome/140",

@@ -86,6 +86,8 @@ export function decodeFiles(input: z.infer<typeof uploadInput>) {
   return input.files.map(({ name, data }) => ({ name, data: Buffer.from(data, "base64") }))
 }
 
+const inFlight = new Map<string, Promise<{ id: string }>>()
+
 export function printing(key: Grant, client: JobClient) {
   return {
     async listPrinters() {
@@ -106,36 +108,52 @@ export function printing(key: Grant, client: JobClient) {
       const request = requestId
         ? { requestId, requestHash: checksum(Buffer.from(JSON.stringify([printer, fileKeys, range, settings]))) }
         : undefined
-      if (request) {
-        const existing = await previousPrint(key, request)
-        if (existing) return existing
-      }
-      const target = await printerStatus(key, printer)
-      const selected = await db.transaction(tx => destination(tx, target.id, settings))
-      if (selected.name !== printer) throw new HttpError(409, "printer_changed")
-      const { data, pages } = await composeFiles(key, fileKeys, range, settings)
-      const job = await enqueue({
-        request,
-        data,
-        pages,
-        settings,
-        selected,
-        client: { ...client, device: `${key.protocol.toUpperCase()} · ${key.name}` },
-        submission: crypto.randomUUID(),
-        sha256: checksum(data),
-        async authorize(tx) {
-          const current = await recheck(key, tx)
-          if (current.printerIds !== null && !current.printerIds.includes(selected.id))
-            throw new HttpError(403, "restricted")
-          return { apiKeyId: key.id }
+      async function submit() {
+        if (request) {
+          const existing = await previousPrint(key, request)
+          if (existing) return existing
         }
-      })
-      if (job) return job
-      if (request) {
-        const concurrent = await previousPrint(key, request)
-        if (concurrent) return concurrent
+        const target = await printerStatus(key, printer)
+        const selected = await db.transaction(tx => destination(tx, target.id, settings))
+        if (selected.name !== printer) throw new HttpError(409, "printer_changed")
+        const { data, pages } = await composeFiles(key, fileKeys, range, settings)
+        const job = await enqueue({
+          request,
+          data,
+          pages,
+          settings,
+          selected,
+          client: { ...client, device: `${key.protocol.toUpperCase()} · ${key.name}` },
+          submission: crypto.randomUUID(),
+          sha256: checksum(data),
+          async authorize(tx) {
+            const current = await recheck(key, tx)
+            if (current.printerIds !== null && !current.printerIds.includes(selected.id))
+              throw new HttpError(403, "restricted")
+            return { apiKeyId: key.id }
+          }
+        })
+        if (job) return job
+        if (request) {
+          const concurrent = await previousPrint(key, request)
+          if (concurrent) return concurrent
+        }
+        throw new HttpError(409, "submission_conflict")
       }
-      throw new HttpError(409, "submission_conflict")
+      if (!request) return submit()
+
+      // Share the PDF conversion only for identical requests with the same printer permissions.
+      // The database unique constraint also protects retries across processes and restarts.
+      const identity = JSON.stringify([key.id, key.printerIds, request.requestId, request.requestHash])
+      const pending = inFlight.get(identity)
+      if (pending) return pending
+      const submission = submit()
+      inFlight.set(identity, submission)
+      try {
+        return await submission
+      } finally {
+        inFlight.delete(identity)
+      }
     },
     listJobs: (input: z.infer<typeof historyInput>) => apiJobHistory(key, input),
     getJob: ({ id }: z.infer<typeof jobInput>) => status(id, key),

@@ -1,9 +1,8 @@
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import type { ComponentProps } from "react"
 import { DayPicker } from "react-day-picker"
-import { zhCN, enUS } from "react-day-picker/locale"
+import { enUS } from "react-day-picker/locale"
 import { cn } from "@/lib/utils"
-import { getLocale } from "@/paraglide/runtime.js"
 import { buttonVariants } from "@/components/ui/button"
 
 export function Calendar({ className, classNames, ...props }: ComponentProps<typeof DayPicker>) {
@@ -11,7 +10,7 @@ export function Calendar({ className, classNames, ...props }: ComponentProps<typ
   return (
     <DayPicker
       data-slot="calendar"
-      locale={getLocale() === "zh" ? zhCN : enUS}
+      locale={enUS}
       showOutsideDays
       className={cn("p-3 text-sm", className)}
       classNames={{

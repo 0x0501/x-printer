@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query"
 import { createFileRoute, Link, useHydrated } from "@tanstack/react-router"
 import { ArrowRight, ChevronRight, Link2, Link2Off, ScanQrCode } from "lucide-react"
-import { lazy, Suspense, useContext, useEffect, useRef, useState } from "react"
+import { lazy, Suspense, useEffect, useRef, useState } from "react"
 import type { Access } from "@x-printer/shared"
 import { Busy, ErrorText } from "@/components/shared"
-import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ApiError, explain, request } from "@/lib/api"
@@ -24,7 +23,6 @@ function readKey() {
 }
 
 function Home() {
-  const locale = useContext(LanguageContext)
   const hydrated = useHydrated()
   const [key, setKey] = useState("")
   const [invalid, setInvalid] = useState(false)
@@ -68,7 +66,7 @@ function Home() {
   if (key && !revoked && (access.isPending || access.data))
     return (
       <Suspense fallback={<Busy />}>
-        <Workspace key={key} accessKey={key} access={access.data} disconnected={!!access.error} locale={locale} />
+        <Workspace key={key} accessKey={key} access={access.data} disconnected={!!access.error} />
       </Suspense>
     )
   const recent = hydrated && localStorage.getItem("recent")
@@ -82,13 +80,13 @@ function Home() {
           }}
           className="entry-form"
         >
-          <h1>{revoked ? m.link_inactive() : m.begin({}, { locale })}</h1>
+          <h1>{revoked ? m.link_inactive() : m.begin()}</h1>
           <p className={revoked ? "subtitle unavailable" : "subtitle"}>
             {revoked ? <Link2Off size={16} /> : <ScanQrCode size={16} />}
-            {revoked ? m.expired() : m.scan({}, { locale })}
+            {revoked ? m.expired() : m.scan()}
           </p>
           <label className="sr-only" htmlFor="link">
-            {m.link({}, { locale })}
+            {m.link()}
           </label>
           <div className="link-input">
             <div className="icon-input">
@@ -102,20 +100,20 @@ function Home() {
                 autoComplete="off"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder={m.paste({}, { locale })}
+                placeholder={m.paste()}
                 required
               />
             </div>
-            <Button type="submit" size="icon" label={m.enter({}, { locale })} disabled={!hydrated}>
+            <Button type="submit" size="icon" label={m.enter()} disabled={!hydrated}>
               <ArrowRight />
             </Button>
           </div>
           <ErrorText text={invalid ? m.bad_link() : !revoked && access.error ? explain(access.error) : undefined} />
         </form>
         <div className="panel-footer">
-          <span>{recent ? m.recent() : m.has_job({}, { locale })}</span>
+          <span>{recent ? m.recent() : m.has_job()}</span>
           <Link className="continue" to="/jobs" search={recent ? { id: recent } : {}}>
-            {recent ? <span className="font-mono">{recent}</span> : m.track({}, { locale })}
+            {recent ? <span className="font-mono">{recent}</span> : m.track()}
             <ChevronRight size={16} />
           </Link>
         </div>

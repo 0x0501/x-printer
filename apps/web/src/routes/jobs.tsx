@@ -1,16 +1,14 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link, useHydrated } from "@tanstack/react-router"
 import { ArrowRight, Check, CircleAlert, CircleCheck, Clock3, Download, History, Printer, Search } from "lucide-react"
-import { useContext, useEffect, useRef, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import type { JobTracking, Status } from "@x-printer/shared"
 import { Busy, CopyButton, ErrorText } from "@/components/shared"
-import { LanguageContext } from "@/components/preferences"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Verification } from "@/components/verification"
 import { ApiError, explain, request } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
-import type { Locale } from "@/paraglide/runtime.js"
 
 export const Route = createFileRoute("/jobs")({
   validateSearch: (search): { id?: string } => ({ id: typeof search.id === "string" ? search.id : undefined }),
@@ -28,7 +26,7 @@ const icons = {
   review: CircleAlert
 }
 
-function Receipt({ job, locale }: { job: Status; locale: Locale }) {
+function Receipt({ job }: { job: Status }) {
   const Icon = icons[job.state]
   const current = stages.findIndex(stage => stage === job.state)
   const note =
@@ -84,7 +82,7 @@ function Receipt({ job, locale }: { job: Status; locale: Locale }) {
         </div>
         <div>
           <dt>{m.submitted()}</dt>
-          <dd>{new Date(job.createdAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}</dd>
+          <dd>{new Date(job.createdAt).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" })}</dd>
         </div>
       </dl>
       <div className="panel-footer">
@@ -109,7 +107,6 @@ function needsVerification(error: unknown) {
 }
 
 function JobLookup({ id }: { id: string }) {
-  const locale = useContext(LanguageContext)
   const navigate = Route.useNavigate()
   const client = useQueryClient()
   const hydrated = useHydrated()
@@ -171,15 +168,15 @@ function JobLookup({ id }: { id: string }) {
     <div className="center-page">
       <section className="entry panel">
         <form className="entry-form" onSubmit={lookup}>
-          <h1>{m.track({}, { locale })}</h1>
+          <h1>{m.track()}</h1>
           <div className={verified ? "query link-input" : "query grid gap-3"}>
             <Input
               name="job"
               required
-              aria-label={m.job_id({}, { locale })}
+              aria-label={m.job_id()}
               autoCapitalize="characters"
               spellCheck={false}
-              placeholder={m.query_tip({}, { locale })}
+              placeholder={m.query_tip()}
               ref={input}
               defaultValue={id}
               readOnly={waiting}
@@ -189,13 +186,13 @@ function JobLookup({ id }: { id: string }) {
               }}
             />
             {!verified && <Verification key={challenge} onToken={setToken} />}
-            {value && !valid && (jobId.length >= 16 || value === id) && <ErrorText text={m.no_job({}, { locale })} />}
+            {value && !valid && (jobId.length >= 16 || value === id) && <ErrorText text={m.no_job()} />}
             <Button
               type="submit"
               className="justify-self-end"
               caption={!verified}
               size="icon"
-              label={m.check({}, { locale })}
+              label={m.check()}
               disabled={!valid || waiting || (verified ? isFetching : !token)}
             >
               <Search />
@@ -216,7 +213,7 @@ function JobLookup({ id }: { id: string }) {
           </div>
         )}
         {current && isFetching && !job && <Busy />}
-        {job && <Receipt job={job} locale={locale} />}
+        {job && <Receipt job={job} />}
       </section>
     </div>
   )

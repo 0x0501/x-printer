@@ -1,6 +1,6 @@
 ---
 name: x-printer
-description: Use X Printer MCP to find available printers, diagnose faults, print PDFs or images, search print history, recover a timed-out submission, track a job, or cancel a pending job. Use for requests such as “打印这份文件”, “查看打印记录”, “打印超时了” and “取消打印”.
+description: Use X Printer MCP to find available printers, diagnose faults, print PDFs or images, search print history, recover a timed-out submission, track a job, or cancel a pending job. Use for requests such as “Print this file”, “Show my print history”, “My print request timed out” and “Cancel printing”.
 ---
 
 # X Printer

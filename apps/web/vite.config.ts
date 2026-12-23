@@ -26,7 +26,7 @@ export default defineConfig({
     paraglideVitePlugin({
       project: "./project.inlang",
       outdir: "./src/paraglide",
-      strategy: ["localStorage", "baseLocale"],
+      strategy: ["baseLocale"],
       emitTsDeclarations: true
     }),
     tailwindcss(),

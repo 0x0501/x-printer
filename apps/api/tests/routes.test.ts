@@ -72,6 +72,7 @@ test("all external routes require a protocol-specific Bearer key before parsing"
     ["/v1/printers/foo", "GET"],
     ["/v1/files", "POST"],
     ["/v1/jobs", "POST"],
+    ["/v1/jobs", "GET"],
     ["/v1/jobs/bad", "GET"],
     ["/v1/jobs/bad", "DELETE"]
   ]) {
@@ -94,7 +95,7 @@ test("external print defaults and ranges work across files without loosening the
   const { selectPages } = await import("@/api/print-files")
   const { settingsSchema } = await import("@x-printer/shared")
   const fileKeys = [crypto.randomUUID()]
-  const input = { printer: "前台打印机", fileKeys }
+  const input = { printer: "Front desk printer", fileKeys }
   expect(printInput.parse(input)).toEqual({
     ...input,
     paper: "A4",

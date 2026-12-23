@@ -93,7 +93,7 @@ func TestWindowsOutput(t *testing.T) {
 	defer local.close()
 	server := testAPI(t, testProfile())
 	item := job{lease: lease{"FEDCBA9876543210", "virtual"}, Printer: system.testName}
-	run := execution{local, server, item.lease}
+	run := execution{local: local, server: server, lease: item.lease}
 	if err := local.begin(server, event{item.lease, server.device, unsubmitted, ""}, &item); err != nil {
 		t.Fatal(err)
 	}

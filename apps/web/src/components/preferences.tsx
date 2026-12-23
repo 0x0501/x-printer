@@ -1,43 +1,7 @@
-import { Languages, Moon, Sun, SunMoon } from "lucide-react"
-import { createContext, useEffect, useState } from "react"
+import { Moon, Sun, SunMoon } from "lucide-react"
+import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger
-} from "@/components/ui/dropdown-menu"
 import { m } from "@/paraglide/messages.js"
-import { isLocale, locales, type Locale } from "@/paraglide/runtime.js"
-
-export const LanguageContext = createContext<Locale>("zh")
-
-export function LanguageMenu({ locale, change }: { locale: Locale; change: (next: Locale) => void }) {
-  return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" label={m.language()}>
-          <Languages />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="min-w-36">
-        <DropdownMenuRadioGroup
-          value={locale}
-          onValueChange={next => {
-            if (isLocale(next) && next !== locale) change(next)
-          }}
-        >
-          {locales.map(value => (
-            <DropdownMenuRadioItem key={value} value={value} lang={value === "zh" ? "zh-CN" : value}>
-              {m.language_name({}, { locale: value })}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
 
 const themeKey = "x-printer.theme"
 const darkQuery = "(prefers-color-scheme: dark)"

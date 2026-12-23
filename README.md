@@ -46,12 +46,12 @@ For agents that support skills, copy [skills/x-printer](skills/x-printer/SKILL.m
 | `list_printers` | `GET /printers` | Returns `printers` with the configured `name`, `id`, `color` and `duplex` for each authorized, enabled and online printer. |
 | `get_printer_status` | `GET /printers/{printer}` | Use the exact `printer` name, URL-encoded in the path. Returns `online`, `fault`, `seen` and capabilities. |
 | `upload_files` | `POST /files` | Send `{"files":[{"name":"report.pdf","data":"<base64>"}]}`. Returns `files` in order with `name`, `key`, `pages` and `expiresAt`. MCP also supplies a fresh `requestId`. REST also accepts repeated multipart `files` fields. |
-| `print_files` | `POST /jobs` | Supply the chosen `printer`, ordered `fileKeys` and optional print settings. Include `requestId` on MCP for safe retries. Returns one `id` for the merged job. |
-| `list_print_jobs` | MCP only | Pass `requestId` to find one submission, or list recent jobs with optional `printer` and `limit` (default 10, maximum 50). Returns `jobs` newest first, scoped to this key and its current printer permissions. |
+| `print_files` | `POST /jobs` | Supply the chosen `printer`, ordered `fileKeys` and optional print settings. Use `requestId` on MCP or the `Idempotency-Key` header on REST for safe retries. Returns one `id` for the merged job. |
+| `list_print_jobs` | `GET /jobs` | Pass `requestId` to find one submission, or list recent jobs with optional `printer` and `limit` (default 10, maximum 50). Returns `jobs` newest first, scoped to this key and its current printer permissions. |
 | `get_print_progress` | `GET /jobs/{id}` | Pass `id` to see `state`, `ahead`, `destination`, `pages`, `copies` and `createdAt`. |
 | `cancel_print` | `DELETE /jobs/{id}` | Pass `id`. Returns `cancelled` and `state`. Cancellation can stop `queued` and `leased` jobs until the server approves printing. |
 
-Always ask the user which printer to use if they have not chosen one, even when only one is available. An MCP client supporting form elicitation can present this choice directly. Other clients receive a prompt to ask and retry with the selected name. REST requires `printer`. If a REST submission loses its response, check **Print history** before retrying.
+Always ask the user which printer to use if they have not chosen one, even when only one is available. An MCP client supporting form elicitation can present this choice directly. Other clients receive a prompt to ask and retry with the selected name. REST requires `printer`.
 
 Uploads accept unencrypted PDFs, PNG, JPEG and WebP. The server decodes images up to 25 megapixels, converts them to PDF and stores the PDFs in private RustFS storage. Use raw Base64 without a data URL prefix. Upload keys expire after 24 hours. The server periodically deletes expired source files. Queued jobs use their own PDF. The input batch, converted batch and final job PDF are each limited to 30 MiB. Each input document and the combined document can contain up to 200 pages, with at most 500 printed pages including copies.
 
@@ -73,12 +73,13 @@ curl -fsS -H "Authorization: Bearer $HTTP_KEY" "$BASE/files" \
   -F 'files=@report.pdf' -F 'files=@photo.png'
 ```
 
-Use the returned keys in the desired order. The same JSON object works as the MCP `print_files` arguments. The next request submits a real print job.
+Use the returned file keys in the desired order. Generate and persist a UUID v4 as `REQUEST_ID` for each intended print. The next request submits a real print job.
 
 ```sh
 curl -fsS -H "Authorization: Bearer $HTTP_KEY" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $REQUEST_ID" \
   "$BASE/jobs" -d '{
-    "printer": "前台打印机",
+    "printer": "Front desk printer",
     "fileKeys": ["<report-key>", "<photo-key>"],
     "range": "all",
     "orientation": "landscape",
@@ -88,6 +89,12 @@ curl -fsS -H "Authorization: Bearer $HTTP_KEY" -H 'Content-Type: application/jso
 ```
 
 The four settings shown are the defaults. Page numbers run across the combined files starting at 1. `range` also accepts selections such as `1-3,5`. Use `portrait` for vertical printing, `1`–`99` copies, and `A3`, `A4`, `A5` or `Letter` paper. `color` and `duplex` default to `false` and require printer support when enabled. `margin` defaults to `0` and accepts 0–50 mm uniformly or `{ "top": 5, "right": 5, "bottom": 5, "left": 5 }`.
+
+If the response is lost, look up the original request. An empty result can mean the request is still running. Retry with the same HTTP key, header and body. Matching retries return the original job ID even after cancellation or upload expiry. A different payload under the same key returns `409 submission_conflict`. Each submission without an identifier creates an independent job. For those submissions, check recent jobs and confirm ambiguous results before sending another print.
+
+```sh
+curl -fsS -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs?requestId=$REQUEST_ID"
+```
 
 Set `JOB_ID` to the returned `id` and check progress. Use the second command only when cancellation is intended.
 
@@ -121,9 +128,9 @@ curl -fsS -X DELETE -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs/$JOB_ID"
 
 ## Design and icons
 
-On the web and Windows, the language menu marks the current language with a checkmark. The theme button cycles through Auto → Light → Dark → Auto and remembers the selection. Auto is the default and follows system changes while the app is open. Paper previews and QR codes keep their white backgrounds in both modes.
+The web and Windows interfaces use English. The theme button cycles through Auto → Light → Dark → Auto and remembers the selection. Auto is the default and follows system changes while the app is open. Paper previews and QR codes keep their white backgrounds in both modes.
 
-Each browser stores its choices locally and shares them across tabs. Each Windows station saves preferences separately from the encrypted printer profile in SQLite. Changing either preference leaves pending edits and the print queue intact.
+Each browser stores its theme locally and shares it across tabs. Each Windows station saves preferences separately from the encrypted printer profile in SQLite. Theme changes preserve pending edits and the print queue.
 
 Web and Windows use a 4-unit spacing scale. Use 4 for closely associated text, 8 between a label and control, 12 inside controls, 16 between fields and 24 between sections. The desktop header and sidebar share a 196-unit boundary. See `apps/web/src/styles/tokens.css` and `apps/native/internal/controls/theme.go`.
 
@@ -140,7 +147,7 @@ Windows uses the ICO for the executable. For the running app, Go resamples the 2
 ## Desktop and Web
 
 - The Windows x64 download is `x-printer.exe`. One Go application runs the frameless MyGo window, tray, goprint worker and SQLite outbox. Windows DPAPI protects the saved settings. The app connects outbound and listens on no local HTTP port.
-- The Web application uses TanStack Start, React, TanStack Query, Zustand, Tailwind CSS, shadcn components and Paraglide. The default locale is Simplified Chinese. English is available from the header. Both clients use Lucide icons.
+- The Web application uses TanStack Start, React, TanStack Query, Zustand, Tailwind CSS, shadcn components and Paraglide. Both clients use Lucide icons.
 - The Web image runs one Bun process. `apps/api/index.ts` sends all `/api/` requests to Hono. The device router handles `/api/device/ws` through `@hono/bun`. It verifies the device token before upgrading and again when the socket opens. The API tracks each connection by device and token version so it can wake a specific device or disconnect revoked sessions. `apps/web/server.ts` supplies the static files and [TanStack Start server](https://tanstack.com/start/latest/docs/framework/react/guide/hosting) for other paths. PostgreSQL holds the queue and RustFS holds private PDFs. Device connections, Cap challenges, tracking grants and rate limits live in the API process.
 
 | Input | Browser processing | Available settings |
@@ -155,7 +162,7 @@ For Word files, select text or place the cursor on the page to format text and p
 
 Hold Ctrl or Command and scroll over the preview to zoom, or choose a scale from the percentage menu. On small screens, swipe across the editing toolbar for more tools. Tap **Print** to choose a printer, review settings, complete verification and submit. Closing the drawer preserves the settings and any unexpired verification.
 
-DOCX margins start at 20 mm on all sides. Choose **Custom** under **Margins** to adjust the top, bottom, left and right independently in whole millimeters from 0 to 50. The first switch copies the uniform value to all four sides. Switching back and forth keeps both sets of values for the current document. The preview and exported PDF use the selected margins.
+DOCX margins start at 20 mm on all sides. Choose **Per side** under **Margins** to adjust the top, bottom, left and right independently in whole millimeters from 0 to 50. The first switch copies the uniform value to all four sides. Switching back and forth keeps both sets of values for the current document. The preview and exported PDF use the selected margins.
 
 PDF and image jobs use one single-sided copy, monochrome by default and color on color-only links. Word options reflect the link and the selected printer. Supported paper sizes are A3, A4, A5 and Letter. The local driver must accept the requested size. Pages are one-based, for example `1-3,5,8`. Files and generated PDFs are limited to 30 MiB each, 200 pages per document and 500 pages including copies. Convert legacy `.doc` files to `.docx` first. Check the preview for complex layouts, text boxes, missing fonts and page breaks. Unlock encrypted PDFs before importing them.
 
@@ -285,7 +292,7 @@ go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
 
-Run `bun run e2e --external` to verify API key management, both MCP revisions, REST, RustFS, printer isolation, cancellation and simulator output. Run `bun run e2e --access` to verify Cap, administrator sign-in limits, job lookup and automatic tracking with the simulator. Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-language runs, selected-page subsetting, PDF-only uploads and simulator output.
+Run `bun run e2e --external` to verify API key management, both MCP revisions, REST, RustFS, printer isolation, cancellation and simulator output. Run `bun run e2e --access` to verify Cap, administrator sign-in limits, job lookup and automatic tracking with the simulator. Run `bun run e2e --editor` for a focused check of DOCX formatting, navigation, find and replace, zoom, local TTF selection, fallback fonts and the mobile print drawer. Run `bun run e2e --edge` to check parallel font downloads, replacement during loading, mixed-width text runs, selected-page subsetting, PDF-only uploads and simulator output.
 
 `apps/web/e2e/browser.ts` uses an isolated database, random port and disposable credentials. Agent Browser checks device registration, token rotation and revocation, HTTP and WebSocket isolation, keyboard navigation, dialogs, administrator approval, names, health expiry, QR access windows, restricted destinations, color modes, permission changes during upload, Cap, PDF conversion, mobile layout, job tracking, throttling, concurrent claims and lease recovery. Two simulated clients advertise the same Windows queue name at different sites.
 

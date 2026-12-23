@@ -61,7 +61,7 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 	);
 	CREATE TABLE IF NOT EXISTS preferences(
 		singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-		language TEXT NOT NULL CHECK(language IN ('', 'zh', 'en')),
+		language TEXT NOT NULL DEFAULT 'en',
 		theme TEXT NOT NULL CHECK(theme IN ('system', 'light', 'dark'))
 	);
 	CREATE TABLE IF NOT EXISTS outbox(
@@ -97,7 +97,7 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 
 func (local *store) preferences() (preferences, error) {
 	var saved preferences
-	err := local.db.QueryRow("SELECT language, theme FROM preferences WHERE singleton=1").Scan(&saved.Language, &saved.Theme)
+	err := local.db.QueryRow("SELECT theme FROM preferences WHERE singleton=1").Scan(&saved.Theme)
 	if errors.Is(err, sql.ErrNoRows) {
 		return preferences{Theme: "system"}, nil
 	}
@@ -105,7 +105,7 @@ func (local *store) preferences() (preferences, error) {
 }
 
 func (local *store) savePreferences(next preferences) error {
-	_, err := local.db.Exec("INSERT OR REPLACE INTO preferences(singleton, language, theme) VALUES(1, ?, ?)", next.Language, next.Theme)
+	_, err := local.db.Exec("INSERT OR REPLACE INTO preferences(singleton, language, theme) VALUES(1, 'en', ?)", next.Theme)
 	return err
 }
 
@@ -252,10 +252,12 @@ func (local *store) begin(server *api, message event, item *job) error {
 		item.Printer, string(payload), item.SHA256, item.Reprint, message.State, timestamp())
 }
 
+const executionStates = "('submitting','submitted','completed','review','reconcile')"
+
 func (local *store) executed(server *api, item *job) (bool, error) {
 	var exists bool
 	err := local.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM outbox WHERE origin=? AND job=? AND reprint>=?
-		AND execution_state IN ('submitting','submitted','completed','review','reconcile'))`,
+		AND execution_state IN `+executionStates+`)`,
 		server.base.String(), item.ID, item.Reprint).Scan(&exists)
 	return exists, err
 }
@@ -279,7 +281,10 @@ type execution struct {
 	local  *store
 	server *api
 	lease
+	handedOff bool
 }
+
+var errAlreadyExecuted = errors.New("another lease already reached Windows submission")
 
 func (run *execution) submitting() error {
 	message := event{run.lease, run.server.device, review, "Windows submission interrupted"}
@@ -287,15 +292,28 @@ func (run *execution) submitting() error {
 	if err != nil {
 		return err
 	}
-	return run.local.change(`UPDATE outbox SET event=?, execution_state='submitting'
-		WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL AND execution_state='unsubmitted'`,
-		string(payload), run.server.base.String(), run.server.device, run.ID, run.Lease)
+	// Two leases can both pass the pre-download check. Reserve the spooler handoff in one write.
+	var state string
+	err = run.local.db.QueryRow(`UPDATE outbox AS current SET event=?, execution_state=CASE WHEN EXISTS(
+			SELECT 1 FROM outbox AS prior WHERE prior.origin=current.origin AND prior.job=current.job
+			AND prior.reprint>=current.reprint AND prior.execution_state IN `+executionStates+`
+		) THEN 'review' ELSE 'submitting' END
+		WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL AND execution_state='unsubmitted'
+		RETURNING execution_state`, string(payload), run.server.base.String(), run.server.device, run.ID, run.Lease).Scan(&state)
+	if err != nil {
+		return err
+	}
+	if state == "review" {
+		return errAlreadyExecuted
+	}
+	return nil
 }
 
 func (run *execution) submitted(id string) error {
 	if run == nil {
 		return nil
 	}
+	run.handedOff = true
 	err := run.local.change(`UPDATE outbox SET spooler_job_id=coalesce(spooler_job_id,nullif(?,'')),
 		submitted_at=coalesce(submitted_at,?), execution_state='submitted'
 		WHERE origin=? AND device=? AND job=? AND lease=? AND receipt IS NULL AND execution_state IN ('submitting','submitted')`,

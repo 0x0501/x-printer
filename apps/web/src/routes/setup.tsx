@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router"
 import { ArrowRight, LoaderCircle, RefreshCw } from "lucide-react"
-import { useContext, useEffect, useState, type FormEvent } from "react"
-import { LanguageContext } from "@/components/preferences"
+import { useEffect, useState, type FormEvent } from "react"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -11,7 +10,6 @@ import { m } from "@/paraglide/messages.js"
 export const Route = createFileRoute("/setup")({ component: Setup })
 
 function Setup() {
-  useContext(LanguageContext)
   const status = useSetupStatus()
   const [error, setError] = useState<unknown>()
   const [saving, setSaving] = useState(false)

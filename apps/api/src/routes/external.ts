@@ -2,7 +2,17 @@ import { Hono } from "hono"
 import { authenticate } from "@/api/api-keys"
 import { type ApiEnv, getOnly, HttpError, json } from "@/api/http"
 import { handleMcp } from "@/api/mcp"
-import { decodeFiles, jobInput, printerInput, printing, printInput, uploadInput, type Printing } from "@/api/printing"
+import {
+  decodeFiles,
+  historyInput,
+  jobInput,
+  printerInput,
+  printing,
+  printInput,
+  requestIdSchema,
+  uploadInput,
+  type Printing
+} from "@/api/printing"
 import { jobClient } from "@/api/visitor"
 
 export const externalRoutes = new Hono<ApiEnv & { Variables: { service: Printing } }>()
@@ -55,9 +65,16 @@ externalRoutes.post("/v1/files", async context => {
   return json(await context.var.service.upload(decodeFiles(input)), 201)
 })
 
-externalRoutes.post("/v1/jobs", async context =>
-  json(await context.var.service.print(printInput.parse(await context.req.raw.json())), 201)
-)
+externalRoutes.post("/v1/jobs", async context => {
+  const requestId = requestIdSchema.optional().parse(context.req.header("idempotency-key"))
+  const input = printInput.parse(await context.req.raw.json())
+  return json(await context.var.service.print({ ...input, requestId }), 201)
+})
+externalRoutes.get("/v1/jobs", getOnly, async context => {
+  const { limit, ...filters } = context.req.query()
+  const input = historyInput.parse({ ...filters, limit: limit === undefined ? undefined : Number(limit) })
+  return json({ jobs: await context.var.service.listJobs(input) })
+})
 externalRoutes.get("/v1/jobs/:id", getOnly, async context =>
   json(await context.var.service.getJob(jobInput.parse(context.req.param())))
 )

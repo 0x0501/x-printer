@@ -41,7 +41,7 @@ function pageHeight(host: HTMLDivElement) {
 }
 
 export default function DocumentPreview(props: DocumentPreviewProps) {
-  const { file, paper, orientation, margin, locale } = props
+  const { file, paper, orientation, margin } = props
   const viewportId = useId()
   const viewport = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
@@ -143,10 +143,10 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
     const offset = height ? scroll.scrollTop / height : 0
     configureEditor(editor, sheet)
     editor.command.executePageScale(scale)
-    editor.command.executeSetLocale(locale === "zh" ? "zhCN" : "en")
+    editor.command.executeSetLocale("en")
     scroll.scrollTop = offset * pageHeight(host.current!)
     setPages(host.current!.querySelectorAll("canvas[data-index]").length)
-  }, [editor, sheet, scale, locale])
+  }, [editor, sheet, scale])
 
   useWheelZoom(viewport, editor ? host : pageContent, source && !error ? scale : 0, setZoom)
 
@@ -223,7 +223,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
   const showPaper = !!source && !error && !!scale
   const rotate = () => setRotations({ ...rotations, [page]: (rotation + 90) % 360 })
   return (
-    <section className="xp-document" aria-label={m.doc_preview()} lang={locale}>
+    <section className="xp-document" aria-label={m.doc_preview()}>
       {loadingFonts && !error && (
         <div className="xp-toolbar" role="status">
           <LoaderCircle size={16} className="xp-spinner" />

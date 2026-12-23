@@ -21,7 +21,7 @@ func TestPreferencesSurviveRestart(t *testing.T) {
 		local.close()
 		t.Fatalf("unexpected defaults %+v, %v", initial, err)
 	}
-	want := preferences{Language: "zh", Theme: "dark"}
+	want := preferences{Theme: "dark"}
 	err = local.savePreferences(want)
 	local.close()
 	if err != nil {
