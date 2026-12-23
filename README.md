@@ -45,14 +45,23 @@ For agents that support skills, copy [skills/x-printer](skills/x-printer/SKILL.m
 | --- | --- | --- |
 | `list_printers` | `GET /printers` | Returns `printers` with the configured `name`, `id`, `color` and `duplex` for each authorized, enabled and online printer. |
 | `get_printer_status` | `GET /printers/{printer}` | Use the exact `printer` name, URL-encoded in the path. Returns `online`, `fault`, `seen` and capabilities. |
-| `upload_files` | `POST /files` | Send `{"files":[{"name":"report.pdf","data":"<base64>"}]}`. Returns `files` in order with `name`, `key`, `pages` and `expiresAt`. REST also accepts repeated multipart `files` fields. |
-| `print_files` | `POST /jobs` | Supply the chosen `printer`, ordered `fileKeys` and optional print settings. Returns one `id` for the merged job. |
+| `upload_files` | `POST /files` | Send `{"files":[{"name":"report.pdf","data":"<base64>"}]}`. Returns `files` in order with `name`, `key`, `pages` and `expiresAt`. MCP also supplies a fresh `requestId`. REST also accepts repeated multipart `files` fields. |
+| `print_files` | `POST /jobs` | Supply the chosen `printer`, ordered `fileKeys` and optional print settings. Include `requestId` on MCP for safe retries. Returns one `id` for the merged job. |
+| `list_print_jobs` | MCP only | Pass `requestId` to find one submission, or list recent jobs with optional `printer` and `limit` (default 10, maximum 50). Returns `jobs` newest first, scoped to this key and its current printer permissions. |
 | `get_print_progress` | `GET /jobs/{id}` | Pass `id` to see `state`, `ahead`, `destination`, `pages`, `copies` and `createdAt`. |
 | `cancel_print` | `DELETE /jobs/{id}` | Pass `id`. Returns `cancelled` and `state`. Cancellation can stop `queued` and `leased` jobs until the server approves printing. |
 
-Always ask the user which printer to use if they have not chosen one, even when only one is available. An MCP client supporting form elicitation can present this choice directly. Other clients receive a prompt to ask and retry with the selected name. REST requires `printer`. Never automatically retry a job submission after losing its response. Check **Print history** first to prevent duplicate output.
+Always ask the user which printer to use if they have not chosen one, even when only one is available. An MCP client supporting form elicitation can present this choice directly. Other clients receive a prompt to ask and retry with the selected name. REST requires `printer`. If a REST submission loses its response, check **Print history** before retrying.
 
 Uploads accept unencrypted PDFs, PNG, JPEG and WebP. The server decodes images up to 25 megapixels, converts them to PDF and stores the PDFs in private RustFS storage. Use raw Base64 without a data URL prefix. Upload keys expire after 24 hours. The server periodically deletes expired source files. Queued jobs use their own PDF. The input batch, converted batch and final job PDF are each limited to 30 MiB. Each input document and the combined document can contain up to 200 pages, with at most 500 printed pages including copies.
+
+### Recover an MCP submission
+
+Save the top-level `requestId` from `upload_files` and include it in the first `print_files` call. For each additional intended job, generate a fresh UUID v4. Keep the request ID and arguments until you receive the job `id`.
+
+If the response is lost, call `list_print_jobs` with `{"requestId":"<original UUID>"}`. Use the matching job's `id` with `get_print_progress`. An empty list can mean the first call is still running. Retry only with the same MCP key, request ID and identical print arguments. Concurrent retries return the original job ID, even if the job has since finished or been cancelled. Reusing the ID with different arguments returns `submission_conflict`.
+
+For an older submission without a request ID, call `list_print_jobs` with the original printer name. Compare the submission time, pages, copies and state with the user before taking action. A missing or ambiguous result requires confirmation before another print.
 
 ### Example REST workflow
 

@@ -18,7 +18,7 @@ export async function checkExternalPrinting(
     })
   const rest = (path: string, token = tokens.http, method = "GET") =>
     fetch(`${origin}/api/v1/${path}`, { method, headers: { Authorization: `Bearer ${token}` } })
-  const rpc = async (method: string, params: { name?: string; [key: string]: unknown }, legacy = false) => {
+  const rpcResponse = (method: string, params: { name?: string; [key: string]: unknown }, legacy = false) => {
     const version = legacy ? "2025-11-25" : "2026-07-28"
     const request = {
       ...params,
@@ -30,7 +30,7 @@ export async function checkExternalPrinting(
             "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } }
           }
     }
-    const response = await post(
+    return post(
       "mcp",
       tokens.mcp,
       { id: 1, jsonrpc: "2.0", method, params: request },
@@ -41,6 +41,9 @@ export async function checkExternalPrinting(
         ...(!legacy && params.name && { "Mcp-Name": params.name })
       }
     )
+  }
+  const rpc = async (...args: Parameters<typeof rpcResponse>) => {
+    const response = await rpcResponse(...args)
     const text = await response.text()
     assert.equal(response.status, 200, text)
     const payload = JSON.parse(/^data: (.*)$/m.exec(text)?.[1] ?? text)
@@ -67,20 +70,21 @@ export async function checkExternalPrinting(
   assert.equal(handshake.instructions, discovery.instructions)
   assert(discovery.instructions)
   const tools = (await rpc("tools/list", {})).tools
-  assert.equal(tools.length, 6)
+  assert.equal(tools.length, 7)
   assert.deepEqual((await rpc("tools/list", {}, true)).tools, tools)
   for (const tool of tools) {
     assert(tool.title && tool.description)
     assert.equal(tool.outputSchema.type, "object")
     assert.equal(
       tool.annotations.readOnlyHint,
-      ["list_printers", "get_printer_status", "get_print_progress"].includes(tool.name)
+      ["list_printers", "get_printer_status", "list_print_jobs", "get_print_progress"].includes(tool.name)
     )
   }
   const submit = tools.find((tool: { name: string }) => tool.name === "print_files")
   assert.equal(submit.annotations.idempotentHint, false)
   assert.deepEqual(submit.inputSchema.required, ["fileKeys"])
   assert.equal(submit.inputSchema.properties.orientation.default, "landscape")
+  assert.equal(submit.inputSchema.properties.requestId.format, "uuid")
   assert.deepEqual(submit.outputSchema.required, ["id"])
   const available = await (await rest("printers")).json()
   assert.deepEqual(
@@ -184,6 +188,9 @@ export async function checkExternalPrinting(
   })
   assert.deepEqual(JSON.parse(saved.content[0].text), saved.structuredContent)
   const [photo, report] = saved.structuredContent.files
+  const { requestId } = saved.structuredContent
+  assert(requestId)
+  assert.deepEqual((await call("list_print_jobs", {})).structuredContent.jobs, [])
   assert.deepEqual([photo.name, photo.pages, report.name, report.pages], ["photo.png", 1, "test.pdf", 2])
   const args = { fileKeys: [report.key] }
   const outOfRange = await call("print_files", { ...args, printer, range: "3" })
@@ -220,7 +227,20 @@ export async function checkExternalPrinting(
     cancelled: true,
     state: "cancelled"
   })
-  const next = (await call("print_files", { ...args, printer }, true)).structuredContent
+  const concurrent = { ...args, printer, requestId: crypto.randomUUID() }
+  const responses = await Promise.all(
+    Array.from({ length: 10 }, (_, index) => call("print_files", concurrent, index % 2 === 0))
+  )
+  const next = responses[0].structuredContent
+  assert(next.id)
+  for (const response of responses) assert.deepEqual(response.structuredContent, next)
+  const recent = (await call("list_print_jobs", { printer }, true)).structuredContent.jobs
+  assert.deepEqual(
+    recent.map((job: { id: string }) => job.id),
+    [next.id, ticket.id]
+  )
+  assert.equal(recent[1].requestId, null)
+  assert.equal(recent[1].state, "cancelled")
   const printing = await claim()
   assert.equal(printing.id, next.id)
   assert.equal(printing.settings.paper, "A4")
@@ -237,6 +257,8 @@ export async function checkExternalPrinting(
   assert.equal(cancelled.ahead, 0)
   assert((await device("event", { ...event, state: "completed" })).ok)
   assert.equal((await call("get_print_progress", next)).structuredContent.state, "completed")
+  assert.deepEqual((await call("print_files", { ...concurrent, copies: 1 })).structuredContent, next)
+  assert.equal(await claim(), null)
   console.log("PASS REST, MCP discovery and handshake, private files, printer selection, printing and cancellation")
   const simulated = await post("v1/jobs", tokens.http, {
     printer,
@@ -248,18 +270,48 @@ export async function checkExternalPrinting(
   })
   assert.equal(simulated.status, 201)
   const simulatedId = (await simulated.json()).id as string
-  const merged = await call("print_files", {
+  const merged = {
+    requestId,
     printer,
     fileKeys: [report.key, photo.key],
     range: "2-3",
     orientation: "portrait",
     copies: 2
-  })
-  const progress = (await call("get_print_progress", merged.structuredContent)).structuredContent
+  }
+  // Drop the response before reading the job ID, then recover through MCP alone.
+  const lost = await rpcResponse("tools/call", { name: "print_files", arguments: merged })
+  await lost.body?.cancel()
+  const lookup = async () => (await call("list_print_jobs", { requestId })).structuredContent.jobs
+  const found = await lookup()
+  assert.equal(found.length, 1)
+  const recovered = { id: found[0].id }
+  assert.equal(found[0].requestId, requestId)
+  assert.deepEqual((await call("list_print_jobs", { limit: 1 })).structuredContent.jobs, found)
+  assert.deepEqual((await call("list_print_jobs", { printer: "Private" })).structuredContent.jobs, [])
+  const progress = (await call("get_print_progress", recovered)).structuredContent
   assert.equal(progress.pages, 2)
   assert.equal(progress.copies, 2)
   assert.equal(progress.ahead, 1)
   assert.equal(progress.destination, printer)
+  for (const changes of [
+    { copies: 3 },
+    { range: "1" },
+    { fileKeys: [photo.key, report.key] },
+    { printer: "Private" }
+  ]) {
+    const conflict = await call("print_files", { ...merged, ...changes })
+    assert.equal(conflict.isError, true)
+    assert.equal(conflict.content[0].text, "submission_conflict")
+  }
+  const [{ api_key_id: mcpKey }] = await database`SELECT api_key_id FROM print_jobs WHERE id=${recovered.id}`
+  await database`UPDATE api_keys SET printer_ids=ARRAY(SELECT id FROM printers WHERE name='Private') WHERE id=${mcpKey}`
+  assert.deepEqual(await lookup(), [])
+  assert.equal((await call("print_files", merged)).isError, true)
+  await database`UPDATE api_keys SET printer_ids=ARRAY[${target}::uuid] WHERE id=${mcpKey}`
+  await database`UPDATE api_uploads SET expires_at=now() WHERE id=${photo.key}`
+  assert.deepEqual((await call("print_files", merged, true)).structuredContent, recovered)
+  assert.deepEqual(await lookup(), found)
+  console.log("PASS MCP response loss, concurrent retries, request conflicts, printer access and expired uploads")
   await database`UPDATE api_uploads SET expires_at=now() WHERE api_key_id=${keyId} AND id=${fileKeys[1]}`
   assert.equal((await post("v1/jobs", tokens.http, { printer, fileKeys })).status, 404)
   for (const fault of ["paper_jam", "offline", "paper_out"]) {
@@ -277,6 +329,7 @@ export async function checkExternalPrinting(
       assert.deepEqual((await call("list_printers", {})).structuredContent.printers, [])
       assert.equal((await post("v1/jobs", tokens.http, { printer, fileKeys: [fileKeys[0]] })).status, 409)
       assert.equal((await call("print_files", { ...args, printer })).isError, true)
+      assert.deepEqual((await call("print_files", merged)).structuredContent, recovered)
       assert.equal((await (await rest(`jobs/${simulatedId}`)).json()).state, "queued")
     } finally {
       if (child.exitCode === null) child.kill()

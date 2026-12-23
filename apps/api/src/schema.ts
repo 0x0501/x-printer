@@ -139,6 +139,8 @@ export const jobs = pgTable(
     access: uuid(),
     apiKeyId: uuid("api_key_id").references(() => apiKeys.id),
     submission: uuid().notNull().unique("print_jobs_submission_key"),
+    requestId: uuid("request_id"),
+    requestHash: text("request_hash"),
     objectKey: text("object_key").notNull(),
     sha256: text().notNull(),
     settings: jsonb().$type<Settings>().notNull(),
@@ -162,6 +164,10 @@ export const jobs = pgTable(
   table => [
     foreignKey({ name: "print_jobs_access_fkey", columns: [table.access], foreignColumns: [codes.id] }),
     check("print_jobs_owner", sql`num_nonnulls(${table.access}, ${table.apiKeyId}) = 1`),
+    unique("print_jobs_api_request_key").on(table.apiKeyId, table.requestId),
+    index("api_job_history")
+      .on(table.apiKeyId, table.seq)
+      .where(sql`${table.apiKeyId} is not null`),
     foreignKey({ name: "print_jobs_device_fkey", columns: [table.deviceId], foreignColumns: [devices.id] }),
     foreignKey({ name: "print_jobs_target_fkey", columns: [table.target], foreignColumns: [printers.id] }),
     check("print_jobs_pages_check", sql`${table.pages} between 1 and 200`),

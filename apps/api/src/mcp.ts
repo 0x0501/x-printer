@@ -10,7 +10,16 @@ import {
 import { jobStates, printerFaults } from "@x-printer/shared"
 import { z } from "zod"
 import { HttpError } from "@/api/http"
-import { decodeFiles, jobInput, printerInput, printInput, uploadInput, type Printing } from "@/api/printing"
+import {
+  decodeFiles,
+  historyInput,
+  jobInput,
+  printerInput,
+  printInput,
+  requestIdSchema,
+  uploadInput,
+  type Printing
+} from "@/api/printing"
 import { maxUploadBody } from "@/api/storage"
 
 const choosePrinter =
@@ -23,6 +32,13 @@ const printerInfo = z.strictObject({
   duplex: z.boolean()
 })
 const jobState = z.enum(jobStates)
+const jobSummary = jobInput.extend({
+  state: jobState,
+  destination: z.string(),
+  pages: z.int().positive().describe("Selected pages per copy."),
+  copies: z.int().positive(),
+  createdAt: z.iso.datetime()
+})
 
 const recovery: Record<string, string> = {
   printer_missing: "Check the exact name and this key's access with list_printers.",
@@ -42,8 +58,10 @@ const recovery: Record<string, string> = {
   missing: "Check the print_files job id, the original MCP key and its current printer access.",
   restricted: "The key's printer access changed. Check list_printers before choosing a destination.",
   unauthorized: "Check the MCP key's validity and permissions in X Printer.",
-  submission_conflict: "Ask the user or administrator to check Print history before another submission.",
-  server: "If submission is uncertain, ask the user or administrator to check Print history before trying again."
+  submission_conflict:
+    "This requestId is already in use. Look it up with list_print_jobs. Use a fresh UUID only for a new intended job.",
+  server:
+    "If submission is uncertain, use list_print_jobs with the original requestId or review recent jobs before retrying."
 }
 
 function toolError(error: unknown): ToolErrorResult {
@@ -66,15 +84,16 @@ function createServer(service: Printing) {
     {
       name: "x-printer",
       title: "X Printer",
-      version: "1.0.0",
-      description: "Find authorized printers, print PDFs and images on physical devices, and track or cancel your jobs."
+      version: "1.1.0",
+      description: "Find authorized printers, print PDFs and images, search your print history, track or cancel jobs."
     },
     {
       instructions: [
         "Match the user's choice to a name from list_printers. Ask if the choice is missing or ambiguous, even for one printer.",
         "Use the same MCP key throughout. Copy files[].key from upload_files into fileKeys for print_files in the requested order.",
-        "Save the job id. For an existing job, call get_print_progress or, on request, cancel_print directly.",
-        "If submission times out without an id, ask the user or administrator to check Print history before resubmitting."
+        "Save a fresh requestId before each intended job and pass it to print_files. On timeout, use list_print_jobs with that requestId.",
+        "Only retry the identical request with the same requestId and key. Without a requestId, review recent jobs and ask before resubmitting.",
+        "Use the job id for get_print_progress or, on request, cancel_print."
       ].join(" ")
     }
   )
@@ -118,9 +137,10 @@ function createServer(service: Printing) {
     {
       title: "Upload files for printing",
       description:
-        "Stage unencrypted PDFs or PNG, JPEG and WebP images (up to 25 megapixels each) without printing. Returns files in input order. Each key works for 24 hours with this MCP key. Pass files[].key to print_files.",
+        "Stage unencrypted PDFs or PNG, JPEG and WebP images (up to 25 megapixels each) without printing. File keys work for 24 hours with this MCP key. Pass the returned requestId and ordered files[].key values to print_files.",
       inputSchema: uploadInput,
       outputSchema: z.strictObject({
+        requestId: requestIdSchema.describe("Fresh UUID for one print_files submission. Save it before printing."),
         files: z.array(
           z.strictObject({
             name: z.string(),
@@ -132,15 +152,20 @@ function createServer(service: Printing) {
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
-    input => result(() => service.upload(decodeFiles(input)))
+    input => result(async () => ({ ...(await service.upload(decodeFiles(input))), requestId: crypto.randomUUID() }))
   )
   server.registerTool(
     "print_files",
     {
       title: "Submit a physical print job",
       description:
-        "Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, A4 landscape, one monochrome single-sided copy. Never retry automatically. Track the returned id with get_print_progress.",
+        "Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, A4 landscape, one monochrome single-sided copy. Pass requestId for safe retries. Recover a lost id with list_print_jobs.",
       inputSchema: printInput.extend({
+        requestId: requestIdSchema
+          .optional()
+          .describe(
+            "Use upload_files.requestId or a fresh UUID v4 per intended job. Reuse only with identical arguments and the same MCP key. Omitting it disables deduplication."
+          ),
         printer: printerInput.shape.printer
           .optional()
           .describe("Exact name chosen by the user from list_printers. Omit only to request interactive selection.")
@@ -183,19 +208,34 @@ function createServer(service: Printing) {
     }
   )
   server.registerTool(
+    "list_print_jobs",
+    {
+      title: "Find a submitted job or list print history",
+      description:
+        "Find jobs visible to this MCP key, newest first. After a lost response, pass the original requestId to recover the job id. An empty result can mean submission is still in progress. Without a requestId, compare recent jobs and ask if ambiguous.",
+      inputSchema: historyInput,
+      outputSchema: z.strictObject({
+        jobs: z.array(
+          jobSummary.extend({ requestId: requestIdSchema.nullable().describe("Null for unkeyed submissions.") })
+        )
+      }),
+      annotations: readOnly
+    },
+    input =>
+      result(async () => {
+        const jobs = await service.listJobs(input)
+        return { jobs: jobs.map(job => ({ ...job, createdAt: job.createdAt.toISOString() })) }
+      })
+  )
+  server.registerTool(
     "get_print_progress",
     {
       title: "Check print progress",
       description:
-        "Look up a job submitted with this MCP key by its print_files id. Use state to report progress. Only completed confirms success. A review job needs an administrator to check the output.",
+        "Look up a job by id. If missing, find the id with list_print_jobs. Only completed confirms success. A review job needs an administrator to check the output.",
       inputSchema: jobInput,
-      outputSchema: jobInput.extend({
-        state: jobState,
-        destination: z.string(),
-        pages: z.int().positive().describe("Selected pages per copy."),
-        copies: z.int().positive(),
-        ahead: z.int().nonnegative().describe("Earlier active jobs at this printer. Zero also occurs while printing."),
-        createdAt: z.iso.datetime()
+      outputSchema: jobSummary.extend({
+        ahead: z.int().nonnegative().describe("Earlier active jobs at this printer. Zero also occurs while printing.")
       }),
       annotations: readOnly
     },

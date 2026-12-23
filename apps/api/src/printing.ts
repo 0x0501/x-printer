@@ -4,7 +4,15 @@ import { recheck, type Grant } from "@/api/api-keys"
 import { db } from "@/api/db"
 import { HttpError, idSchema } from "@/api/http"
 import { composeFiles, uploadFiles, type SourceFile } from "@/api/print-files"
-import { cancelJob, destination, onlinePrinters, printerStatus, status } from "@/api/queue"
+import {
+  apiJobHistory,
+  cancelJob,
+  destination,
+  onlinePrinters,
+  previousPrint,
+  printerStatus,
+  status
+} from "@/api/queue"
 import { checksum, enqueue } from "@/api/submission"
 import { wake } from "@/api/websocket"
 
@@ -30,7 +38,17 @@ export const printerInput = z.strictObject({
     .describe("Exact user-chosen printer name, matching printers[].name from list_printers.")
 })
 export const jobInput = z.strictObject({
-  id: idSchema.describe("Job id returned by print_files under this MCP key. Preserve all 16 uppercase hex characters.")
+  id: idSchema.describe(
+    "Job id from print_files or list_print_jobs under this MCP key. Preserve all 16 uppercase hex characters."
+  )
+})
+export const requestIdSchema = z.uuidv4().toLowerCase()
+export const historyInput = z.strictObject({
+  requestId: requestIdSchema
+    .optional()
+    .describe("Exact requestId sent to print_files. Use this alone after a timeout."),
+  printer: printerInput.shape.printer.optional().describe("Filter by the destination name at submission time."),
+  limit: z.int().min(1).max(50).default(10).describe("Maximum number of matching jobs, newest first.")
 })
 export const printInput = printerInput.extend({
   fileKeys: z
@@ -76,13 +94,28 @@ export function printing(key: Grant, client: JobClient) {
     },
     getPrinter: (input: z.infer<typeof printerInput>) => printerStatus(key, input.printer),
     upload: (files: SourceFile[]) => uploadFiles(key, files),
-    async print({ printer, fileKeys, range, ...options }: z.infer<typeof printInput>) {
+    async print({
+      requestId,
+      printer,
+      fileKeys,
+      range,
+      ...options
+    }: z.infer<typeof printInput> & { requestId?: string }) {
       const settings: Settings = { kind: "pdf", ...options }
+      // Generated PDFs contain timestamps. Match the validated inputs before touching files or devices.
+      const request = requestId
+        ? { requestId, requestHash: checksum(Buffer.from(JSON.stringify([printer, fileKeys, range, settings]))) }
+        : undefined
+      if (request) {
+        const existing = await previousPrint(key, request)
+        if (existing) return existing
+      }
       const target = await printerStatus(key, printer)
       const selected = await db.transaction(tx => destination(tx, target.id, settings))
       if (selected.name !== printer) throw new HttpError(409, "printer_changed")
       const { data, pages } = await composeFiles(key, fileKeys, range, settings)
       const job = await enqueue({
+        request,
         data,
         pages,
         settings,
@@ -97,9 +130,14 @@ export function printing(key: Grant, client: JobClient) {
           return { apiKeyId: key.id }
         }
       })
-      if (!job) throw new HttpError(409, "submission_conflict")
-      return job
+      if (job) return job
+      if (request) {
+        const concurrent = await previousPrint(key, request)
+        if (concurrent) return concurrent
+      }
+      throw new HttpError(409, "submission_conflict")
     },
+    listJobs: (input: z.infer<typeof historyInput>) => apiJobHistory(key, input),
     getJob: ({ id }: z.infer<typeof jobInput>) => status(id, key),
     async cancel({ id }: z.infer<typeof jobInput>) {
       const { deviceId, state } = await db.transaction(async tx => cancelJob(tx, id, await recheck(key, tx)))

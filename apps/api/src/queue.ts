@@ -380,11 +380,45 @@ export async function resolve(id: string, attempt: number, state: "completed" | 
   if (!rows.length) throw new HttpError(409, "stale")
 }
 
+function apiJobAccess(key: Grant) {
+  return and(eq(jobs.apiKeyId, key.id), allowedPrinter(jobs.target, key.printerIds))
+}
+
 function ownedJob(id: string, key?: Grant) {
-  return and(
-    eq(jobs.id, id),
-    key ? and(eq(jobs.apiKeyId, key.id), allowedPrinter(jobs.target, key.printerIds)) : isNull(jobs.apiKeyId)
-  )
+  return and(eq(jobs.id, id), key ? apiJobAccess(key) : isNull(jobs.apiKeyId))
+}
+
+export async function previousPrint(key: Grant, request: { requestId: string; requestHash: string }) {
+  const [job] = await db
+    .select({ id: jobs.id, requestHash: jobs.requestHash })
+    .from(jobs)
+    .where(and(apiJobAccess(key), eq(jobs.requestId, request.requestId)))
+  if (!job) return
+  if (job.requestHash !== request.requestHash) throw new HttpError(409, "submission_conflict")
+  return { id: job.id }
+}
+
+export function apiJobHistory(key: Grant, filter: { requestId?: string; printer?: string; limit: number }) {
+  return db
+    .select({
+      id: jobs.id,
+      requestId: jobs.requestId,
+      destination: jobs.destination,
+      state: jobs.state,
+      pages: jobs.pages,
+      copies: sql<number>`(${jobs.settings}->>'copies')::integer`,
+      createdAt: jobs.createdAt
+    })
+    .from(jobs)
+    .where(
+      and(
+        apiJobAccess(key),
+        filter.requestId ? eq(jobs.requestId, filter.requestId) : undefined,
+        filter.printer ? eq(jobs.destination, filter.printer) : undefined
+      )
+    )
+    .orderBy(desc(jobs.seq))
+    .limit(filter.limit)
 }
 
 export async function cancelJob(tx: Transaction, id: string, key: Grant) {

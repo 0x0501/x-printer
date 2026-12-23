@@ -36,10 +36,11 @@ type Submission = {
   settings: Settings
   client: JobClient
   submission: string
+  request?: { requestId: string; requestHash: string }
   authorize: (tx: Transaction) => Promise<{ access: string } | { apiKeyId: string }>
 }
 
-export async function enqueue({ selected, data, authorize, ...job }: Submission) {
+export async function enqueue({ selected, data, authorize, request, ...job }: Submission) {
   if (data.length > maxPdf) throw new HttpError(413, "large")
   if (!job.pages || job.pages > 200 || job.pages * job.settings.copies > 500) throw new HttpError(400, "pages")
   const objectKey = `jobs/${crypto.randomUUID()}.pdf`
@@ -55,6 +56,7 @@ export async function enqueue({ selected, data, authorize, ...job }: Submission)
         .insert(jobs)
         .values({
           ...job,
+          ...request,
           ...owner,
           id: randomBytes(8).toString("hex").toUpperCase(),
           objectKey,
@@ -64,7 +66,7 @@ export async function enqueue({ selected, data, authorize, ...job }: Submission)
           deviceId: printer.deviceId,
           printer: printer.localName
         })
-        .onConflictDoNothing({ target: jobs.submission })
+        .onConflictDoNothing({ target: request ? [jobs.apiKeyId, jobs.requestId] : jobs.submission })
         .returning({ id: jobs.id })
       return inserted
     })

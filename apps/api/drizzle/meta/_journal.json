@@ -36,6 +36,13 @@
       "when": 1797927362975,
       "tag": "0004_diagnostic_addresses",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797988431717,
+      "tag": "0005_mcp_print_recovery",
+      "breakpoints": true
     }
   ]
 }
