@@ -61,7 +61,7 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 	);
 	CREATE TABLE IF NOT EXISTS preferences(
 		singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
-		language TEXT NOT NULL DEFAULT 'en',
+		language TEXT NOT NULL CHECK(language IN ('', 'zh', 'en')),
 		theme TEXT NOT NULL CHECK(theme IN ('system', 'light', 'dark'))
 	);
 	CREATE TABLE IF NOT EXISTS outbox(
@@ -97,7 +97,7 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 
 func (local *store) preferences() (preferences, error) {
 	var saved preferences
-	err := local.db.QueryRow("SELECT theme FROM preferences WHERE singleton=1").Scan(&saved.Theme)
+	err := local.db.QueryRow("SELECT language, theme FROM preferences WHERE singleton=1").Scan(&saved.Language, &saved.Theme)
 	if errors.Is(err, sql.ErrNoRows) {
 		return preferences{Theme: "system"}, nil
 	}
@@ -105,7 +105,7 @@ func (local *store) preferences() (preferences, error) {
 }
 
 func (local *store) savePreferences(next preferences) error {
-	_, err := local.db.Exec("INSERT OR REPLACE INTO preferences(singleton, language, theme) VALUES(1, 'en', ?)", next.Theme)
+	_, err := local.db.Exec("INSERT OR REPLACE INTO preferences(singleton, language, theme) VALUES(1, ?, ?)", next.Language, next.Theme)
 	return err
 }
 

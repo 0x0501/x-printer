@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"strings"
 
 	"x-printer/assets"
 	"x-printer/internal/origin"
@@ -39,8 +40,12 @@ func writeResources() error {
 			return err
 		}
 	}
-	info.SetFileVersion("0.0.0.0")
-	info.SetProductVersion("0.0.0.0")
+	release, tagged := strings.CutPrefix(os.Getenv("GITHUB_REF"), "refs/tags/win-v")
+	if !tagged || release == "" {
+		release = "0.0.0.0"
+	}
+	info.SetFileVersion(release)
+	info.SetProductVersion(release)
 	resources.SetVersionInfo(info)
 	var object bytes.Buffer
 	if err := resources.WriteObject(&object, winres.ArchAMD64); err != nil {

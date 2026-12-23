@@ -19,6 +19,9 @@ import (
 
 func init() {
 	createVirtual = newFilePrinter
+	if language := os.Getenv("X_PRINTER_TEST_LANGUAGE"); language == "en" || language == "zh" {
+		systemLanguage = language
+	}
 	mygo.App.WhenReady(func() {
 		if os.Getenv("X_PRINTER_OUTPUT") != "" {
 			go func() {

@@ -11,6 +11,10 @@ import (
 )
 
 func (app *panel) view() {
+	ui.DynamicOn(func() string { return app.preferences.Get().Language }, func(string) { app.layout() })
+}
+
+func (app *panel) layout() {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Font("Geist"), style.Background(controls.Paper)).Children(func() {
 		app.titleBar()
 		controls.Divider()
@@ -71,11 +75,11 @@ func (app *panel) titleBar() {
 			}))
 			ui.Text(func() string {
 				info := app.state.Get().Connection.heading(app.profile.Get().Enabled)
-				return info.format(info.key)
+				return info.format(app.tr(info.key))
 			}).Key("connection").
 				Style(controls.Fill, controls.Small, style.SingleLine(true))
 		})
-		controls.CaptionButton("minimize", func() string { return "Minus" }, func() string { return "Minimize" }, app.window.Minimize)
+		controls.CaptionButton("minimize", func() string { return "Minus" }, func() string { return app.tr("Minimize") }, app.window.Minimize)
 		controls.CaptionButton("maximize", func() string {
 			if app.maximized.Get() {
 				return "Copy"
@@ -83,16 +87,16 @@ func (app *panel) titleBar() {
 			return "Square"
 		}, func() string {
 			if app.maximized.Get() {
-				return "Restore"
+				return app.tr("Restore")
 			}
-			return "Maximize"
+			return app.tr("Maximize")
 		}, app.toggleMaximize)
-		controls.CaptionButton("hide", func() string { return "X" }, func() string { return "Hide to tray" }, app.window.Hide)
+		controls.CaptionButton("hide", func() string { return "X" }, func() string { return app.tr("Hide to tray") }, app.window.Hide)
 	})
 }
 
 func (app *panel) tab(key, icon, title string, history bool) {
-	controls.NavigationItem(key, func() string { return icon }, func() string { return title },
+	controls.NavigationItem(key, func() string { return icon }, func() string { return app.tr(title) },
 		func() bool { return app.history.Get() == history }, func() {
 			if history {
 				app.tokenVisible.Set(false)
@@ -103,9 +107,9 @@ func (app *panel) tab(key, icon, title string, history bool) {
 
 func (app *panel) toggleLabel() string {
 	if app.profile.Get().Enabled {
-		return "Pause printing"
+		return app.tr("Pause printing")
 	}
-	return "Resume printing"
+	return app.tr("Resume printing")
 }
 
 func (app *panel) navigation() {
@@ -128,7 +132,7 @@ func (app *panel) textField(key, label string, value *ui.Signal[string]) {
 }
 
 func (app *panel) tokenField() {
-	label := "Device token"
+	label := app.tr("Device token")
 	visible := app.tokenVisible
 	field(label, func() {
 		ui.Row().Style(controls.Input, style.Align(style.Center), style.Padding(0, 1, 0, controls.ButtonInset),
@@ -142,34 +146,35 @@ func (app *panel) tokenField() {
 				return "Eye"
 			}, func() string {
 				if visible.Get() {
-					return "Hide device token"
+					return app.tr("Hide device token")
 				}
-				return "Show device token"
+				return app.tr("Show device token")
 			}).KeepFocus().OnClick(func() { visible.Set(!visible.Get()) })
 		})
 	})
 }
 
 func (app *panel) settings() {
+	tr := app.tr
 	ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Group)).Children(func() {
-				ui.Text("Connection").Style(controls.Title)
+				ui.Text(tr("Connection")).Style(controls.Title)
 				if app.url != nil {
-					ui.Row().Style(controls.Row).Children(func() { app.textField("url", "Server URL", app.url) })
+					ui.Row().Style(controls.Row).Children(func() { app.textField("url", tr("Server URL"), app.url) })
 				}
 				ui.Row().Style(controls.Row, style.Gap(controls.Group)).Children(func() {
-					app.textField("device", "Device name", app.device)
+					app.textField("device", tr("Device name"), app.device)
 					app.tokenField()
 				})
 				app.backgroundSetting()
 			})
 			controls.Divider()
 			ui.Column().Style(style.Width(style.Fill), style.Gap(controls.Field)).Children(func() {
-				ui.Text("Local printers").Style(controls.Heading)
+				ui.Text(tr("Local printers")).Style(controls.Heading)
 				ui.Dynamic(app.printers)
 				if app.simulated {
-					ui.Text("Simulation only · Jobs are saved as PDFs").Style(controls.Small)
+					ui.Text(tr("Simulation only · Jobs are saved as PDFs")).Style(controls.Small)
 				}
 			})
 		})
@@ -177,7 +182,7 @@ func (app *panel) settings() {
 }
 
 func (app *panel) backgroundSetting() {
-	label := "Background printing"
+	label := app.tr("Background printing")
 	ui.CheckboxBase(app.autoStart).Key("background-printing").Label(label).
 		Disabled(func() bool { return app.control == nil || app.changing.Get() }).OnChange(app.changeBackground).
 		Style(controls.CheckboxRow, style.Margin(-controls.Field, -controls.Inset)).Children(func() {
@@ -186,15 +191,15 @@ func (app *panel) backgroundSetting() {
 		ui.Text(func() string {
 			switch {
 			case app.control == nil:
-				return "Service registration is disabled in automated tests."
+				return app.tr("Service registration is disabled in automated tests.")
 			case app.changing.Get():
-				return "Updating the Windows service…"
+				return app.tr("Updating the Windows service…")
 			case app.setupHint.Get() != "":
-				return app.setupHint.Get()
+				return app.tr(app.setupHint.Get())
 			case app.autoStart.Get():
-				return "Starts with Windows and prints even when nobody is signed in."
+				return app.tr("Starts with Windows and prints even when nobody is signed in.")
 			default:
-				return "Print only while X Printer is open. Enabling requires administrator approval."
+				return app.tr("Print only while X Printer is open. Enabling requires administrator approval.")
 			}
 		}).Key("background-hint").Style(controls.Fill, controls.Small)
 	})
@@ -218,9 +223,10 @@ func checkboxMark(selected *ui.Signal[bool]) {
 }
 
 func (app *panel) printers() {
+	tr := app.tr
 	items := app.devices.Get()
 	if len(items) == 0 {
-		ui.Text("No silent printers available").Style(controls.Small)
+		ui.Text(tr("No silent printers available")).Style(controls.Small)
 		return
 	}
 	for index, item := range items {
@@ -236,7 +242,7 @@ func (app *panel) printers() {
 			Style(controls.CheckboxRow).Children(func() {
 			checkboxMark(selected)
 			ui.Text(item.Name).Tooltip(item.Name).Style(controls.Fill, controls.CheckboxLabel)
-			ui.Text(mode+" · "+side).Style(controls.Small, style.NoShrink(true))
+			ui.Text(tr(mode)+" · "+tr(side)).Style(controls.Small, style.NoShrink(true))
 		})
 	}
 }
@@ -244,7 +250,7 @@ func (app *panel) printers() {
 func (app *panel) jobs() {
 	ui.ScrollView().Style(style.Width(style.Fill), style.Grow(1)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(controls.Section), style.Gap(controls.Section)).Children(func() {
-			ui.Text("Job history").Style(controls.Title)
+			ui.Text(app.tr("Job history")).Style(controls.Title)
 			table := ui.Column().Style(style.Width(style.Fill), style.BorderColor(controls.Border), style.BorderWidth(1), style.Radius(controls.Radius))
 			size := table.Size()
 			table.Children(func() {
@@ -265,11 +271,12 @@ func (item record) localTime() string {
 }
 
 func (app *panel) historyRows(compact bool) {
+	tr := app.tr
 	history := app.records.Get()
 	if len(history) == 0 {
 		ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(80, controls.Section), style.Gap(controls.Inset)).Children(func() {
 			controls.Icon("History", 24, controls.Muted)
-			ui.Text("No jobs yet").Key("empty").Style(controls.Small)
+			ui.Text(tr("No jobs yet")).Key("empty").Style(controls.Small)
 		})
 		return
 	}
@@ -280,10 +287,10 @@ func (app *panel) historyRows(compact bool) {
 		numberWidth, timeWidth, statusWidth = 118, 76, 80
 	}
 	ui.Row().Style(controls.Row, style.Padding(controls.Field, inset), style.Background(controls.Surface)).Children(func() {
-		ui.Text("Job number").Style(controls.Small, style.Width(numberWidth))
-		ui.Text("Job time").Style(controls.Small, style.Width(timeWidth))
-		ui.Text("Printer").Style(controls.Small, controls.Fill)
-		ui.Text("Status").Style(controls.Small, style.Width(statusWidth))
+		ui.Text(tr("Job number")).Style(controls.Small, style.Width(numberWidth))
+		ui.Text(tr("Job time")).Style(controls.Small, style.Width(timeWidth))
+		ui.Text(tr("Printer")).Style(controls.Small, controls.Fill)
+		ui.Text(tr("Status")).Style(controls.Small, style.Width(statusWidth))
 	})
 	for _, item := range history {
 		controls.Divider()
@@ -295,9 +302,9 @@ func (app *panel) historyRows(compact bool) {
 			if item.Status == "Completed" && item.Detail == "" {
 				color = controls.Success
 			}
-			label := item.Status
+			label := tr(item.Status)
 			if item.Detail != "" {
-				label += " · " + item.Detail
+				label += " · " + tr(item.Detail)
 			}
 			ui.Row().Style(style.Align(style.Center), style.Gap(controls.Field), style.Width(statusWidth)).Children(func() {
 				ui.Box().Style(style.Width(8), style.Height(8), style.Radius(4), style.Background(color), style.NoShrink(true))
@@ -348,9 +355,9 @@ func (app *panel) currentIssue() issue {
 func (app *panel) footerMessage() string {
 	info := app.state.Get()
 	if info.Activity.key != "" && info.Activity.key != "Queue error" {
-		return info.Activity.format(info.Activity.key)
+		return info.Activity.format(app.tr(info.Activity.key))
 	}
-	return info.Connection.idleMessage(app.profile.Get().Enabled)
+	return app.tr(info.Connection.idleMessage(app.profile.Get().Enabled))
 }
 
 func (app *panel) hasNotice() bool {
@@ -359,23 +366,23 @@ func (app *panel) hasNotice() bool {
 
 func (app *panel) errorPopover(title string, compact func() bool) {
 	open := ui.NewSignal(true)
-	trigger := controls.GhostAction("issue", func() string { return "CircleAlert" }, func() string { return "Error details" },
+	trigger := controls.GhostAction("issue", func() string { return "CircleAlert" }, func() string { return app.tr("Error details") },
 		controls.DangerGhost, compact, func() { open.Set(!open.Peek()) })
 	if !app.state.Peek().Connection.canToggle() {
 		trigger.Style(style.Margin(0, 0, 0, -controls.Inset))
 	}
 	ui.PopoverBase(trigger, open, func(panel ui.Element) {
-		panel.Key("error-popover").Label(title).Style(style.Width(320), style.Padding(controls.Inset),
+		panel.Key("error-popover").Label(app.tr(title)).Style(style.Width(320), style.Padding(controls.Inset),
 			style.Radius(controls.Inset), style.Background(controls.Paper), style.Font("Geist"),
 			style.BorderWidth(1), style.BorderColor(controls.Border),
 			style.Shadow(style.BoxShadow{Y: 2, Blur: 12, Color: style.RGBA(0, 0, 0, .12)}))
 		ui.Row().Style(controls.Row, style.Margin(-controls.Unit, 0, 0)).Children(func() {
 			controls.Icon("CircleAlert", controls.Group, controls.Error)
-			ui.Text(title).Key("issue-title").Style(controls.Fill, controls.Label, style.FontSize(14), style.FontWeight(style.Semibold))
-			controls.IconButton("dismiss-issue", func() string { return "X" }, func() string { return "Dismiss" }).
+			ui.Text(app.tr(title)).Key("issue-title").Style(controls.Fill, controls.Label, style.FontSize(14), style.FontWeight(style.Semibold))
+			controls.IconButton("dismiss-issue", func() string { return "X" }, func() string { return app.tr("Dismiss") }).
 				Style(style.Margin(0, -controls.Unit, 0, 0)).OnClick(func() { open.Set(false) })
 		})
-		ui.Text(func() string { return app.currentIssue().hint }).Key("issue-hint").
+		ui.Text(func() string { return app.tr(app.currentIssue().hint) }).Key("issue-hint").
 			Style(controls.Small, style.Width(style.Fill), style.Padding(0, controls.Field, controls.Unit, controls.Section))
 	}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: controls.Group})
 }
@@ -411,6 +418,7 @@ func (app *panel) printingControls() {
 }
 
 func (app *panel) footer() {
+	tr := app.tr
 	footer := ui.Row().Style(controls.Row, style.NoShrink(true), style.Height(controls.FooterHeight),
 		style.Padding(0, controls.Section, 0, 0), style.Gap(controls.Section), style.Background(controls.Surface))
 	size := footer.Size()
@@ -422,9 +430,9 @@ func (app *panel) footer() {
 				compact := func() bool {
 					return size.Get().Width-controls.SidebarWidth < 128*controls.Unit && app.hasNotice()
 				}
-				controls.GhostAction("cancel", func() string { return "X" }, func() string { return "Cancel edits" },
+				controls.GhostAction("cancel", func() string { return "X" }, func() string { return tr("Cancel edits") },
 					controls.DangerGhost, compact, app.restoreSettings)
-				controls.Action("save", "Check", "Save and enable", controls.Primary, func() { app.send(saveSettings) })
+				controls.Action("save", "Check", tr("Save and enable"), controls.Primary, func() { app.send(saveSettings) })
 			})
 		})
 	})

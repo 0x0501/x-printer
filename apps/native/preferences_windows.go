@@ -4,21 +4,47 @@ import (
 	"fmt"
 	"log"
 
+	"x-printer/assets"
 	"x-printer/internal/controls"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/sys/windows"
 )
 
 type preferences struct {
-	Theme string
+	Language, Theme string
 }
 
 var themes = map[string]struct{ label, icon, next string }{
 	"system": {"Auto", "SunMoon", "light"},
 	"light":  {"Light", "Sun", "dark"},
 	"dark":   {"Dark", "Moon", "system"},
+}
+
+var chinese = assets.Chinese()
+var systemLanguage = "en"
+
+func init() {
+	language, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage").Call()
+	if language&0x3ff == 4 {
+		systemLanguage = "zh"
+	}
+}
+
+func (app *panel) language() string {
+	if language := app.preferences.Peek().Language; language != "" {
+		return language
+	}
+	return systemLanguage
+}
+
+func (app *panel) tr(key string) string {
+	if app.language() == "zh" && chinese[key] != "" {
+		return chinese[key]
+	}
+	return key
 }
 
 func (app *panel) savePreferences(next preferences) {
@@ -45,11 +71,20 @@ func (app *panel) savePreferences(next preferences) {
 
 func (app *panel) preferenceControls() {
 	ui.Row().Style(controls.Sidebar, style.Align(style.Center), style.Gap(controls.Unit), style.Padding(0, controls.Group)).Children(func() {
+		controls.PreferenceMenu("language", "Languages", app.tr("Language"), app.language(),
+			[]controls.Choice{
+				{Value: "zh", Label: chinese["Simplified Chinese"]},
+				{Value: "en", Label: "English"},
+			}, func(value string) {
+				next := app.preferences.Peek()
+				next.Language = value
+				app.savePreferences(next)
+			})
 		controls.IconButton("theme", func() string {
 			return themes[app.preferences.Get().Theme].icon
 		}, func() string {
 			mode := themes[app.preferences.Get().Theme]
-			return fmt.Sprintf("Theme · %s, switch to %s", mode.label, themes[mode.next].label)
+			return fmt.Sprintf(app.tr("Theme · %s, switch to %s"), app.tr(mode.label), app.tr(themes[mode.next].label))
 		}).OnClick(func() {
 			next := app.preferences.Peek()
 			next.Theme = themes[next.Theme].next

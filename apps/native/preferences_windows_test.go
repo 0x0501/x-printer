@@ -2,13 +2,64 @@ package main
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"x-printer/assets"
 	"x-printer/internal/controls"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestLanguageMenu(t *testing.T) {
+	if assets.Icons()["Languages"] == "" {
+		t.Fatal("missing language button icon")
+	}
+	local, err := openStore(filepath.Join(t.TempDir(), "station.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.close()
+	app := testPanel(&station{local: local}, testProfile())
+	app.logo, err = ui.ParseSVG(assets.BrandMark)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.maximized = ui.NewSignal(false)
+	app.autoStart = ui.NewSignal(false)
+	app.device = ui.NewSignal("Unsaved")
+	app.token = ui.NewSignal("")
+	app.devices = ui.NewSignalFunc([]printer(nil), slices.Equal[[]printer])
+	app.preferences.Set(preferences{Language: "en", Theme: "dark"})
+	window := ui.NewTester(app.view, 640, 420)
+	defer window.Close()
+	click := func(label string) {
+		t.Helper()
+		if err := window.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(language, settings, quit string) {
+		t.Helper()
+		if _, ok := window.Find(settings); !ok {
+			t.Fatalf("missing %q in %v", settings, window.Texts())
+		}
+		items := app.trayItems()
+		if items[len(items)-1].Label != quit || app.device.Peek() != "Unsaved" {
+			t.Fatal("unexpected tray language or lost device edit")
+		}
+		if got, err := local.preferences(); err != nil || got != (preferences{Language: language, Theme: "dark"}) {
+			t.Fatalf("unexpected saved preferences %+v, %v", got, err)
+		}
+	}
+	click("Language")
+	click(chinese["Simplified Chinese"])
+	check("zh", chinese["Station settings"], chinese["Quit"])
+	click(chinese["Language"])
+	click("English")
+	check("en", "Station settings", "Quit")
+}
 
 func TestPreferencesSurviveRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "station.sqlite3")
@@ -21,7 +72,7 @@ func TestPreferencesSurviveRestart(t *testing.T) {
 		local.close()
 		t.Fatalf("unexpected defaults %+v, %v", initial, err)
 	}
-	want := preferences{Theme: "dark"}
+	want := preferences{Language: "zh", Theme: "dark"}
 	err = local.savePreferences(want)
 	local.close()
 	if err != nil {

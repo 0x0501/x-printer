@@ -91,12 +91,37 @@ func loadIcons() map[string]*ui.SVG {
 	return loaded
 }
 
+type Choice struct {
+	Value, Label string
+}
+
 func IconButton(key string, symbol, label func() string) ui.Element {
 	return ui.ButtonBase().Group().Key(key).Label(label).Tooltip(label).Style(Target, Feedback,
 		style.Width(ButtonHeight), style.Height(ButtonHeight), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		ui.Icon(func() *ui.SVG { return icons[symbol()] }).Style(Feedback, style.Width(Group), style.Height(Group),
 			style.TextColor(Muted), style.GroupHover(style.TextColor(Ink)))
 	})
+}
+
+func PreferenceMenu(key, symbol, label, current string, choices []Choice, change func(string)) {
+	button := IconButton(key, func() string { return symbol }, func() string { return label })
+	menu := button.MenuBase(ui.NewSignal(false))
+	menu.Popup(func(panel ui.Element) {
+		panel.Style(style.Width(144), style.Padding(Unit), style.Radius(Inset), style.Background(Paper),
+			style.BorderWidth(1), style.BorderColor(Border), style.Shadow(style.BoxShadow{Y: 2, Blur: 8, Color: style.RGBA(0, 0, 0, .12)}))
+		selected := ui.NewSignal(current)
+		for _, choice := range choices {
+			menu.RadioItem(selected, choice.Value).Key(key+"-"+choice.Value).Label(choice.Label).
+				OnClick(func() { change(choice.Value) }).
+				Style(Row, Target, style.Height(ButtonHeight), style.Padding(0, Field), style.Focused(style.Background(Hover))).
+				Children(func() {
+					ui.Text(choice.Label).Style(Fill, style.FontSize(13), style.TextColor(Ink))
+					if current == choice.Value {
+						Icon("Check", Group, Ink)
+					}
+				})
+		}
+	}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: Unit})
 }
 
 func Icon[Color style.ColorValue](name string, size int, color Color) {

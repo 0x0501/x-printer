@@ -669,7 +669,7 @@ async function checkPrinterFaults(access: string) {
   console.log("PASS goprint held job, printer fault, review state, SQLite outbox receipt and admin retry")
 }
 
-function launch(site: string) {
+function launch(site: string, language = site === "South" ? "en" : "zh") {
   const ui = desktop(`${unique}-${site}`)
   const output = resolve(folder, `${unique}-${site}.pdf`)
   const sqlite = resolve(stationFolder(site), "queue.sqlite3")
@@ -684,7 +684,7 @@ function launch(site: string) {
   }
   const args = windowsQueues ? ["--background", "--virtual-printer"] : []
   const child = Bun.spawn([nativeExecutable, ...args], {
-    env: { ...profile, MYGO_AUTOMATION: ui.socket },
+    env: { ...profile, MYGO_AUTOMATION: ui.socket, X_PRINTER_TEST_LANGUAGE: language },
     stdin: "pipe",
     stdout: "inherit",
     stderr: "inherit"
@@ -2513,8 +2513,8 @@ async function desktopPrint() {
     const result = readStationDatabase(client.sqlite)
     try {
       assert.deepEqual(
-        result.query("SELECT theme FROM preferences").all(),
-        client.site === "North" ? [{ theme: "dark" }] : []
+        result.query("SELECT language, theme FROM preferences").all(),
+        client.site === "North" ? [{ language: "zh", theme: "dark" }] : []
       )
       assert.deepEqual(result.query("SELECT job, printer, receipt FROM outbox").all(), [
         { job: id, printer: job.printer, receipt: "accepted" }
@@ -2560,7 +2560,7 @@ async function desktopPrint() {
   } finally {
     recovered.close()
   }
-  const restarted = launch("North")
+  const restarted = launch("North", "en")
   clients.push(restarted)
   await restarted.ui.connect(restarted.site, true)
   await stopClients()

@@ -128,9 +128,9 @@ curl -fsS -X DELETE -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs/$JOB_ID"
 
 ## Design and icons
 
-The web and Windows interfaces use English. The theme button cycles through Auto → Light → Dark → Auto and remembers the selection. Auto is the default and follows system changes while the app is open. Paper previews and QR codes keep their white backgrounds in both modes.
+The web interface uses English. The Windows client starts in Simplified Chinese on Chinese-language systems and in English elsewhere. Use the language button in the lower left to switch between Simplified Chinese and English. The theme button cycles through Auto → Light → Dark → Auto and remembers the selection. Auto is the default and follows system changes while the app is open. Paper previews and QR codes keep their white backgrounds in both modes.
 
-Each browser stores its theme locally and shares it across tabs. Each Windows station saves preferences separately from the encrypted printer profile in SQLite. Theme changes preserve pending edits and the print queue.
+Each browser stores its theme locally and shares it across tabs. Each Windows station saves preferences separately from the encrypted printer profile in SQLite. Language and theme changes preserve pending edits and the print queue.
 
 Web and Windows use a 4-unit spacing scale. Use 4 for closely associated text, 8 between a label and control, 12 inside controls, 16 between fields and 24 between sections. The desktop header and sidebar share a 196-unit boundary. See `apps/web/src/styles/tokens.css` and `apps/native/internal/controls/theme.go`.
 

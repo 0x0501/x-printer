@@ -195,7 +195,7 @@ func (app *panel) showWindow() {
 
 func (app *panel) trayItems() []*mygo.MenuItem {
 	items := []*mygo.MenuItem{
-		{Label: "Open X Printer", Click: func(*mygo.MenuItem, *mygo.Window) { app.showWindow() }},
+		{Label: app.tr("Open X Printer"), Click: func(*mygo.MenuItem, *mygo.Window) { app.showWindow() }},
 	}
 	if app.canTogglePrinting() {
 		items = append(items, &mygo.MenuItem{
@@ -204,7 +204,7 @@ func (app *panel) trayItems() []*mygo.MenuItem {
 		})
 	}
 	return append(items, mygo.Separator(), &mygo.MenuItem{
-		Label: "Quit", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
+		Label: app.tr("Quit"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() },
 	})
 }
 
