@@ -1240,7 +1240,8 @@ async function checkDeviceAccess() {
   assert(!paired.includes(simulatorName) && !paired.includes(east) && !paired.includes("localName"))
   const incident = {
     eventId: crypto.randomUUID().replaceAll("-", ""),
-    code: "crash",
+    code: "printing",
+    detail: "Windows submission: OpenPrinterW failed (Win32 5) — 拒绝访问",
     job: "FEDCBA9876543210",
     occurredAt: new Date().toISOString()
   }
@@ -1249,17 +1250,25 @@ async function checkDeviceAccess() {
   assert.equal((await device("diagnostics", batch, tokens.get(west))).status, 401)
   assert.equal((await device("diagnostics", { deviceId: east, events: [{ ...incident, raw: "private" }] })).status, 400)
   assert((await device("diagnostics", batch)).ok)
-  assert((await device("diagnostics", { ...batch, localIp: "192.0.2.8" })).ok)
+  const replay = { ...batch, localIp: "192.0.2.8", events: [{ ...incident, detail: "retry" }] }
+  assert((await device("diagnostics", replay)).ok)
   const storedEvents =
-    await database`SELECT ip, local_ip, mac FROM device_diagnostics WHERE device_id=${stationId(east)}`
+    await database`SELECT ip, local_ip, mac, detail FROM device_diagnostics WHERE device_id=${stationId(east)}`
   assert.equal(storedEvents.length, 1)
-  assert.deepEqual(storedEvents[0], { ip: "127.0.0.1", local_ip: batch.localIp, mac: batch.mac.toUpperCase() })
-  const legacy = { ...incident, eventId: "b".repeat(32), job: "0000000000000001" }
+  assert.deepEqual(storedEvents[0], {
+    ip: "127.0.0.1",
+    local_ip: batch.localIp,
+    mac: batch.mac.toUpperCase(),
+    detail: incident.detail
+  })
+  const legacy = { eventId: "b".repeat(32), code: "crash", job: "0000000000000001", occurredAt: incident.occurredAt }
   assert((await device("diagnostics", { deviceId: west, events: [legacy] })).ok)
-  const ipv6 = { ...incident, eventId: "c".repeat(32), job: "0000000000000002" }
+  const ipv6 = { ...legacy, eventId: "c".repeat(32), job: "0000000000000002" }
   assert((await device("diagnostics", { deviceId: west, localIp: "2001:db8::5", events: [ipv6] })).ok)
   section("logs")
   await text(en.diagnostic_crash)
+  await text(en.diagnostic_printing)
+  await text(incident.detail)
   await text(batch.localIp)
   await text(batch.mac.toUpperCase())
   await text("127.0.0.1")
@@ -1272,7 +1281,7 @@ async function checkDeviceAccess() {
     browser("fill", "input[name=query]", term)
     browser("press", "Enter")
   }
-  for (const term of [incident.job, batch.localIp, batch.mac, batch.mac.replaceAll(":", "-")]) {
+  for (const term of [incident.job, "openprinterw", batch.localIp, batch.mac, batch.mac.replaceAll(":", "-")]) {
     searchLogs("unrelated")
     await text(en.logs_empty)
     searchLogs(term)

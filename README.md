@@ -31,7 +31,9 @@ Deleting an upload invalidates its key. Submitted jobs keep a separate PDF. Only
 
 If a submission loses its response, reopen the same print link in the same browser. The browser saves a pending request ID before uploading and checks it against the server after reconnecting. The recovery screen offers the existing job and an explicit option to start another job. The pending record contains no document or print link. Clearing site data or switching browsers loses that record. Check the original job before submitting again.
 
-In **Device logs**, administrators can search by device label, device IP, source IP, MAC address, job number, event code or HTTP status. Network details reflect the time of upload. MAC searches accept either colons or hyphens. **Printers** shows paper, jam and connectivity alerts when Windows reports them. Each printer has an independent FIFO queue.
+In **Device logs**, administrators can search by device label, device IP, source IP, MAC address, job number, event code, HTTP status or error message. Network details reflect the time of upload. MAC searches accept either colons or hyphens. **Printers** shows paper, jam and connectivity alerts when Windows reports them. Each printer has an independent FIFO queue.
+
+For **Awaiting admin review**, search **Device logs** by job number. Updated Windows clients include a short error message and the Win32 error number when available. Check the Windows queue and output tray before requeuing. Error messages stay out of public tracking. Update the Web server before the Windows clients. Older events retain only the information originally reported.
 
 The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery. For a private origin behind Cloudflare, see [Worker and Tunnel setup](deploy/README.md#optional-cloudflare-worker-and-tunnel).
 

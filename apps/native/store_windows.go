@@ -56,7 +56,8 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	local := &store{db: db, lock: lock, machine: machine}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS profile(
+	_, err = db.Exec(`BEGIN IMMEDIATE;
+	CREATE TABLE IF NOT EXISTS profile(
 		singleton INTEGER PRIMARY KEY CHECK(singleton = 1), encrypted BLOB NOT NULL
 	);
 	CREATE TABLE IF NOT EXISTS preferences(
@@ -76,7 +77,8 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 	CREATE INDEX IF NOT EXISTS execution_history ON outbox(origin, job, reprint);
 	CREATE TABLE IF NOT EXISTS incidents(
 		origin TEXT NOT NULL, device TEXT NOT NULL, event_id TEXT PRIMARY KEY,
-		code TEXT NOT NULL, job TEXT NOT NULL, status INTEGER NOT NULL, occurred_at TEXT NOT NULL
+		code TEXT NOT NULL, job TEXT NOT NULL, status INTEGER NOT NULL, occurred_at TEXT NOT NULL,
+		detail TEXT NOT NULL DEFAULT ''
 	);
 	CREATE TABLE IF NOT EXISTS sessions(
 		origin TEXT NOT NULL, device TEXT NOT NULL, started TEXT NOT NULL, PRIMARY KEY(origin,device)
@@ -88,6 +90,16 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 	CREATE TABLE IF NOT EXISTS simulator(
 		singleton INTEGER PRIMARY KEY CHECK(singleton = 1), preset TEXT NOT NULL
 	);`)
+	var hasDetail bool
+	if err == nil {
+		err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('incidents') WHERE name='detail')").Scan(&hasDetail)
+	}
+	if err == nil && !hasDetail {
+		_, err = db.Exec("ALTER TABLE incidents ADD COLUMN detail TEXT NOT NULL DEFAULT ''")
+	}
+	if err == nil {
+		_, err = db.Exec("COMMIT")
+	}
 	if err != nil {
 		local.close()
 		return nil, err

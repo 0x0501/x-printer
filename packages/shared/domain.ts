@@ -53,6 +53,7 @@ export type Diagnostic = {
   code: (typeof diagnosticCodes)[number]
   job: string | null
   status: number | null
+  detail: string | null
   occurredAt: string
   receivedAt: string
 }

@@ -207,6 +207,7 @@ export const diagnostics = pgTable(
     mac: text(),
     job: text(),
     status: integer(),
+    detail: text(),
     occurredAt: instant("occurred_at").notNull(),
     receivedAt: instant("received_at").notNull().defaultNow()
   },

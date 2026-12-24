@@ -240,7 +240,7 @@ func (system printSystem) print(ctx context.Context, id string, pdf []byte, plan
 	job, err := goprint.Print(ctx, goprint.PDFBytes(title, pdf), plan)
 	if err != nil {
 		if plan.Strict && errors.Is(err, goprint.ErrUnsupported) {
-			return errUnsupportedSettings
+			return fmt.Errorf("%w: %w", errUnsupportedSettings, err)
 		}
 		return fmt.Errorf("Windows submission: %w", err)
 	}

@@ -28,7 +28,7 @@
   "fault_attention": "Needs attention",
   "diagnostics": "Device logs",
   "logs_search": "Search logs",
-  "logs_filter": "Device, IP, MAC, job or code",
+  "logs_filter": "Device, IP, MAC, job, code or error message",
   "logs_hint": "Latest 100 matches received in the past 30 days. Event times use the device clock.",
   "logs_empty": "No matching device logs",
   "logs_network": "Network at upload",

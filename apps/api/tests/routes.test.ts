@@ -196,6 +196,18 @@ test("submission lookup and diagnostics require credentials and reject unstructu
   expect((await send("x".repeat(8193))).status).toBe(413)
   expect((await send(JSON.stringify({ deviceId: "office", events: [{ message: "raw stack" }] }))).status).toBe(400)
   const events = [{ eventId: "a".repeat(32), code: "crash", occurredAt: new Date().toISOString() }]
+  for (const detail of [
+    " ",
+    "x".repeat(513),
+    "message\nstack",
+    "invalid\x00text",
+    "https://example.org/download?signature=private",
+    "Authorization: Bearer private",
+    `xp_${"a".repeat(43)}`
+  ]) {
+    const body = { deviceId: "office", events: [{ ...events[0], code: "printing", detail }] }
+    expect((await send(JSON.stringify(body))).status).toBe(400)
+  }
   for (const network of [
     { ip: "192.0.2.12" },
     { localIp: "192.0.2.256" },

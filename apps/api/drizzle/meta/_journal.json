@@ -50,6 +50,13 @@
       "when": 1798017123350,
       "tag": "0006_storage_files",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798076200466,
+      "tag": "0007_diagnostic_detail",
+      "breakpoints": true
     }
   ]
 }

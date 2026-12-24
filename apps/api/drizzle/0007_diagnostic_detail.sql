@@ -1,0 +1,1 @@
+ALTER TABLE "device_diagnostics" ADD COLUMN "detail" text;

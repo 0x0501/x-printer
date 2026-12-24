@@ -70,6 +70,7 @@ type status struct {
 	Activity        notice
 	Warning         string
 	DiscoveryFailed bool
+	discoveryErr    error
 	HistoryFailed   bool
 	StorageFailed   bool
 	History         []record
@@ -143,6 +144,7 @@ func (station *station) scan(ctx context.Context) {
 			log.Printf("Printer discovery failed: %v", err)
 		}
 		state.DiscoveryFailed = err != nil
+		state.discoveryErr = err
 	})
 }
 
@@ -423,8 +425,8 @@ func (station *station) advertise(ctx context.Context, server *api, profile conf
 	devices := station.selected(profile)
 	enabled := profile.Enabled && len(devices) != 0 && !server.storageFailed.Load()
 	err := server.heartbeat(ctx, enabled, devices)
-	if station.snapshot().DiscoveryFailed {
-		server.note("discovery", "", nil)
+	if discoveryErr := station.snapshot().discoveryErr; discoveryErr != nil {
+		server.note("discovery", "", discoveryErr)
 	}
 	if err != nil && ctx.Err() == nil {
 		server.note("heartbeat", "", err)

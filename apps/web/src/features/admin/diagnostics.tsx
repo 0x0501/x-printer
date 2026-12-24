@@ -65,6 +65,7 @@ export function Diagnostics() {
                         {event.code}
                         {event.status && ` · HTTP ${event.status}`}
                       </p>
+                      {event.detail && <p dir="auto">{event.detail}</p>}
                     </td>
                     <td>
                       {event.localIp && (

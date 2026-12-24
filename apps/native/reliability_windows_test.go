@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/timzifer/goprint"
 )
@@ -341,6 +344,9 @@ func TestDiagnosticReplayExcludesSecrets(test *testing.T) {
 		if strings.Contains(string(body), "private") || strings.Contains(string(body), testProfile().Token) || !strings.Contains(string(body), `"crash"`) {
 			test.Error("diagnostic payload missing crash or contains sensitive data")
 		}
+		if !strings.Contains(string(body), `"detail":"Windows job 37: 纸张卡住"`) {
+			test.Error("missing Windows error on diagnostic replay")
+		}
 		if deliveries.Add(1) == 1 {
 			response.WriteHeader(503)
 			return
@@ -357,6 +363,9 @@ func TestDiagnosticReplayExcludesSecrets(test *testing.T) {
 		test.Fatal("missing local address of the heartbeat connection", err)
 	}
 	server.note("download", "1234567890ABCDEF", errors.New("private signed URL "+testProfile().Token))
+	server.note("reconciliation", "1234567890ABCDEF", errors.New("Windows job 37:\r\n纸张卡住"))
+	server.note("printing", "1234567890ABCDEF", errors.New("Windows submission: "+testProfile().Token+` C:\private data\report.pdf`))
+	server.note("printing", "1234567890ABCDEF", errors.New("load PDF: https://private.example/?signature=private"))
 	if err := server.flushIncidents(test.Context()); err == nil {
 		test.Fatal("expected transient error")
 	}
@@ -367,6 +376,122 @@ func TestDiagnosticReplayExcludesSecrets(test *testing.T) {
 	}
 	if deliveries.Load() != 2 {
 		test.Fatal("diagnostics lost or replayed after successful delivery")
+	}
+}
+
+func TestPrintFailureDiagnostic(test *testing.T) {
+	var reported, uploaded atomic.Bool
+	worker, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/test.pdf":
+			response.Write(samplePDF())
+			return
+		case "/api/device/event":
+			var message event
+			json.NewDecoder(request.Body).Decode(&message)
+			if message.State == review {
+				reported.Store(message.Detail == "printing")
+			}
+		case "/api/device/diagnostics":
+			var batch struct{ Events []incident }
+			if err := json.NewDecoder(request.Body).Decode(&batch); err != nil || len(batch.Events) != 1 {
+				test.Errorf("expected one diagnostic: %+v, %v", batch, err)
+				break
+			}
+			entry := batch.Events[0]
+			if entry.Job != "1234567890ABCDEF" || entry.Code != "printing" ||
+				!strings.Contains(entry.Detail, "Win32 5: Windows submission: OpenPrinterW:") {
+				test.Errorf("wrong print diagnostic: %+v", entry)
+			}
+			uploaded.Store(true)
+		}
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	worker.system.(*testPrinter).reject = fmt.Errorf("Windows submission: OpenPrinterW: %w", syscall.Errno(5))
+	if err := worker.execute(test.Context(), server, item, []printer{{Name: item.Printer}}); !errors.Is(err, syscall.Errno(5)) {
+		test.Fatal("expected access denied", err)
+	}
+	if err := server.flushIncidents(test.Context()); err != nil || !reported.Load() || !uploaded.Load() {
+		test.Fatal("expected review plus a separate device diagnostic", err)
+	}
+}
+
+func TestDiagnosticUpgrade(test *testing.T) {
+	path := filepath.Join(test.TempDir(), "station.sqlite3")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, err = legacy.Exec(`CREATE TABLE incidents(origin,device,event_id PRIMARY KEY,code,job,status,occurred_at);
+		INSERT INTO incidents VALUES('origin','device','existing','crash','',0,'before')`)
+	legacy.Close()
+	if err != nil {
+		test.Fatal(err)
+	}
+	for range 2 {
+		local, err := openStore(path)
+		if err != nil {
+			test.Fatal(err)
+		}
+		var detail string
+		err = local.db.QueryRow("SELECT detail FROM incidents WHERE event_id='existing'").Scan(&detail)
+		local.close()
+		if err != nil || detail != "" {
+			test.Fatal("legacy incident did not survive upgrade", detail, err)
+		}
+	}
+}
+
+func TestDiagnosticBatchLimit(test *testing.T) {
+	var received atomic.Int32
+	_, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		var batch struct{ Events []incident }
+		if err := json.NewDecoder(request.Body).Decode(&batch); err != nil || request.ContentLength > 8192 {
+			test.Errorf("invalid diagnostic batch (%d bytes): %v", request.ContentLength, err)
+		}
+		for _, entry := range batch.Events {
+			if len(entry.Detail) > 512 || !strings.HasSuffix(entry.Detail, "...") || strings.ContainsRune(entry.Detail, utf8.RuneError) {
+				test.Errorf("invalid truncated detail %q", entry.Detail)
+			}
+		}
+		received.Add(int32(len(batch.Events)))
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	for range 20 {
+		server.note("printing", item.ID, errors.New(strings.Repeat("纸<", 150)))
+	}
+	for range 21 {
+		if err := server.flushIncidents(test.Context()); err != nil {
+			test.Fatal(err)
+		}
+	}
+	if received.Load() != 20 {
+		test.Fatalf("delivered %d of 20 incidents", received.Load())
+	}
+}
+
+func TestLegacyServerDiagnostic(test *testing.T) {
+	var calls atomic.Int32
+	_, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		calls.Add(1)
+		if strings.Contains(string(body), `"detail"`) {
+			response.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !strings.Contains(string(body), `"code":"printing"`) {
+			test.Error("missing legacy incident")
+		}
+		fmt.Fprint(response, `{"ok":true}`)
+	})
+	server.note("printing", item.ID, errors.New("Windows submission failed"))
+	for range 2 {
+		if err := server.flushIncidents(test.Context()); err != nil {
+			test.Fatal(err)
+		}
+	}
+	if calls.Load() != 2 {
+		test.Fatal("expected one legacy retry and no duplicate after acknowledgement")
 	}
 }
 

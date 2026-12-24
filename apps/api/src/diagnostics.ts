@@ -10,6 +10,13 @@ const diagnostic = z.strictObject({
   code: z.enum(diagnosticCodes),
   job: idSchema.optional(),
   status: z.int().min(400).max(599).optional(),
+  detail: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .refine(value => !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]|:\/\/|Bearer\s|xp_[\w-]{43}/iu.test(value))
+    .optional(),
   occurredAt: z.iso.datetime()
 })
 const batch = z.strictObject({
@@ -62,6 +69,7 @@ export function searchDiagnostics(query: string) {
       code: diagnostics.code,
       job: diagnostics.job,
       status: diagnostics.status,
+      detail: diagnostics.detail,
       occurredAt: diagnostics.occurredAt,
       receivedAt: diagnostics.receivedAt
     })
@@ -70,7 +78,7 @@ export function searchDiagnostics(query: string) {
     .where(
       term
         ? sql`strpos(lower(concat_ws(' ', ${devices.remark}, ${diagnostics.code}, ${diagnostics.job},
-              ${diagnostics.status}, ${diagnostics.ip}, ${diagnostics.localIp})), lower(${term})) > 0
+              ${diagnostics.status}, ${diagnostics.detail}, ${diagnostics.ip}, ${diagnostics.localIp})), lower(${term})) > 0
               or strpos(${diagnostics.mac}, ${term.toUpperCase().replaceAll("-", ":")}) > 0`
         : undefined
     )
