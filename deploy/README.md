@@ -170,7 +170,11 @@ Build one `x-printer.exe` per server. In GitHub, create the repository variable 
 
 The Windows build embeds this public address. It ignores runtime URL overrides, including in background and headless modes. If the server origin changes, rebuild and distribute the new executable. A profile from a different origin requires pairing again before it can print. Device tokens belong only on the stations. The VPS and Docker Compose do not require `X_PRINTER_URL`.
 
-Distribute only `x-printer.exe`. SQLite, the MyGo interface, icons and the Go worker are included. The client uses Windows PDF rendering and printer drivers. Verify the source of the executable before running it.
+Distribute only `x-printer.exe`. SQLite, the MyGo interface, icons, the Go worker and PDFium are included. Verify the source of the executable before running it.
+
+The foreground app and the background service both use the bundled PDFium renderer. The Windows PDF component is no longer required. Each job logs `PDFium` and the build number before rendering. The station still needs a working Windows printer driver and Print Spooler service. Check **Device logs** for the failing operation if a job fails. A job with uncertain output stays in review to prevent duplicate printing.
+
+PDFium needs write access to the printing account's local app data folder for its verified DLL and notices. The service uses the LocalService profile. No download is required at runtime. When upgrading a station with an existing job in review, verify the queue and physical output before requesting a reprint.
 
 1. Open the downloaded executable. **Background printing** is on by default. Approve the Windows administrator prompt to install and start the service. Cancel to print only while the app is open. Select the checkbox to retry. Under **Station settings**, confirm the **Device name**. The default is the computer name. The local name can differ from the dashboard label.
 2. Paste the pairing key into **Device token**. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.

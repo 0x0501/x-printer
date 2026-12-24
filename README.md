@@ -154,7 +154,7 @@ Windows uses the ICO for the executable. For the running app, Go resamples the 2
 
 ## Desktop and Web
 
-- The Windows x64 download is `x-printer.exe`. One Go application runs the frameless MyGo window, tray, goprint worker and SQLite outbox. Windows DPAPI protects the saved settings. The app connects outbound and listens on no local HTTP port.
+- The Windows x64 download is `x-printer.exe`. One Go application runs the frameless MyGo window, tray, PDFium print worker and SQLite outbox. Windows DPAPI protects the saved settings. The app connects outbound and listens on no local HTTP port.
 - The Web application uses TanStack Start, React, TanStack Query, Zustand, Tailwind CSS, shadcn components and Paraglide. Both clients use Lucide icons.
 - The Web image runs one Bun process. `apps/api/index.ts` sends all `/api/` requests to Hono. The device router handles `/api/device/ws` through `@hono/bun`. It verifies the device token before upgrading and again when the socket opens. The API tracks each connection by device and token version so it can wake a specific device or disconnect revoked sessions. `apps/web/server.ts` supplies the static files and [TanStack Start server](https://tanstack.com/start/latest/docs/framework/react/guide/hosting) for other paths. PostgreSQL holds the queue and RustFS holds private PDFs. Device connections, Cap challenges, tracking grants and rate limits live in the API process.
 
@@ -273,7 +273,11 @@ The equivalent Go command is `go run -mod=readonly ./cmd/build` in `apps/native`
 
 The executable embeds the server origin. The release UI shows **Device name** and **Device token**. Runtime environment variables and saved settings cannot change the server. Changing the origin requires a new build and a new pairing. Never include a device key in the build.
 
-Distribute `apps/native/dist/x-printer.exe`. The executable includes SQLite and Lucide resources. It uses the Windows PDF renderer, print spooler and installed printer drivers. No separate PDF reader, runtime, database installation or compiler is required on the station. The same executable runs the Windows service and the separate tray controller. See [Windows setup](deploy/README.md#using-the-windows-app) for permissions, upgrades and unattended printing checks.
+Distribute `apps/native/dist/x-printer.exe`. The executable includes SQLite, Lucide resources and PDFium. The same executable runs the Windows service and the separate tray controller. No separate PDF reader or runtime is required on the station. See [Windows setup](deploy/README.md#using-the-windows-app) for permissions, upgrades and unattended printing checks.
+
+The client uses `goprint` for printer discovery, capabilities and print settings. PDFium is the only PDF renderer for both foreground and background printing. On Windows, PDFium renders each page directly to the driver's GDI device context. The client records the Windows job ID as soon as `StartDocW` succeeds and tracks it through the spooler. Calling the default `goprint.Print` on a Windows queue would reintroduce the system PDF renderer, even for image input.
+
+The Windows resource build downloads the x64 non-V8 archive from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) and caches it in `apps/native/dist`. For offline builds, prepopulate `pdfium-win-x64-8230.tgz` there. Update the build number and both SHA-256 values in `apps/native/internal/pdfium/bundle.go` together when upgrading. The executable contains the verified archive, including its third-party notices. On first use, the printing account extracts `pdfium.dll` and `LICENSES.txt` under its own local app data directory in `x-printer/pdfium/<build>`. The client verifies the DLL before loading it.
 
 The client leaves monochrome-only drivers in their default color mode. For a color-capable printer, it explicitly requests monochrome or color according to the job. A driver rejecting the requested settings stops submission. The client never rasterizes documents to force grayscale. The test-only Microsoft PDF queue uses the driver's default color mode for monochrome requests.
 
@@ -294,11 +298,14 @@ bun run e2e:native
 Set-Location apps/native
 $env:CGO_ENABLED = "0"
 go mod verify
+go run -mod=readonly ./cmd/build -resources
 go vet -tags virtual,simulator ./...
 go test ./...
 go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
+
+`go test -tags virtual -run '^TestWindowsOutput$' -count=1 -v .` in `apps/native` exercises PDFium with a temporary Microsoft Print to PDF queue. It checks that a damaged PDF produces no spooler job, then verifies the job ID, copy count and rendered content for a valid PDF. The test requires the generated resources and permission to create a temporary queue.
 
 Run `bun run e2e --storage` to verify the administrator file inventory, RustFS byte totals, filtering, preview, download, deletion safeguards and retained history with agent-browser.
 

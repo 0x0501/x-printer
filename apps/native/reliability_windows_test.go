@@ -19,6 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"x-printer/internal/pdfium"
+
 	"github.com/timzifer/goprint"
 )
 
@@ -220,6 +222,53 @@ func TestDriverRejectsSettingsBeforeSpooling(test *testing.T) {
 	rows, err := worker.local.history()
 	if err != nil || len(rows) != 1 || rows[0].Status != "Failed" || rows[0].Detail != "" {
 		test.Fatalf("expected acknowledged failure, got %+v, %v", rows, err)
+	}
+}
+
+func TestPDFiumFailureReceipt(test *testing.T) {
+	for _, submitted := range []bool{false, true} {
+		expected, detail := unsubmitted, "printing"
+		if submitted {
+			expected, detail = review, "reconciliation"
+		}
+		test.Run(string(expected), func(test *testing.T) {
+			var receipts atomic.Int32
+			worker, server, item := printFixture(test, func(response http.ResponseWriter, request *http.Request) {
+				if request.Method == "GET" {
+					response.Write(samplePDF())
+					return
+				}
+				var message event
+				json.NewDecoder(request.Body).Decode(&message)
+				if message.State == expected && message.Detail == detail {
+					receipts.Add(1)
+				} else if message.State != printing {
+					test.Errorf("unexpected event %+v", message)
+				}
+				fmt.Fprint(response, `{"ok":true}`)
+			})
+			backend := worker.system.(*testPrinter)
+			failure := fmt.Errorf("PDFium %s: %w: FPDF_LoadMemDocument64 failed (PDFium error 3)", pdfium.Build, errPDFiumPreparation)
+			if submitted {
+				failure = fmt.Errorf("PDFium %s: page 2: FPDF_RenderPage failed", pdfium.Build)
+				backend.run = func(context.Context, string) error { return failure }
+			} else {
+				backend.reject = failure
+			}
+			err := worker.execute(test.Context(), server, item, []printer{{Name: item.Printer}})
+			if !errors.Is(err, failure) || receipts.Load() != 1 {
+				test.Fatalf("expected one %s receipt, got %v", expected, err)
+			}
+			prior, err := worker.local.executed(server, item)
+			if err != nil || prior != submitted || backend.prints.Load() > 1 {
+				test.Fatalf("wrong handoff state: %v, %v", prior, err)
+			}
+			var diagnostic string
+			err = worker.local.db.QueryRow("SELECT detail FROM incidents WHERE job=? AND code=?", item.ID, detail).Scan(&diagnostic)
+			if err != nil || !strings.Contains(diagnostic, failure.Error()) {
+				test.Fatalf("missing engine details %q, %v", diagnostic, err)
+			}
+		})
 	}
 }
 

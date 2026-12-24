@@ -20,6 +20,14 @@ export async function buildDesktop() {
     return
   }
   assert.equal(process.platform, "win32")
+  if (process.argv.includes("--native")) {
+    const resources = Bun.spawn(["go", "run", "-mod=readonly", "./cmd/build", "-resources"], {
+      cwd: resolve("../native"),
+      stdout: "inherit",
+      stderr: "inherit"
+    })
+    assert.equal(await resources.exited, 0)
+  }
   for (const [binary, source] of [
     [automation, "github.com/egoist/mygo/plugins/automation/cmd/mygo-automation"],
     [nativeExecutable, "."]

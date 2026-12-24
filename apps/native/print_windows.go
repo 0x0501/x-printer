@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"time"
 	"unsafe"
+
+	"x-printer/internal/pdfium"
 
 	"github.com/timzifer/goprint"
 	"golang.org/x/sys/windows"
@@ -234,54 +235,9 @@ func (system printSystem) print(ctx context.Context, id string, pdf []byte, plan
 	if run != nil {
 		title = run.title()
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	job, err := goprint.Print(ctx, goprint.PDFBytes(title, pdf), plan)
-	if err != nil {
-		if plan.Strict && errors.Is(err, goprint.ErrUnsupported) {
-			return fmt.Errorf("%w: %w", errUnsupportedSettings, err)
-		}
-		return fmt.Errorf("Windows submission: %w", err)
-	}
-	spoolID := job.ID()
-	saved := run.submitted(spoolID)
-	if spoolID == "" && run != nil {
-		timer := time.NewTicker(100 * time.Millisecond)
-		defer timer.Stop()
-		done := make(chan error, 1)
-		go func() { done <- job.Wait(ctx) }()
-		for spoolID == "" {
-			select {
-			case err = <-done:
-				done = nil
-			case <-timer.C:
-			}
-			spoolID = job.ID()
-			if spoolID != "" {
-				saved = run.submitted(spoolID)
-			}
-			if done == nil {
-				break
-			}
-		}
-		if done != nil {
-			err = <-done
-		}
-	} else {
-		err = job.Wait(ctx)
-	}
-	if saved != nil {
-		return fmt.Errorf("saving Windows job: %w", saved)
-	}
-	if err != nil {
-		return fmt.Errorf("Windows job %s: %w", job.ID(), err)
-	}
-	if spoolID == "" && system.testName == "" {
-		return errors.New("Windows did not identify the print job")
-	}
-	if warnings := job.Warnings(); len(warnings) > 0 {
-		return fmt.Errorf("Windows driver: %v", warnings)
+	log.Printf("%s · PDFium %s", id, pdfium.Build)
+	if err := printPDFium(ctx, title, pdf, plan, run); err != nil {
+		return fmt.Errorf("PDFium %s: %w", pdfium.Build, err)
 	}
 	return nil
 }

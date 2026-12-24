@@ -377,6 +377,9 @@ func (station *station) execute(ctx context.Context, server *api, item *job, dev
 		case errors.Is(err, errUnsupportedSettings):
 			message.State, message.Detail = unsupported, "capability"
 			server.note("printing", item.ID, err)
+		case errors.Is(err, errPDFiumPreparation):
+			message.State, message.Detail = unsubmitted, "printing"
+			server.note("printing", item.ID, err)
 		default:
 			message.Detail = stage
 			server.note(stage, item.ID, err)

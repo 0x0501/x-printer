@@ -3,17 +3,49 @@ package main
 import (
 	"bytes"
 	"flag"
+	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"x-printer/assets"
 	"x-printer/internal/origin"
+	"x-printer/internal/pdfium"
 
 	"github.com/tc-hib/winres"
 	"github.com/tc-hib/winres/version"
 )
+
+func pdfiumArchive() ([]byte, error) {
+	const cache = "dist/pdfium-win-x64-" + pdfium.Build + ".tgz"
+	if data, err := os.ReadFile(cache); err == nil && pdfium.VerifyArchive(data) == nil {
+		return data, nil
+	}
+	client := http.Client{Timeout: 90 * time.Second}
+	response, err := client.Get("https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/" + pdfium.Build + "/pdfium-win-x64.tgz")
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("downloading PDFium: %s", response.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 16<<20))
+	if err != nil {
+		return nil, err
+	}
+	if err := pdfium.VerifyArchive(data); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll("dist", 0755); err != nil {
+		return nil, err
+	}
+	return data, os.WriteFile(cache, data, 0644)
+}
 
 func writeResources() error {
 	file, err := os.Open("assets/app-icon.ico")
@@ -27,6 +59,13 @@ func writeResources() error {
 	}
 	var resources winres.ResourceSet
 	if err := resources.SetIcon(winres.ID(1), icon); err != nil {
+		return err
+	}
+	archive, err := pdfiumArchive()
+	if err != nil {
+		return err
+	}
+	if err := resources.Set(winres.RT_RCDATA, winres.ID(pdfium.ResourceID), 0, archive); err != nil {
 		return err
 	}
 	var info version.Info
