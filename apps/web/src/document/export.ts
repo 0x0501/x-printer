@@ -26,8 +26,8 @@ async function addBitmap(output: PDFDocument, source: FixedSource, number: numbe
 
 async function vectorPdf(source: Extract<Source, { kind: "pdf" }>, selection: Selection) {
   const { sheet, pages, rotations, signal } = selection
-  const input = await PDFDocument.load(await source.file.arrayBuffer())
-  const output = await PDFDocument.create()
+  const input = await PDFDocument.load(await source.file.arrayBuffer(), { updateMetadata: false })
+  const output = await PDFDocument.create({ updateMetadata: false })
   const selected = await Promise.all(
     pages.map(async number => {
       const page = input.getPage(number - 1)
@@ -66,7 +66,7 @@ async function vectorPdf(source: Extract<Source, { kind: "pdf" }>, selection: Se
 
 async function rasterPdf(source: FixedSource, selection: Selection) {
   const { pages, signal } = selection
-  const output = await PDFDocument.create()
+  const output = await PDFDocument.create({ updateMetadata: false })
   for (const number of pages) {
     signal.throwIfAborted()
     await addBitmap(output, source, number, selection)

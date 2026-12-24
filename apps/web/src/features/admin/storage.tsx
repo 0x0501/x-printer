@@ -40,8 +40,8 @@ function size(bytes: number) {
 
 function Usage({ files }: { files: StoredFile[] }) {
   const jobs = files.filter(file => file.kind === "jobs")
-  const total = files.reduce((sum, file) => sum + file.bytes, 0)
-  const jobBytes = jobs.reduce((sum, file) => sum + file.bytes, 0)
+  const total = files.reduce((sum, file) => sum + file.storedBytes, 0)
+  const jobBytes = jobs.reduce((sum, file) => sum + file.storedBytes, 0)
   return (
     <div className="storage-usage rounded-md border tabular-nums">
       <div>

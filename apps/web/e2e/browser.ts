@@ -3275,6 +3275,11 @@ async function checkStorage() {
   })
   assert.equal(upload.status, 201)
   const [source, second] = (await upload.json()).files
+  assert.notEqual(source.key, second.key)
+  const [{ object_key: sourceKey }] = await database`SELECT object_key FROM api_uploads WHERE id=${source.key}`
+  const [secondRow] = await database`SELECT object_key FROM api_uploads WHERE id=${second.key}`
+  assert.equal(secondRow.object_key, sourceKey)
+  assert.deepEqual(new Uint8Array(await storage.file(sourceKey).arrayBuffer()), bytes)
   const submission = { printer, fileKeys: [source.key] }
   const job = await rest("jobs", submission)
   assert.equal(job.status, 201)
@@ -3309,7 +3314,7 @@ async function checkStorage() {
   assert.equal(files.find(file => file.id === id)?.bytes, jobBytes)
   assert(!JSON.stringify(files).includes(key))
   const total = () => evaluate("document.querySelector('.storage-usage strong').title")
-  assert.equal(total(), `${(bytes.length * 2 + jobBytes).toLocaleString("en")} B`)
+  assert.equal(total(), `${(bytes.length + jobBytes).toLocaleString("en")} B`)
   checkLayout("storage")
   for (const width of [961, 821, 681, 430, 360, 320]) {
     browser("set", "viewport", String(width), "800")
@@ -3383,7 +3388,8 @@ async function checkStorage() {
   begin(source.key)
   await confirm(source.key)
   assert.equal(total(), `${(bytes.length + jobBytes).toLocaleString("en")} B`)
-  assert(!(await storage.file(`uploads/${source.key}.pdf`).exists()))
+  assert(await storage.file(sourceKey).exists())
+  assert.equal(evaluate(`fetch('/api/admin/uploads/${second.key}/pdf').then(response => response.status)`), 200)
   assert.equal((await rest("jobs", submission)).status, 404)
   assert(await storage.file(key).exists())
   assert.equal(evaluate(`fetch('${sourcePath}').then(response => response.status)`), 404)
@@ -3396,11 +3402,28 @@ async function checkStorage() {
   }
   click(en.refresh)
   await text(en.completed)
+  const repeated = await rest("jobs", { printer, fileKeys: [second.key] })
+  assert.equal(repeated.status, 201)
+  const { id: nextId } = await repeated.json()
+  assert.notEqual(nextId, id)
+  const [copy] = await database`SELECT object_key FROM print_jobs WHERE id=${nextId}`
+  assert.equal(copy.object_key, key)
   begin(id)
   await text(en.file_delete_job)
   await confirm(id)
-  assert(!(await storage.file(key).exists()))
+  assert(await storage.file(key).exists())
   assert.equal(evaluate(`fetch('${adminFile}').then(response => response.status)`), 404)
+  assert.equal(evaluate(`fetch('/api/admin/jobs/${nextId}/pdf').then(response => response.status)`), 200)
+  const cancelled = await fetch(`${origin}/api/v1/jobs/${nextId}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` }
+  })
+  assert(cancelled.ok)
+  assert.equal(
+    evaluate(`fetch('/api/admin/jobs/${nextId}/pdf', { method: 'DELETE' }).then(response => response.status)`),
+    200
+  )
+  assert(!(await storage.file(key).exists()))
   assert.equal(inventory()[0].id, second.key)
   section("history")
   await text(id)
@@ -3416,10 +3439,53 @@ async function checkStorage() {
   click(en.next_page)
   assert.equal(count(), 1)
   browser("wait", row(second.key))
+  assert.equal(total(), `${bytes.length.toLocaleString("en")} B`)
   console.log(
     "PASS RustFS usage, search, filters, sorting, pagination, mobile and desktop preview, download, deletion and history"
   )
   await checkMobileNavigation()
+
+  const pair = ["one.pdf", "two.pdf"].map((name, index) => ({
+    name,
+    data: Buffer.concat([bytes, Buffer.from("\n".repeat(index + 1))]).toString("base64")
+  }))
+  const batches = await Promise.all(
+    Array.from({ length: 8 }, async (_, index) => {
+      const files = index % 2 ? pair : pair.toReversed()
+      const response = await rest("files", { files })
+      assert.equal(response.status, 201)
+      const uploaded: { name: string; key: string }[] = (await response.json()).files
+      assert.deepEqual(
+        uploaded.map(file => file.name),
+        files.map(file => file.name)
+      )
+      return uploaded.map(file => file.key)
+    })
+  )
+  assert.equal(new Set(batches.flat()).size, 16)
+  const objects =
+    await database`SELECT DISTINCT file_name, object_key FROM api_uploads WHERE id IN ${database(batches.flat())}`
+  assert.equal(objects.length, 2)
+  assert.notEqual(objects[0].object_key, objects[1].object_key)
+  for (const object of objects) {
+    const actual = await storage.file(object.object_key).arrayBuffer()
+    assert.equal(Buffer.from(actual).toString("base64"), pair.find(file => file.name === object.file_name)?.data)
+  }
+  await database`UPDATE api_uploads SET expires_at=now() WHERE id<>${second.key}`
+  server.kill()
+  await server.exited
+  server = launchTestServer()
+  await ready()
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if ((await database`SELECT object_key FROM pdf_objects`).length === 1) break
+    await Bun.sleep(100)
+  }
+  for (const object of objects) assert(!(await storage.file(object.object_key).exists()))
+  assert(await storage.file(sourceKey).exists())
+  const remaining = await database`SELECT id FROM api_uploads`
+  assert.equal(remaining.length, 1)
+  assert.equal(remaining[0].id, second.key)
+  console.log("PASS concurrent uploads, independent expiry and last-reference cleanup across a server restart")
 }
 
 async function checkApiKeys() {
@@ -3716,8 +3782,7 @@ try {
   server.kill()
   await server.exited
   try {
-    for (const row of await database`SELECT object_key FROM print_jobs`) await storage.file(row.object_key).delete()
-    for (const row of await database`SELECT id FROM api_uploads`) await storage.file(`uploads/${row.id}.pdf`).delete()
+    for (const row of await database`SELECT object_key FROM pdf_objects`) await storage.file(row.object_key).delete()
   } finally {
     await database.end()
     await admin`DROP DATABASE ${admin(unique)} WITH (FORCE)`

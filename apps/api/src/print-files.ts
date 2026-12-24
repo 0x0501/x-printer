@@ -5,11 +5,11 @@ import { degrees, PDFDocument } from "pdf-lib"
 import { recheck, type Grant } from "@/api/api-keys"
 import { db, uploads } from "@/api/db"
 import { HttpError } from "@/api/http"
+import { purgeUnusedPdfs, storePdfs } from "@/api/pdf-objects"
 import { bucket, maxPdf, pdfName } from "@/api/storage"
-import { readPdf } from "@/api/submission"
+import { checksum, readPdf } from "@/api/submission"
 
 export type SourceFile = { name: string; data: Uint8Array }
-export const uploadFile = (id: string) => bucket.file(`uploads/${id}.pdf`)
 
 export async function normalizeFile(data: Uint8Array) {
   if (data.length > maxPdf) throw new HttpError(413, "large")
@@ -20,7 +20,7 @@ export async function normalizeFile(data: Uint8Array) {
     const image = new Bun.Image(data, { maxPixels: 25_000_000, autoOrient: true })
     const { format } = await image.metadata()
     if (!["jpeg", "png", "webp"].includes(format)) throw new HttpError(415, "file_type")
-    const pdf = await PDFDocument.create()
+    const pdf = await PDFDocument.create({ updateMetadata: false })
     const content =
       format === "jpeg"
         ? await pdf.embedJpg(await image.jpeg({ quality: 95 }).bytes())
@@ -39,44 +39,35 @@ export async function uploadFiles(key: Grant, files: SourceFile[]) {
   if (!files.length || files.length > 200) throw new HttpError(400, "invalid")
   if (files.some(file => !file.name.trim() || file.name.length > 255)) throw new HttpError(400, "invalid")
   if (files.reduce((size, file) => size + file.data.length, 0) > maxPdf) throw new HttpError(413, "large")
-  const pending: { id: string; apiKeyId: string; fileName: string | null; bytes: number; pages: number }[] = []
+  const pending: { id: string; fileName: string | null; pages: number; bytes: number; sha256: string }[] = []
+  const content = new Map<string, Uint8Array>()
   let total = 0
-  try {
-    for (const file of files) {
-      const { data, pages } = await normalizeFile(file.data)
-      total += data.length
-      if (total > maxPdf) throw new HttpError(413, "large")
-      const id = crypto.randomUUID()
-      pending.push({ id, apiKeyId: key.id, fileName: pdfName(file.name), pages, bytes: data.length })
-      await uploadFile(id).write(data, { type: "application/pdf" })
-    }
-    const [created] = await db.transaction(async tx => {
-      await recheck(key, tx)
-      return tx.insert(uploads).values(pending).returning({ expiresAt: uploads.expiresAt })
-    })
-    return {
-      files: pending.map(({ id, pages }, index) => ({
-        name: files[index].name,
-        key: id,
-        pages,
-        expiresAt: created.expiresAt.toISOString()
-      }))
-    }
-  } catch (error) {
-    await Promise.allSettled(pending.map(file => uploadFile(file.id).delete()))
-    throw error
+  for (const file of files) {
+    const { data, pages } = await normalizeFile(file.data)
+    total += data.length
+    if (total > maxPdf) throw new HttpError(413, "large")
+    const sha256 = checksum(data)
+    content.set(sha256, data)
+    pending.push({ id: crypto.randomUUID(), fileName: pdfName(file.name), pages, bytes: data.length, sha256 })
+  }
+  const [created] = await storePdfs(content, async (tx, keys) => {
+    await recheck(key, tx)
+    const rows = pending.map(({ sha256, ...file }) => ({ ...file, apiKeyId: key.id, objectKey: keys.get(sha256)! }))
+    return tx.insert(uploads).values(rows).returning({ expiresAt: uploads.expiresAt })
+  })
+  return {
+    files: pending.map(({ id, pages }, index) => ({
+      name: files[index].name,
+      key: id,
+      pages,
+      expiresAt: created.expiresAt.toISOString()
+    }))
   }
 }
 
 export async function purgeUploads() {
-  const expired = await db
-    .select({ id: uploads.id })
-    .from(uploads)
-    .where(lte(uploads.expiresAt, sql`now()`))
-  for (const { id } of expired) {
-    await uploadFile(id).delete()
-    await db.delete(uploads).where(eq(uploads.id, id))
-  }
+  await db.delete(uploads).where(lte(uploads.expiresAt, sql`now()`))
+  await purgeUnusedPdfs()
 }
 
 export function selectPages(counts: number[], range: string, copies: number) {
@@ -134,10 +125,10 @@ export async function composeFiles(key: Grant, fileKeys: string[], range: string
     range,
     settings.copies
   )
-  const output = await PDFDocument.create()
+  const output = await PDFDocument.create({ updateMetadata: false })
   for (const [index, file] of files.entries()) {
     if (!selected[index].length) continue
-    const data = await uploadFile(file.id).arrayBuffer()
+    const data = await bucket.file(file.objectKey).arrayBuffer()
     const pdf = await readPdf(new Uint8Array(data))
     await appendPages(output, pdf, selected[index], sheet).catch(error => {
       if (error instanceof LayoutOverflowError) throw new HttpError(400, "layout_out_of_bounds")

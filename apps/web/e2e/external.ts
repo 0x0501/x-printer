@@ -139,8 +139,21 @@ export async function checkExternalPrinting(
     uploaded.map((file: { pages: number }) => file.pages),
     [2, 1]
   )
-  const image = await PDFDocument.load(await bucket.file(`uploads/${fileKeys[1]}.pdf`).arrayBuffer())
+  const uploadKey = async (id: string) => {
+    const [row] = await database`SELECT object_key FROM api_uploads WHERE id=${id}`
+    return row.object_key as string
+  }
+  const pdfKey = await uploadKey(fileKeys[0])
+  const imageKey = await uploadKey(fileKeys[1])
+  assert.notEqual(pdfKey, imageKey)
+  const image = await PDFDocument.load(await bucket.file(imageKey).arrayBuffer())
   assert.equal(image.getPageCount(), 1)
+  const modified = (key: string) =>
+    bucket
+      .file(key)
+      .stat()
+      .then(info => info.lastModified.getTime())
+  const originalTimes = await Promise.all([modified(pdfKey), modified(imageKey)])
   assert.equal((await post("v1/jobs", tokens.other, { fileKeys, printer })).status, 404)
   const ownUpload = await post("v1/files", tokens.other, {
     files: [{ name: "test.pdf", data: Buffer.from(bytes).toString("base64") }]
@@ -245,6 +258,13 @@ export async function checkExternalPrinting(
   })
   assert.deepEqual(JSON.parse(saved.content[0].text), saved.structuredContent)
   const [photo, report] = saved.structuredContent.files
+  assert.notEqual(report.key, fileKeys[0])
+  assert.notEqual(photo.key, fileKeys[1])
+  assert.equal(await uploadKey(report.key), pdfKey)
+  assert.equal(await uploadKey(photo.key), imageKey)
+  assert.deepEqual(await Promise.all([modified(pdfKey), modified(imageKey)]), originalTimes)
+  assert.equal((await post("v1/jobs", tokens.http, { fileKeys: [report.key], printer })).status, 404)
+  console.log("PASS MCP and HTTP share stored PDFs and images without rewriting files or sharing access")
   const { requestId } = saved.structuredContent
   assert(requestId)
   assert.deepEqual((await call("list_print_jobs", {})).structuredContent.jobs, [])

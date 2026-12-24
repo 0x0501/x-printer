@@ -115,11 +115,18 @@ export const apiKeys = pgTable(
   ]
 )
 
+export const pdfObjects = pgTable("pdf_objects", {
+  objectKey: text("object_key").primaryKey(),
+  sha256: text().unique()
+})
+
 export const uploads = pgTable(
   "api_uploads",
   {
     id: uuid().primaryKey(),
     fileName: text("file_name"),
+    objectKey: text("object_key").notNull(),
+    createdAt: instant("created_at").notNull().defaultNow(),
     apiKeyId: uuid("api_key_id")
       .notNull()
       .references(() => apiKeys.id),
@@ -129,7 +136,7 @@ export const uploads = pgTable(
       .notNull()
       .default(sql`now() + interval '24 hours'`)
   },
-  table => [index("upload_expiry").on(table.expiresAt)]
+  table => [index("upload_expiry").on(table.expiresAt), index("upload_object_key").on(table.objectKey)]
 )
 
 export const jobs = pgTable(

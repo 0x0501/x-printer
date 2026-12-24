@@ -2,10 +2,11 @@ import { createHash, randomBytes } from "node:crypto"
 import type { JobClient, Settings } from "@x-printer/shared"
 import { sql } from "drizzle-orm"
 import { PDFDocument } from "pdf-lib"
-import { db, jobs, type printers } from "@/api/db"
+import { jobs, type printers } from "@/api/db"
 import { HttpError } from "@/api/http"
+import { storePdfs } from "@/api/pdf-objects"
 import { destination, type Transaction } from "@/api/queue"
-import { bucket, maxPdf } from "@/api/storage"
+import { maxPdf } from "@/api/storage"
 import { wake } from "@/api/websocket"
 
 export const checksum = (data: Uint8Array) => createHash("sha256").update(data).digest("hex")
@@ -44,38 +45,29 @@ type Submission = {
 export async function enqueue({ selected, data, authorize, request, ...job }: Submission) {
   if (data.length > maxPdf) throw new HttpError(413, "large")
   if (!job.pages || job.pages > 200 || job.pages * job.settings.copies > 500) throw new HttpError(400, "pages")
-  const objectKey = `jobs/${crypto.randomUUID()}.pdf`
-  const file = bucket.file(objectKey)
-  await file.write(data, { type: "application/pdf" })
-  try {
-    const result = await db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${selected.deviceId}))`)
-      const owner = await authorize(tx)
-      const printer = await destination(tx, selected.id, job.settings)
-      if ("apiKeyId" in owner && printer.name !== selected.name) throw new HttpError(409, "printer_changed")
-      const [inserted] = await tx
-        .insert(jobs)
-        .values({
-          ...job,
-          ...request,
-          ...owner,
-          id: randomBytes(8).toString("hex").toUpperCase(),
-          objectKey,
-          state: "queued",
-          target: printer.id,
-          destination: printer.name,
-          deviceId: printer.deviceId,
-          printer: printer.localName
-        })
-        .onConflictDoNothing({ target: request ? [jobs.apiKeyId, jobs.requestId] : jobs.submission })
-        .returning({ id: jobs.id })
-      return inserted
-    })
-    if (result) wake(selected.deviceId)
-    else await file.delete()
-    return result
-  } catch (error) {
-    if (error instanceof HttpError) await file.delete()
-    throw error
-  }
+  const result = await storePdfs(new Map([[job.sha256, data]]), async (tx, keys) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${selected.deviceId}))`)
+    const owner = await authorize(tx)
+    const printer = await destination(tx, selected.id, job.settings)
+    if ("apiKeyId" in owner && printer.name !== selected.name) throw new HttpError(409, "printer_changed")
+    const [inserted] = await tx
+      .insert(jobs)
+      .values({
+        ...job,
+        ...request,
+        ...owner,
+        id: randomBytes(8).toString("hex").toUpperCase(),
+        objectKey: keys.get(job.sha256)!,
+        state: "queued",
+        target: printer.id,
+        destination: printer.name,
+        deviceId: printer.deviceId,
+        printer: printer.localName
+      })
+      .onConflictDoNothing({ target: request ? [jobs.apiKeyId, jobs.requestId] : jobs.submission })
+      .returning({ id: jobs.id })
+    return inserted
+  })
+  if (result) wake(selected.deviceId)
+  return result
 }

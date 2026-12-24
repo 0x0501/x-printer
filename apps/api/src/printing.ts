@@ -107,7 +107,6 @@ export function printing(key: Grant, client: JobClient) {
       ...options
     }: z.infer<typeof printInput> & { requestId?: string }) {
       const settings: Settings = { kind: "pdf", ...options }
-      // Generated PDFs contain timestamps. Match the validated inputs before touching files or devices.
       const request = requestId
         ? { requestId, requestHash: checksum(Buffer.from(JSON.stringify([printer, fileKeys, range, settings]))) }
         : undefined

@@ -141,6 +141,7 @@ export type StoredFile = {
   name: string
   source: string
   bytes: number
+  storedBytes: number
   pages: number
   createdAt: string
 } & ({ kind: "jobs"; state: JobState; settings: Settings } | { kind: "uploads"; expiresAt: string })

@@ -3,7 +3,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm"
 import { z } from "zod"
 import { apiKeys, db, jobs, uploads } from "@/api/db"
 import { HttpError, idSchema } from "@/api/http"
-import { uploadFile } from "@/api/print-files"
+import { releasePdf } from "@/api/pdf-objects"
 import { bucket } from "@/api/storage"
 
 const uploadId = z.uuid().toLowerCase()
@@ -18,13 +18,19 @@ async function listPrefix(kind: StoredFile["kind"]) {
   let startAfter: string | undefined
   do {
     const page = await bucket.list({ prefix, startAfter })
-    const objects = new Map<string, { bytes: number; createdAt: string }>()
-    for (const { key, size, lastModified } of page.contents ?? []) {
+    const objects = new Map<string, number>()
+    for (const { key, size } of page.contents ?? []) {
       if (!key.endsWith(".pdf")) continue
-      const id = kind === "jobs" ? key : key.slice(prefix.length, -4)
-      if (kind === "uploads" && uploadId.safeParse(id).data !== id) continue
-      if (size === undefined || !lastModified) throw new HttpError(502, "storage")
-      objects.set(id, { bytes: size, createdAt: lastModified })
+      if (size === undefined) throw new HttpError(502, "storage")
+      objects.set(key, size)
+    }
+    const keys = [...objects.keys()]
+    const counted = new Set<string>()
+    function usage(key: string) {
+      const bytes = objects.get(key)!
+      const storedBytes = counted.has(key) ? 0 : bytes
+      counted.add(key)
+      return { bytes, storedBytes }
     }
     if (kind === "jobs") {
       const rows = await db
@@ -34,34 +40,37 @@ async function listPrefix(kind: StoredFile["kind"]) {
           name: jobs.fileName,
           source: jobs.destination,
           pages: jobs.pages,
+          createdAt: jobs.createdAt,
           state: jobs.state,
           settings: jobs.settings
         })
         .from(jobs)
-        .where(and(inArray(jobs.objectKey, [...objects.keys()]), isNull(jobs.fileDeletedAt)))
-      for (const { key, name, ...job } of rows)
-        files.push({ ...job, kind, name: name ?? `${job.id}.pdf`, ...objects.get(key)! })
-    } else {
-      const rows = await db
-        .select({
-          id: uploads.id,
-          name: uploads.fileName,
-          pages: uploads.pages,
-          expiresAt: uploads.expiresAt,
-          source: sql<string>`upper(${apiKeys.protocol}) || ' · ' || ${apiKeys.name}`
-        })
-        .from(uploads)
-        .innerJoin(apiKeys, eq(uploads.apiKeyId, apiKeys.id))
-        .where(inArray(uploads.id, [...objects.keys()]))
-      for (const { name, expiresAt, ...upload } of rows)
-        files.push({
-          ...upload,
-          kind,
-          name: name ?? `${upload.id}.pdf`,
-          expiresAt: expiresAt.toISOString(),
-          ...objects.get(upload.id)!
-        })
+        .where(and(inArray(jobs.objectKey, keys), isNull(jobs.fileDeletedAt)))
+      for (const { key, name, createdAt, ...job } of rows)
+        files.push({ ...job, kind, name: name ?? `${job.id}.pdf`, createdAt: createdAt.toISOString(), ...usage(key) })
     }
+    const sources = await db
+      .select({
+        id: uploads.id,
+        key: uploads.objectKey,
+        name: uploads.fileName,
+        pages: uploads.pages,
+        createdAt: uploads.createdAt,
+        expiresAt: uploads.expiresAt,
+        source: sql<string>`upper(${apiKeys.protocol}) || ' · ' || ${apiKeys.name}`
+      })
+      .from(uploads)
+      .innerJoin(apiKeys, eq(uploads.apiKeyId, apiKeys.id))
+      .where(inArray(uploads.objectKey, keys))
+    for (const { key, name, createdAt, expiresAt, ...upload } of sources)
+      files.push({
+        ...upload,
+        kind: "uploads",
+        name: name ?? `${upload.id}.pdf`,
+        createdAt: createdAt.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+        ...usage(key)
+      })
     startAfter = page.isTruncated ? page.contents?.at(-1)?.key : undefined
   } while (startAfter)
   return files
@@ -80,12 +89,9 @@ export async function readFile(params: Record<string, string>, download: boolean
           .select({ key: jobs.objectKey, name: jobs.fileName })
           .from(jobs)
           .where(and(eq(jobs.id, id), isNull(jobs.fileDeletedAt)))
-      : await db
-          .select({ key: sql<null>`null`, name: uploads.fileName })
-          .from(uploads)
-          .where(eq(uploads.id, id))
+      : await db.select({ key: uploads.objectKey, name: uploads.fileName }).from(uploads).where(eq(uploads.id, id))
   if (!record) throw new HttpError(404, "file_missing")
-  const file = record.key ? bucket.file(record.key) : uploadFile(id)
+  const file = bucket.file(record.key)
   if (!(await file.exists())) throw new HttpError(404, "file_missing")
   const name = encodeURIComponent(record.name ?? `${id}.pdf`).replaceAll("'", "%27")
   return new Response(file.stream(), {
@@ -101,12 +107,11 @@ export async function readFile(params: Record<string, string>, download: boolean
 
 export async function deleteFile(params: Record<string, string>) {
   const { kind, id } = reference.parse(params)
-  await db.transaction(async tx => {
+  const key = await db.transaction(async tx => {
     if (kind === "uploads") {
-      const [file] = await tx.delete(uploads).where(eq(uploads.id, id)).returning({ id: uploads.id })
+      const [file] = await tx.delete(uploads).where(eq(uploads.id, id)).returning({ key: uploads.objectKey })
       if (!file) throw new HttpError(404, "file_missing")
-      await uploadFile(id).delete()
-      return
+      return file.key
     }
     const [job] = await tx
       .select({ key: jobs.objectKey, state: jobs.state })
@@ -119,6 +124,7 @@ export async function deleteFile(params: Record<string, string>) {
       .update(jobs)
       .set({ fileDeletedAt: sql`now()`, fileName: null })
       .where(eq(jobs.id, id))
-    await bucket.file(job.key).delete()
+    return job.key
   })
+  await releasePdf(key)
 }

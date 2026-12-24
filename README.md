@@ -23,9 +23,9 @@ Each station has an independent key. Use its **…** menu to disable printing, r
 
 **Print queue** shows outstanding work. **Print history** includes every submission, newest first. Administrators can inspect the source device, IP address, time zone, region when available and browser details, and preview retained PDFs in either view.
 
-**Storage** lists private print PDFs and temporary API uploads for this installation. The dashboard totals the file sizes returned by RustFS for both groups. Use **Refresh** to read the current inventory. Search by file name, job number, upload ID, printer or API key label. Filter by file type and sort by time or size. Preview and download use the stored PDF, including for converted images and Word documents. Combined jobs use the job number as their file name.
+**Storage** lists private print PDFs and temporary API uploads for this installation. Each job or upload has its own row. Storage used counts each RustFS object once, under print jobs if both groups use it. Use **Refresh** to read the current inventory. Search by file name, job number, upload ID, printer or API key label. Filter by file type and sort by time or size. Preview and download use the stored PDF, including for converted images and Word documents. Combined jobs use the job number as their file name.
 
-Deleting an upload invalidates its key. Submitted jobs keep a separate PDF. Only completed, failed and cancelled jobs allow PDF deletion. Deletion is permanent and leaves the job history and tracking status intact.
+Deleting an upload invalidates its key. Only completed, failed and cancelled jobs allow PDF deletion. Deletion leaves the job history and tracking status intact. The server removes the physical object when the last upload or job releases it.
 
 **Track job** accepts job numbers from print links, MCP and REST. Anyone with the job number who completes verification can see the status, queue position, printer name, page and copy counts and submission time. Public lookup never returns visitor metadata, API key details or file access.
 
@@ -61,7 +61,9 @@ For agents that support skills, copy [skills/x-printer](skills/x-printer/SKILL.m
 
 Always ask the user which printer to use if they have not chosen one, even when only one is available. An MCP client supporting form elicitation can present this choice directly. Other clients receive a prompt to ask and retry with the selected name. REST requires `printer`.
 
-Uploads accept unencrypted PDFs, PNG, JPEG and WebP. The server decodes images up to 25 megapixels, converts them to PDF and stores the PDFs in private RustFS storage. Use raw Base64 without a data URL prefix. Upload keys expire after 24 hours. The server periodically deletes expired source files. Queued jobs use their own PDF. The input batch, converted batch and final job PDF are each limited to 30 MiB. Each input document and the combined document can contain up to 200 pages, with at most 500 printed pages including copies.
+Uploads accept unencrypted PDFs, PNG, JPEG and WebP. The server decodes images up to 25 megapixels, converts them to PDF and stores the PDFs in private RustFS storage. Use raw Base64 without a data URL prefix. Upload keys expire after 24 hours. The input batch, converted batch and final job PDF are each limited to 30 MiB. Each input document and the combined document can contain up to 200 pages, with at most 500 printed pages including copies.
+
+The server uses SHA-256 of the PDF bytes to reuse identical content across uploads and print jobs. Each upload still sends the full file to the server and receives an independent key, file name and expiry. Access stays scoped to the issuing API key. Reuse an unexpired file key to avoid sending the bytes again. Repeated print requests still create separate jobs unless you reuse a request ID for a retry.
 
 ### Recover an MCP submission
 
