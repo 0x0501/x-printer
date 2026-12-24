@@ -2353,11 +2353,28 @@ async function send(
   )
   assert.equal(evaluate("!!document.querySelector('#copies')"), kind === "docx")
   assert.equal(evaluate("!!document.querySelector('.page-margins')"), kind === "docx")
+  assert.equal(evaluate("!!document.querySelector('#position')"), kind !== "docx")
+  if (kind === "image" || deviceId === "North") {
+    chooseOption("#position", "top-center")
+    browser("fill", "#print-scale", "80")
+  }
+  if (kind === "image") {
+    await until(
+      () =>
+        evaluate(`(() => {
+          const sheet = document.querySelector('.xp-paper').getBoundingClientRect()
+          const image = document.querySelector('.xp-paper canvas').getBoundingClientRect()
+          return Math.abs(image.top - sheet.top) < 1 && Math.abs(image.width / sheet.width - .8) < .001 &&
+            Math.abs(image.left - sheet.left - sheet.width * .1) < 1
+        })()`),
+      "Image preview did not move to the top center at 80% scale"
+    )
+  }
   if (kind === "pdf") {
     click(en.custom)
-    browser("fill", ".settings input[data-slot=input]", "2-4")
+    browser("fill", ".range-input input", "2-4")
     await text(en.bad_range)
-    browser("fill", ".settings input[data-slot=input]", "1,3")
+    browser("fill", ".range-input input", "1,3")
     click(en.all)
     await until(
       () => evaluate("document.querySelector('.range-input').offsetHeight === 0"),
@@ -2472,6 +2489,8 @@ async function send(
   const pdf = await PDFDocument.load(bytes)
   assert.equal(pdf.getPageCount(), kind === "image" ? 1 : 2)
   assert.equal(row.settings.copies, kind === "docx" ? 2 : 1)
+  if (kind === "image" || deviceId === "North")
+    assert.deepEqual(row.settings.layout, { horizontal: "center", vertical: "top", scale: 80 })
   assert.deepEqual(row.settings.margin, kind === "docx" ? customMargins : 0)
   assert.equal(row.settings.color, kind === "docx" || deviceId === "South")
   assert.equal(pdf.getPage(0).getWidth() > pdf.getPage(0).getHeight(), kind === "pdf")
@@ -2645,15 +2664,16 @@ async function desktopPrint() {
   waitAction(en.choose)
   browser("upload", "#file", path)
   click(en.landscape)
-  for (const fraction of [0.4, 0.6]) {
+  for (const fraction of [0.42, 0.58]) {
     await until(
       () =>
         evaluate(`(() => {
       const canvas = document.querySelector('.xp-paper canvas')
       if (!canvas) return false
       const context = canvas.getContext('2d')
-      const pixel = x => context.getImageData(canvas.width * x, canvas.height * .51, 1, 1).data[0]
-      return pixel(${fraction}) < 80 && pixel(.5) > 200 && pixel(${1 - fraction}) > 200
+      const pixel = (column, row) => context.getImageData(canvas.width * column, canvas.height * row, 1, 1).data[0]
+      return pixel(${fraction}, .41) < 80 && pixel(.5, .41) > 200 && pixel(${1 - fraction}, .41) > 200
+        && pixel(${fraction}, .51) > 200
     })()`),
       `Unexpected Windows page at ${fraction}`
     )
@@ -3575,6 +3595,9 @@ async function checkApiKeys() {
   for (const printId of printIds) browser("wait", `[data-file="${printId}"]`)
   await text("MCP · Front desk")
   checkLayout("storage-external")
+  await checkPrintBounds(printIds[0], "rest-rotated", 297, 210, [242.5, 287.5, 186.75, 201.75])
+  await checkPrintBounds(printIds[1], "mcp-invoice-top", 210, 297, [4.2, 205.8, 4.2, 135.8])
+  console.log("PASS rotated REST output and top-aligned MCP invoice on portrait A4")
   signOut()
   await text(en.signin)
   for (const printId of printIds) {
@@ -3584,6 +3607,46 @@ async function checkApiKeys() {
     await text(en.completed)
   }
   console.log("PASS public tracking of completed HTTP and MCP jobs after verification")
+}
+
+async function checkPrintBounds(
+  id: string,
+  name: string,
+  width: number,
+  height: number,
+  expected: [left: number, right: number, top: number, bottom: number]
+) {
+  const output = await PDFDocument.load(await Bun.file(simulationOutput(unique, id)).arrayBuffer())
+  for (const page of output.getPages()) {
+    assert(Math.abs((page.getWidth() * 25.4) / 72 - width) < 0.01)
+    assert(Math.abs((page.getHeight() * 25.4) / 72 - height) < 0.01)
+  }
+  openMenu(`[data-file="${id}"] [aria-haspopup=menu]`, [en.doc_preview, en.download, en.file_delete])
+  click(en.doc_preview)
+  browser("wait", ".job-preview canvas")
+  const bounds = evaluate(`(() => {
+    const canvas = document.querySelector('.job-preview canvas')
+    const { width, height } = canvas
+    const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data
+    let left = width, right = 0, top = height, bottom = 0
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (pixels[index + 1] > 180 || pixels[index + 3] < 100) continue
+      const column = index / 4 % width
+      const row = Math.floor(index / 4 / width)
+      left = Math.min(left, column)
+      right = Math.max(right, column)
+      top = Math.min(top, row)
+      bottom = Math.max(bottom, row)
+    }
+    return [left / width * ${width}, right / width * ${width}, top / height * ${height}, bottom / height * ${height}]
+  })()`)
+  assert(
+    expected.every((value, index) => Math.abs(bounds[index] - value) < 1),
+    `${name} bounds in mm: ${JSON.stringify(bounds)}`
+  )
+  checkLayout(name)
+  browser("press", "Escape")
+  await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Print preview did not close")
 }
 
 function launchTestServer() {

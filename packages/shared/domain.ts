@@ -7,6 +7,19 @@ export type PrintPolicy = { printerId: string | null; colorMode: ColorMode }
 export const maxMargin = 50
 const distance = z.int().min(0).max(maxMargin)
 const margins = z.strictObject({ top: distance, right: distance, bottom: distance, left: distance })
+const size = z.number().min(0.1).max(420)
+const offset = z.number().min(-420).max(420)
+export const printLayout = z.strictObject({
+  horizontal: z.enum(["left", "center", "right"]).optional().describe("Horizontal alignment. Defaults to center."),
+  vertical: z.enum(["top", "center", "bottom"]).optional().describe("Vertical alignment. Defaults to center."),
+  width: size.optional().describe("Maximum width in mm after rotation, within the margins."),
+  height: size.optional().describe("Maximum height in mm after rotation, within the margins."),
+  scale: z.number().min(1).max(100).optional().describe("Percent of the fitted size. Defaults to 100."),
+  offsetX: offset.optional().describe("Shift after alignment in mm. Positive moves right, negative moves left."),
+  offsetY: offset.optional().describe("Shift after alignment in mm. Positive moves down, negative moves up."),
+  rotation: z.literal([0, 90, 180, 270]).optional().describe("Extra clockwise rotation in degrees before fitting.")
+})
+export type PrintLayout = z.infer<typeof printLayout>
 export const printSettings = z.strictObject({
   kind: z.enum(["docx", "image", "pdf"]),
   paper: z.enum(papers),
@@ -14,10 +27,11 @@ export const printSettings = z.strictObject({
   color: z.boolean(),
   copies: z.int().min(1).max(99),
   duplex: z.boolean(),
-  margin: z.union([distance, margins])
+  margin: z.union([distance, margins]),
+  layout: printLayout.optional()
 })
-export const settingsSchema = printSettings.refine(
-  value => value.kind === "docx" || (!value.duplex && value.copies === 1 && value.margin === 0)
+export const settingsSchema = printSettings.refine(value =>
+  value.kind === "docx" ? !value.layout : !value.duplex && value.copies === 1 && value.margin === 0
 )
 
 export type Settings = z.infer<typeof settingsSchema>

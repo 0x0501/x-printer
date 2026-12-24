@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { PDFDocument } from "pdf-lib"
+import { degrees, PDFDocument, rgb } from "pdf-lib"
 import type postgres from "postgres"
 import { bucket } from "@/api/storage"
 
@@ -84,6 +84,10 @@ export async function checkExternalPrinting(
   assert.equal(submit.annotations.idempotentHint, false)
   assert.deepEqual(submit.inputSchema.required, ["fileKeys"])
   assert.equal(submit.inputSchema.properties.orientation.default, "landscape")
+  const layout = submit.inputSchema.properties.layout
+  assert.deepEqual(layout.properties.vertical.enum, ["top", "center", "bottom"])
+  assert.deepEqual(layout.properties.rotation.enum, [0, 90, 180, 270])
+  assert.equal(layout.additionalProperties, false)
   assert.equal(submit.inputSchema.properties.requestId.format, "uuid")
   assert.deepEqual(submit.outputSchema.required, ["id"])
   const available = await (await rest("printers")).json()
@@ -108,8 +112,17 @@ export async function checkExternalPrinting(
   assert(status.online)
   assert.deepEqual((await call("get_printer_status", { printer })).structuredContent, status)
   const pdf = await PDFDocument.create()
-  pdf.addPage().drawText("First")
-  pdf.addPage().drawText("Second")
+  const rotated = pdf.addPage([400, 600])
+  rotated.setRotation(degrees(90))
+  rotated.drawRectangle({ x: 0, y: 0, width: 100, height: 300 })
+  const invoice = pdf.addPage([640, 460])
+  invoice.setCropBox(20, 30, 600, 400)
+  const red = rgb(0.7, 0.08, 0.08)
+  invoice.drawRectangle({ x: 32, y: 42, width: 576, height: 376, borderWidth: 2, borderColor: red })
+  invoice.drawText("Sample invoice", { x: 228, y: 376, size: 20, color: red })
+  invoice.drawLine({ start: { x: 32, y: 350 }, end: { x: 608, y: 350 }, color: red })
+  invoice.drawText("Item 01", { x: 50, y: 320, size: 14 })
+  invoice.drawText("Total  100.00", { x: 492, y: 62, size: 14 })
   const bytes = await pdf.save()
   const files = [new File([new Uint8Array(bytes)], "test.pdf"), Bun.file("public/favicon.png")]
   const form = new FormData()
@@ -153,6 +166,9 @@ export async function checkExternalPrinting(
   assert.deepEqual(await missingPrinter.json(), { error: "invalid" })
   assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer: "Private" })).status, 404)
   assert.equal((await post("v1/jobs", tokens.http, { fileKeys, printer, range: "4" })).status, 400)
+  const overflow = await post("v1/jobs", tokens.http, { fileKeys, printer, layout: { offsetY: 5 } })
+  assert.equal(overflow.status, 400)
+  assert.deepEqual(await overflow.json(), { error: "layout_out_of_bounds" })
   const historyPath = `jobs?requestId=${httpRequestId}`
   assert.deepEqual(await (await rest(historyPath)).json(), { jobs: [] })
   for (const query of ["requestId=bad", "limit=51", "limit=0", "limit=1.5", "unknown=1"]) {
@@ -164,7 +180,8 @@ export async function checkExternalPrinting(
     copies: 3,
     range: "2-3",
     paper: "A5",
-    orientation: "portrait"
+    orientation: "portrait",
+    layout: { horizontal: "right", width: 90.5, scale: 80, offsetX: -2, rotation: 90 }
   }
   assert.equal((await post("v1/jobs", tokens.http, input, { "Idempotency-Key": "bad" })).status, 400)
   const created = await Promise.all(
@@ -213,6 +230,7 @@ export async function checkExternalPrinting(
   const [leased] = claims.filter(Boolean)
   assert.equal(claims.filter(Boolean).length, 1)
   assert.equal(leased.id, id)
+  assert.deepEqual(leased.settings.layout, input.layout)
   const cancellations = await Promise.all(Array.from({ length: 10 }, () => rest(path, tokens.http, "DELETE")))
   for (const response of cancellations)
     assert.deepEqual(await response.json(), { id, cancelled: true, state: "cancelled" })
@@ -236,6 +254,10 @@ export async function checkExternalPrinting(
   assert.equal(outOfRange.isError, true)
   assert.equal(outOfRange.content[0].text, "range")
   assert.match(outOfRange.content[1].text, /fileKeys/)
+  const clipped = await call("print_files", { ...args, printer, layout: { vertical: "top", offsetY: -1 } })
+  assert.equal(clipped.isError, true)
+  assert.equal(clipped.content[0].text, "layout_out_of_bounds")
+  assert.match(clipped.content[1].text, /layout.scale/)
   const legacyPrompt = await call("print_files", args, true)
   assert.equal(legacyPrompt.isError, true)
   assert.match(legacyPrompt.content[0].text, /^printer_required\. Ask the user which printer to use\./)
@@ -306,6 +328,16 @@ export async function checkExternalPrinting(
     printer,
     fileKeys,
     range: "1,3",
+    margin: 5,
+    layout: {
+      rotation: 180,
+      horizontal: "right",
+      vertical: "bottom",
+      width: 120,
+      scale: 75,
+      offsetX: -4.5,
+      offsetY: -3.25
+    },
     copies: 2,
     color: true,
     duplex: true
@@ -318,6 +350,7 @@ export async function checkExternalPrinting(
     fileKeys: [report.key, photo.key],
     range: "2-3",
     orientation: "portrait",
+    layout: { vertical: "top" },
     copies: 2
   }
   // Drop the response before reading the job ID, then recover through MCP alone.
@@ -337,6 +370,7 @@ export async function checkExternalPrinting(
   assert.equal(progress.destination, printer)
   for (const changes of [
     { copies: 3 },
+    { layout: { vertical: "center" } },
     { range: "1" },
     { fileKeys: [photo.key, report.key] },
     { printer: "Private" }

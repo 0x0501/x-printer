@@ -79,7 +79,10 @@ export const printInput = printerInput.extend({
     .describe("Enable two-sided printing only if the chosen printer reports duplex support."),
   margin: printSettings.shape.margin
     .default(0)
-    .describe("Whole millimetres (0–50). Supply one value or all four sides (top, right, bottom, left).")
+    .describe("Whole millimetres (0–50). Supply one value or all four sides (top, right, bottom, left)."),
+  layout: printSettings.shape.layout.describe(
+    "Place each selected page or image inside the margins, preserving aspect ratio. Defaults to centered fit. For a wide invoice at the top of A4 use orientation='portrait' and layout={vertical:'top'}. Offsets must keep the entire page inside the margins."
+  )
 })
 
 export function decodeFiles(input: z.infer<typeof uploadInput>) {

@@ -10,6 +10,7 @@ export type DocumentPreviewProps = {
   paper: Settings["paper"]
   orientation: Settings["orientation"]
   margin: Settings["margin"]
+  layout?: Settings["layout"]
   action: ReactNode
   onReady: (api: { pages: number; exportPdf: (pages: number[]) => Promise<Blob> } | null) => void
   onError: (

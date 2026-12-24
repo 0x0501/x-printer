@@ -113,6 +113,30 @@ curl -fsS -X DELETE -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs/$JOB_ID"
 
 `printing`, `review`, `completed` and `failed` jobs cannot be cancelled by the caller. A `review` job needs administrator confirmation. An already cancelled job returns `cancelled: true`. REST errors include an `error` code. Check `401` for a missing or inactive key, `404` for unavailable resources, `409` for incompatible or changed printers, `413` for size limits and `415` for unsupported files. MCP tools report execution failures with `isError`.
 
+### Place a PDF or image on the sheet
+
+MCP `print_files` and REST `POST /jobs` accept the same optional `layout` object. By default, each selected page fits inside the margins and is centered on its own sheet. To put a wide invoice at the top of portrait A4, include these settings alongside `printer` and `fileKeys`.
+
+```json
+{
+  "paper": "A4",
+  "orientation": "portrait",
+  "layout": { "vertical": "top" }
+}
+```
+
+With zero margins, a 3:2 page occupies the top 210 × 140 mm and leaves 157 mm below. The original page's internal whitespace stays in place. The printer can add hardware margins.
+
+| `layout` field | Meaning |
+| --- | --- |
+| `rotation` | Rotate content clockwise by `0` (default), `90`, `180` or `270` degrees in addition to any PDF page rotation. Sheet orientation stays fixed. |
+| `width`, `height` | Optional maximum dimensions in mm (0.1–420). Each rotated page fits both the specified limits and the space inside the margins, preserving aspect ratio. |
+| `scale` | Percentage of that fitted size (1–100, default 100). |
+| `horizontal`, `vertical` | Align the scaled page inside the margins. Choose `left`, `center` or `right` and `top`, `center` or `bottom`. Both default to `center`. |
+| `offsetX`, `offsetY` | Shift the result in mm (−420 to 420, decimals allowed). Positive values move right and down. Both default to zero. |
+
+For example, `{"horizontal":"left","vertical":"top","width":100,"offsetX":5,"offsetY":8.5}` places a page up to 100 mm wide, 5 mm right and 8.5 mm down from the top-left margin. If an offset pushes any content beyond the margins, the whole job fails with `layout_out_of_bounds` before queuing. Reduce the offset or scale. Keep `layout` identical when retrying an existing request.
+
 ## Project layout
 
 | Path | Contents |
@@ -161,14 +185,16 @@ Windows uses the ICO for the executable. For the running app, Go resamples the 2
 | Input | Browser processing | Available settings |
 | --- | --- | --- |
 | Word `.docx` | canvas-editor editing and browser-side vector PDF export with embedded font subsets | Paper, orientation, pages, copies, duplex, uniform or custom margins and color |
-| PDF | PDF.js preview and pdf-lib export, preserving vectors where possible | Paper, orientation and pages |
-| PNG, JPEG, WebP | Browser image decoding and scaled PDF export | Paper, orientation and pages |
+| PDF | PDF.js preview and pdf-lib export, preserving vectors where possible | Paper, orientation, pages, position and print scale |
+| PNG, JPEG, WebP | Browser image decoding and scaled PDF export | Paper, orientation, pages, position and print scale |
 
 Each QR code allows **Monochrome and color**, **Monochrome only** or **Color only**. A link for a specific printer selects it automatically. If it goes offline or is disabled, the link cannot send a job to another printer. All-printer links show every enabled, healthy destination compatible with the link. See [printer and QR access](deploy/README.md#5-publish-printers-and-qr-codes).
 
 For Word files, select text or place the cursor on the page to format text and paragraphs, insert images and tables, or find and replace text. The document outline opens on the left and lists headings or, for documents without headings, page numbers. Edits stay in the browser and are included in the submitted PDF. Replacing or closing the file discards the edits.
 
 Hold Ctrl or Command and scroll over the preview to zoom, or choose a scale from the percentage menu. On small screens, swipe across the editing toolbar for more tools. Tap **Print** to choose a printer, review settings, complete verification and submit. Closing the drawer preserves the settings and any unexpired verification.
+
+For a wide PDF or image at the top of portrait A4, choose **Portrait**, **Position → Top center** and **Print scale → 100%**. Position and print scale apply to every selected page. Preview zoom only changes the view.
 
 DOCX margins start at 20 mm on all sides. Choose **Per side** under **Margins** to adjust the top, bottom, left and right independently in whole millimeters from 0 to 50. The first switch copies the uniform value to all four sides. Switching back and forth keeps both sets of values for the current document. The preview and exported PDF use the selected margins.
 

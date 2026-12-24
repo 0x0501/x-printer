@@ -35,6 +35,26 @@ For example, a two-page report followed by a photo makes the photo page 3. For t
 }
 ```
 
+## Place content on the sheet
+
+Check `print_files` for `layout` support before submitting a custom layout. If unavailable, tell the user and ask before printing with different placement. The default centers each page inside the margins. Keep the same `layout` when retrying.
+
+For a wide invoice aligned at the top of portrait A4, add these settings to `print_files`. The invoice stays upright and horizontally centered, with free space below.
+
+```json
+{
+  "paper": "A4",
+  "orientation": "portrait",
+  "layout": { "vertical": "top" }
+}
+```
+
+- Use `orientation` for the sheet. `layout.rotation` adds 0, 90, 180 or 270 degrees clockwise to the content before fitting.
+- Set `layout.width` or `layout.height` in mm to limit the fitted size. The page keeps its aspect ratio. `layout.scale` is 1–100 percent of that fit, default 100.
+- Set `layout.horizontal` to `left`, `center` or `right` and `layout.vertical` to `top`, `center` or `bottom`. Both default to `center`.
+- Use signed millimetres for `layout.offsetX` and `layout.offsetY` after alignment. Positive moves right and down. For example, to place a 90 mm wide image 5 mm from the left and 8 mm from the top, use zero margins and `{"horizontal":"left","vertical":"top","width":90,"offsetX":5,"offsetY":8}` if it fits.
+- The same settings apply to every selected page. `layout_out_of_bounds` means no job was queued. Check offsets and scale with the user before changing requested dimensions. Paper margins and blank space within a source PDF affect where visible ink starts.
+
 ## Track the outcome
 
 Save the returned `id` and report submission with the destination.

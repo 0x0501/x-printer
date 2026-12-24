@@ -1,5 +1,5 @@
 import { pageNumbers, type Settings } from "@x-printer/shared"
-import { fitPage, paperSize, type Sheet } from "@x-printer/shared/paper"
+import { fitPage, LayoutOverflowError, paperSize, type Sheet } from "@x-printer/shared/paper"
 import { and, eq, gt, inArray, lte, sql } from "drizzle-orm"
 import { degrees, PDFDocument } from "pdf-lib"
 import { recheck, type Grant } from "@/api/api-keys"
@@ -108,14 +108,14 @@ export async function appendPages(output: PDFDocument, input: PDFDocument, indic
   for (const page of pages) {
     const target = output.addPage([sheet.width, sheet.height])
     if (!page.node.Contents()) continue
-    const angle = ((page.getRotation().angle % 360) + 360) % 360
+    const angle = (((page.getRotation().angle + (sheet.layout?.rotation ?? 0)) % 360) + 360) % 360
     const content = embedded[index++]
     target.drawPage(content, { ...fitPage(sheet, content, angle), rotate: degrees(-angle) })
   }
 }
 
 export async function composeFiles(key: Grant, fileKeys: string[], range: string, settings: Settings) {
-  const sheet = paperSize(settings.paper, settings.orientation, settings.margin)
+  const sheet = paperSize(settings.paper, settings.orientation, settings.margin, settings.layout)
   if (!sheet) throw new HttpError(400, "margin")
   const rows = await db
     .select()
@@ -139,7 +139,8 @@ export async function composeFiles(key: Grant, fileKeys: string[], range: string
     if (!selected[index].length) continue
     const data = await uploadFile(file.id).arrayBuffer()
     const pdf = await readPdf(new Uint8Array(data))
-    await appendPages(output, pdf, selected[index], sheet).catch(() => {
+    await appendPages(output, pdf, selected[index], sheet).catch(error => {
+      if (error instanceof LayoutOverflowError) throw new HttpError(400, "layout_out_of_bounds")
       throw new HttpError(400, "pdf")
     })
   }

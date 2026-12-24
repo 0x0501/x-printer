@@ -41,7 +41,7 @@ function pageHeight(host: HTMLDivElement) {
 }
 
 export default function DocumentPreview(props: DocumentPreviewProps) {
-  const { file, paper, orientation, margin } = props
+  const { file, paper, orientation, margin, layout } = props
   const viewportId = useId()
   const viewport = useRef<HTMLDivElement>(null)
   const host = useRef<HTMLDivElement>(null)
@@ -65,7 +65,7 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
   const source = loaded?.file === file ? loaded.source : null
   const editor = source?.kind === "docx" ? source.editor : null
   const rotation = rotations[page] ?? 0
-  const sheet = useMemo(() => paperSize(paper, orientation, margin), [paper, orientation, margin])
+  const sheet = useMemo(() => paperSize(paper, orientation, margin, layout), [paper, orientation, margin, layout])
   const error = sheet ? failure : "doc_invalid"
   const fitWidth = sheet ? area.width / (sheet.width * pixelsPerPoint) : 0
   const fitHeight = sheet ? area.height / (sheet.height * pixelsPerPoint) : 0
@@ -175,6 +175,8 @@ export default function DocumentPreview(props: DocumentPreviewProps) {
         if (signal.aborted) return
         canvas.style.width = `${(100 * box.width) / sheet.width}%`
         canvas.style.height = `${(100 * box.height) / sheet.height}%`
+        canvas.style.left = `${(100 * box.x) / sheet.width}%`
+        canvas.style.bottom = `${(100 * box.y) / sheet.height}%`
         target.replaceChildren(canvas)
         setFailure(null)
       })

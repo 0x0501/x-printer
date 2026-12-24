@@ -1,4 +1,4 @@
-import { maxMargin, pageMargins, type Margins, type Settings } from "./domain"
+import { maxMargin, pageMargins, type Margins, type PrintLayout, type Settings } from "./domain"
 
 const sizes = {
   A3: [297, 420],
@@ -7,12 +7,15 @@ const sizes = {
   Letter: [215.9, 279.4]
 }
 
-export type Sheet = { width: number; height: number; margins: Margins }
+const points = 72 / 25.4
+export type Sheet = { width: number; height: number; margins: Margins; layout?: PrintLayout }
+export class LayoutOverflowError extends Error {}
 
 export function paperSize(
   paper: Settings["paper"],
   orientation: Settings["orientation"],
-  margin: Settings["margin"]
+  margin: Settings["margin"],
+  layout?: PrintLayout
 ): Sheet | null {
   const [short, long] = sizes[paper]
   const landscape = orientation === "landscape"
@@ -25,25 +28,37 @@ export function paperSize(
     top + bottom >= height
   )
     return null
-  const points = 72 / 25.4
   return {
     width: width * points,
     height: height * points,
+    layout,
     margins: { top: top * points, right: right * points, bottom: bottom * points, left: left * points }
   }
 }
 
 export function fit(sheet: Sheet, width: number, height: number) {
   const { top, right, bottom, left } = sheet.margins
+  const { layout = {} } = sheet
   const availableWidth = sheet.width - left - right
   const availableHeight = sheet.height - top - bottom
-  const scale = Math.min(availableWidth / width, availableHeight / height)
-  return {
-    width: width * scale,
-    height: height * scale,
-    x: left + (availableWidth - width * scale) / 2,
-    y: bottom + (availableHeight - height * scale) / 2
-  }
+  const limitWidth = layout.width === undefined ? availableWidth : Math.min(availableWidth, layout.width * points)
+  const limitHeight = layout.height === undefined ? availableHeight : Math.min(availableHeight, layout.height * points)
+  const scale = Math.min(limitWidth / width, limitHeight / height) * ((layout.scale ?? 100) / 100)
+  const spareWidth = availableWidth - width * scale
+  const spareHeight = availableHeight - height * scale
+  const horizontal = { left: 0, center: 0.5, right: 1 }[layout.horizontal ?? "center"]
+  const vertical = { bottom: 0, center: 0.5, top: 1 }[layout.vertical ?? "center"]
+  const fromLeft = spareWidth * horizontal + (layout.offsetX ?? 0) * points
+  const fromBottom = spareHeight * vertical - (layout.offsetY ?? 0) * points
+  const tolerance = 1e-6
+  if (
+    fromLeft < -tolerance ||
+    fromLeft > spareWidth + tolerance ||
+    fromBottom < -tolerance ||
+    fromBottom > spareHeight + tolerance
+  )
+    throw new LayoutOverflowError()
+  return { width: width * scale, height: height * scale, x: left + fromLeft, y: bottom + fromBottom }
 }
 
 export function fitPage(sheet: Sheet, content: { width: number; height: number }, angle: number) {

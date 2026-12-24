@@ -13,6 +13,7 @@ import {
   type Access,
   type Destination,
   type JobTracking,
+  type PrintLayout,
   type Settings
 } from "@x-printer/shared"
 import { Busy, ErrorText } from "@/components/shared"
@@ -38,7 +39,8 @@ const initial: Settings = {
   copies: 1,
   duplex: false,
   color: false,
-  margin: 0
+  margin: 0,
+  layout: undefined
 }
 const useSettings = create<{ settings: Settings; update: (patch: Partial<Settings>) => void }>(set => ({
   settings: initial,
@@ -109,15 +111,21 @@ function Options({
   )
 }
 
-function MarginInput({
+function Measurement({
   id,
   label,
   value,
+  unit = "mm",
+  min = 0,
+  max = maxMargin,
   onChange
 }: {
   id: string
   label: string
   value: number
+  unit?: string
+  min?: number
+  max?: number
   onChange: (value: number) => void
 }) {
   const [empty, setEmpty] = useState(false)
@@ -129,17 +137,17 @@ function MarginInput({
         inputMode="numeric"
         aria-label={label}
         aria-describedby={`${id}-unit`}
-        min={0}
-        max={maxMargin}
+        min={min}
+        max={max}
         value={empty ? "" : value}
         onBlur={() => setEmpty(false)}
         onChange={event => {
           const number = event.target.valueAsNumber
           setEmpty(Number.isNaN(number))
-          if (Number.isFinite(number)) onChange(Math.max(0, Math.min(maxMargin, Math.floor(number))))
+          if (Number.isFinite(number)) onChange(Math.max(min, Math.min(max, Math.floor(number))))
         }}
       />
-      <span id={`${id}-unit`}>mm</span>
+      <span id={`${id}-unit`}>{unit}</span>
     </div>
   )
 }
@@ -168,13 +176,13 @@ function MarginSettings({
         onChange={onToggle}
       />
       {typeof value === "number" ? (
-        <MarginInput id="margin" label={m.margin()} value={value} onChange={onChange} />
+        <Measurement id="margin" label={m.margin()} value={value} onChange={onChange} />
       ) : (
         <div className="margin-grid" role="group" aria-label={m.margin_custom()}>
           {sides.map(([side, label]) => (
             <div key={side}>
               <label htmlFor={`margin-${side}`}>{label}</label>
-              <MarginInput
+              <Measurement
                 id={`margin-${side}`}
                 label={label}
                 value={value[side]}
@@ -185,6 +193,66 @@ function MarginSettings({
         </div>
       )}
     </div>
+  )
+}
+
+function LayoutSettings({
+  layout = {},
+  disabled,
+  onChange
+}: {
+  layout?: PrintLayout
+  disabled: boolean
+  onChange: (layout: PrintLayout) => void
+}) {
+  const positions = [
+    ["top", "left", m.top_left()],
+    ["top", "center", m.top_center()],
+    ["top", "right", m.top_right()],
+    ["center", "left", m.middle_left()],
+    ["center", "center", m.doc_center()],
+    ["center", "right", m.middle_right()],
+    ["bottom", "left", m.bottom_left()],
+    ["bottom", "center", m.bottom_center()],
+    ["bottom", "right", m.bottom_right()]
+  ] as const
+  return (
+    <>
+      <div className="setting">
+        <label htmlFor="position">{m.print_position()}</label>
+        <Select
+          disabled={disabled}
+          value={`${layout.vertical ?? "center"}-${layout.horizontal ?? "center"}`}
+          onValueChange={value => {
+            const position = positions.find(([vertical, horizontal]) => `${vertical}-${horizontal}` === value)
+            if (position) onChange({ ...layout, vertical: position[0], horizontal: position[1] })
+          }}
+        >
+          <SelectTrigger id="position">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {positions.map(([vertical, horizontal, label]) => (
+              <SelectItem key={`${vertical}-${horizontal}`} value={`${vertical}-${horizontal}`}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="setting">
+        <label htmlFor="print-scale">{m.print_scale()}</label>
+        <Measurement
+          id="print-scale"
+          label={m.print_scale()}
+          value={layout.scale ?? 100}
+          unit="%"
+          min={1}
+          max={100}
+          onChange={scale => onChange({ ...layout, scale })}
+        />
+      </div>
+    </>
   )
 }
 
@@ -523,6 +591,7 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
                 paper={settings.paper}
                 orientation={settings.orientation}
                 margin={settings.margin}
+                layout={settings.layout}
                 action={printAction}
                 onReady={setPreview}
                 onError={setError}
@@ -607,6 +676,9 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
                     </div>
                   </div>
                 </div>
+                {!word && (
+                  <LayoutSettings layout={settings.layout} disabled={sending} onChange={layout => update({ layout })} />
+                )}
                 {word && (
                   <>
                     <MarginSettings

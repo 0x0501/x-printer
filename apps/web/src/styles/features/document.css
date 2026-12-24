@@ -285,15 +285,13 @@
 }
 
 .xp-paper {
-  display: grid;
+  position: relative;
   margin-block: auto;
-  place-items: center;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   overflow: hidden;
 }
 
 .xp-paper canvas {
-  display: block;
+  position: absolute;
 }
 
 .xp-document [hidden] {

@@ -55,6 +55,8 @@ const recovery: Record<string, string> = {
   pages: "Use 1–200 pages combined before selection and at most 500 selected pages including copies.",
   range: "Count pages across files in fileKeys order, starting at 1. Use all or a selection such as 1-3,5.",
   margin: "Reduce the margins to leave printable space on the chosen paper.",
+  layout_out_of_bounds:
+    "No job was submitted. Reduce layout.scale or adjust offsetX and offsetY so every page stays inside the margins.",
   missing: "Check the print_files job id, the original MCP key and its current printer access.",
   restricted: "The key's printer access changed. Check list_printers before choosing a destination.",
   unauthorized: "Check the MCP key's validity and permissions in X Printer.",
@@ -84,13 +86,14 @@ function createServer(service: Printing) {
     {
       name: "x-printer",
       title: "X Printer",
-      version: "1.1.0",
+      version: "1.2.0",
       description: "Find authorized printers, print PDFs and images, search your print history, track or cancel jobs."
     },
     {
       instructions: [
         "Match the user's choice to a name from list_printers. Ask if the choice is missing or ambiguous, even for one printer.",
         "Use the same MCP key throughout. Copy files[].key from upload_files into fileKeys for print_files in the requested order.",
+        "Use orientation for the sheet and layout for content placement. For a wide invoice at the top of portrait A4, set orientation to portrait and layout.vertical to top.",
         "Save a fresh requestId before each intended job and pass it to print_files. On timeout, use list_print_jobs with that requestId.",
         "Only retry the identical request with the same requestId and key. Without a requestId, review recent jobs and ask before resubmitting.",
         "Use the job id for get_print_progress or, on request, cancel_print."
@@ -159,7 +162,7 @@ function createServer(service: Printing) {
     {
       title: "Submit a physical print job",
       description:
-        "Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, A4 landscape, one monochrome single-sided copy. Pass requestId for safe retries. Recover a lost id with list_print_jobs.",
+        "Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, centered on A4 landscape, one monochrome single-sided copy. Use layout to align, resize, offset or rotate each page. Pass requestId for safe retries. Recover a lost id with list_print_jobs.",
       inputSchema: printInput.extend({
         requestId: requestIdSchema
           .optional()
