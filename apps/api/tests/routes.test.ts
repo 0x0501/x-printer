@@ -13,7 +13,7 @@ Object.assign(process.env, {
   S3_SECRET_ACCESS_KEY: "unused"
 })
 const { createApi } = await import("@/api/app")
-const { transition } = await import("@/api/queue")
+const { resolve, transition } = await import("@/api/queue")
 const api = createApi(await fontCatalogue(`${import.meta.dir}/missing-fonts`))
 const source = visitor(new Headers(), "127.0.0.1")
 
@@ -87,6 +87,7 @@ test("all external routes require a protocol-specific Bearer key before parsing"
     ["/v1/jobs", "POST"],
     ["/v1/jobs", "GET"],
     ["/v1/jobs/bad", "GET"],
+    ["/v1/jobs/0123456789ABCDEF/resolve", "POST"],
     ["/v1/jobs/bad", "DELETE"]
   ]) {
     const wrong = path === "/mcp" ? "http" : "mcp"
@@ -156,6 +157,33 @@ test("server converts image bytes to printable PDFs and rejects disguised docume
   }
   await expect(normalizeFile(Buffer.from("PK invalid"))).rejects.toThrow("file_type")
   await expect(normalizeFile(Buffer.from("%PDF-broken"))).rejects.toThrow("pdf")
+})
+
+test("admin cancellation requires the observed state and queued jobs only allow cancellation", () => {
+  const id = "0123456789ABCDEF"
+  expect(() => resolve(id, 1, "failed")).toThrow("invalid")
+  expect(() => resolve(id, 1, "completed", "queued")).toThrow("invalid")
+  expect(() => resolve(id, 1, "queued", "queued")).toThrow("invalid")
+})
+
+test("review requires both tracking and the original submission proof", async () => {
+  const { allowTracking } = await import("@/api/cap")
+  const { reviewInput } = await import("@/api/queue")
+  const id = "0123456789ABCDEF"
+  const { trackingToken } = await allowTracking(id)
+  const decision = { attempt: 1, action: "requeue" }
+  const send = (headers: Record<string, string>) =>
+    request(`/jobs/${id}/resolve`, { method: "POST", headers, body: JSON.stringify(decision) })
+  expect((await send({ "X-Job-Submission": crypto.randomUUID() })).status).toBe(403)
+  expect((await send({ "X-Job-Token": trackingToken })).status).toBe(400)
+  for (const body of [
+    { action: "cancel" },
+    { ...decision, attempt: 0 },
+    { ...decision, action: "completed" },
+    { ...decision, id }
+  ]) {
+    expect(reviewInput.safeParse(body).success).toBe(false)
+  }
 })
 
 test("separate retryable preflight errors from existing Windows jobs", () => {

@@ -1,8 +1,22 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { createFileRoute, Link, useHydrated } from "@tanstack/react-router"
-import { ArrowRight, Check, CircleAlert, CircleCheck, Clock3, Download, History, Printer, Search } from "lucide-react"
+import {
+  ArrowRight,
+  Check,
+  CircleAlert,
+  CircleCheck,
+  Clock3,
+  Download,
+  History,
+  Printer,
+  RotateCcw,
+  Search,
+  X
+} from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import type { JobTracking, Status } from "@x-printer/shared"
+import { reviewActions, type JobTracking, type ReviewAction, type Status } from "@x-printer/shared"
+import { JobActivity, QueueNotes } from "@/components/job-activity"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
 import { Busy, CopyButton, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -26,7 +40,120 @@ const icons = {
   review: CircleAlert
 }
 
-function Receipt({ job }: { job: Status }) {
+function ReviewControls({
+  job,
+  submission,
+  refresh
+}: {
+  job: TrackedStatus
+  submission: string
+  refresh: () => Promise<unknown>
+}) {
+  const [action, setAction] = useState<ReviewAction>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const options = {
+    mark_printed: { label: m.confirm(), icon: Check },
+    requeue: { label: m.retry(), icon: RotateCcw },
+    cancel: { label: m.stop(), icon: X }
+  }
+  async function submit() {
+    if (!action || saving) return
+    setSaving(true)
+    setError(undefined)
+    try {
+      await request(`jobs/${job.id}/resolve`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Job-Token": job.trackingToken,
+          "X-Job-Submission": submission
+        },
+        body: JSON.stringify({ action, attempt: job.attempt })
+      })
+      setAction(undefined)
+    } catch (error) {
+      setError(error)
+    } finally {
+      await refresh()
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="mt-4 mx-(--panel-pad) flex flex-wrap gap-2">
+      {reviewActions.map(value => {
+        const { label, icon: Icon } = options[value]
+        return (
+          <Button
+            key={value}
+            variant={value === "mark_printed" ? "default" : "outline"}
+            label={label}
+            caption
+            disabled={saving}
+            onClick={() => {
+              setError(undefined)
+              setAction(value)
+            }}
+          >
+            <Icon />
+          </Button>
+        )
+      })}
+      <Dialog
+        open={!!action}
+        onOpenChange={open => {
+          if (!open && !saving) setAction(undefined)
+        }}
+      >
+        <DialogContent showCloseButton={false}>
+          {action && (
+            <>
+              <DialogTitle>
+                {options[action].label} · {job.id}
+              </DialogTitle>
+              <DialogDescription>{m[`review_${action}`]()}</DialogDescription>
+              {!!error && <ErrorText text={explain(error)} />}
+              <DialogFooter>
+                <Button
+                  label={m.doc_close()}
+                  caption
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => setAction(undefined)}
+                />
+                <Button
+                  label={options[action].label}
+                  caption
+                  variant={action === "cancel" ? "destructive" : "default"}
+                  disabled={saving}
+                  onClick={() => void submit()}
+                />
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+function readItem(storage: "localStorage" | "sessionStorage", key: string) {
+  try {
+    return window[storage].getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function Receipt({ job, refresh }: { job: TrackedStatus; refresh: () => Promise<unknown> }) {
+  const key = `job-submission:${job.id}`
+  const submission = readItem("localStorage", key) ?? readItem("sessionStorage", key)
+  useEffect(() => {
+    if (!submission || !["completed", "cancelled", "failed"].includes(job.state)) return
+    for (const storage of ["localStorage", "sessionStorage"] as const) {
+      if (readItem(storage, key)) window[storage].removeItem(key)
+    }
+  }, [key, submission, job.state])
   const Icon = icons[job.state]
   const current = stages.findIndex(stage => stage === job.state)
   const note =
@@ -48,8 +175,13 @@ function Receipt({ job }: { job: Status }) {
         <div>
           <h2>{m[job.state]()}</h2>
           <p>{note}</p>
+          <QueueNotes job={job} />
+          {job.state === "review" && !submission && <p>{m.review_other()}</p>}
         </div>
       </div>
+      {job.state === "review" && submission && (
+        <ReviewControls key={job.attempt} job={job} submission={submission} refresh={refresh} />
+      )}
       {current >= 0 && (
         <ol className="stages">
           {stages.map((stage, index) => (
@@ -85,6 +217,9 @@ function Receipt({ job }: { job: Status }) {
           <dd>{new Date(job.createdAt).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" })}</dd>
         </div>
       </dl>
+      <div className="mx-(--panel-pad) mb-4">
+        <JobActivity events={job.events} />
+      </div>
       <div className="panel-footer">
         <Link className="continue" to="/">
           {m.another()}
@@ -110,7 +245,7 @@ function JobLookup({ id }: { id: string }) {
   const navigate = Route.useNavigate()
   const client = useQueryClient()
   const hydrated = useHydrated()
-  const last = hydrated && localStorage.getItem("recent")
+  const last = hydrated && readItem("localStorage", "recent")
   const input = useRef<HTMLInputElement>(null)
   const [value, setValue] = useState(id)
   useEffect(() => {
@@ -217,7 +352,7 @@ function JobLookup({ id }: { id: string }) {
           </div>
         )}
         {current && isFetching && !job && <Busy />}
-        {job && <Receipt job={job} />}
+        {job && <Receipt job={job} refresh={refetch} />}
       </section>
     </div>
   )

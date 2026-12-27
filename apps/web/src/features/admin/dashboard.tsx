@@ -68,7 +68,7 @@ export default function AdminDashboard({
   function resolve() {
     if (editing?.kind !== "job") return
     const { job, state } = editing
-    void change("resolve", { id: job.id, attempt: job.attempt, state }).catch(setError).finally(close)
+    void change("resolve", { id: job.id, attempt: job.attempt, state, from: job.state }).catch(setError).finally(close)
   }
   function jobActions(job: Dashboard["jobs"][number]): RowAction[] {
     const cancel: RowAction = {

@@ -1,6 +1,6 @@
 ---
 name: x-printer
-description: Use X Printer MCP to find available printers, diagnose faults, print PDFs or images, search print history, recover a timed-out submission, track a job, or cancel a pending job. Use for requests such as “Print this file”, “Show my print history”, “My print request timed out” and “Cancel printing”.
+description: Use X Printer MCP to find printers, print PDFs or images, recover a lost submission, check the latest print status, diagnose blocked queues, cancel pending jobs and ask the user how to resolve a job awaiting review.
 ---
 
 # X Printer
@@ -57,12 +57,24 @@ For a wide invoice aligned at the top of portrait A4, add these settings to `pri
 
 ## Track the outcome
 
-Save the returned `id` and report submission with the destination.
+Track every job you submit by default. Save the `id` from `print_files` and immediately call `get_print_progress` with `{"id":"<job id>"}`. Do the same after recovering a submission or requeuing a job. Fetch fresh progress whenever the user asks for an update. Only `completed` confirms success.
 
-- If the response is lost and you sent `requestId` to `print_files`, call `list_print_jobs` with `{"requestId":"<original UUID>"}` using the original MCP key. If found, use `jobs[0].id` and report its state, including cancellation or failure. An empty result may mean submission is still in progress. Retry only with the same key, request ID, file keys, printer and settings. A fresh request ID can print twice.
+- While `queued`, `leased` or `printing`, check every 5 seconds. Increase the interval up to 30 seconds if progress is unchanged. Report state changes and blockers. If tracking is interrupted, give the user the destination, ID and last observed state.
+- For `queued`, report `ahead` and `waitMinutes`. Check both `printerProblem` and `blockedByReview`. The latter means an earlier job needs review. Explain the delay and leave the waiting job alone. If you cannot identify the earlier job under this key, ask the operator to check it.
+- At `review`, pause polling and request a decision as described below. Stop on `completed`, `cancelled` or `failed`. Report the outcome with the destination and ID. Use `events` to explain what happened.
+- For a cancellation request on a `queued` or `leased` job, call `cancel_print` with the same ID. Report cancellation only when `cancelled` is true. Otherwise check progress again.
+
+## Resolve a job awaiting review
+
+1. Use the original MCP key with current printer access. Check `get_print_progress` for `state: "review"` and the latest `attempt`. Explain the job ID, destination, latest event and any printer problem. If `resolve_print_job` is unavailable, ask an administrator to check the output.
+2. Ask the user to check the Windows queue and output tray. Use `mark_printed` if all copies printed, `cancel` to close the job in X Printer, or `requeue` to print the whole job again only if nothing printed and nothing is pending. Pages already sent to Windows can still print after cancellation.
+3. To request a decision, call `resolve_print_job` with `{"id":"<job id>","attempt":1}`, substituting the observed attempt. Omit `action` for a client form. On `review_required` or if the server requires `action`, ask in chat. If the user is unsure, dismisses the form or you receive `review_unconfirmed`, stop and leave the job in review.
+4. If the user explicitly chose an action in chat for this attempt, pass it directly, for example `{"id":"<job id>","attempt":1,"action":"mark_printed"}`. A completed form already submits the decision.
+5. After a decision, a lost response or `stale`, call `get_print_progress` again and report the latest state. A new attempt needs a fresh decision. Never use `print_files` to resolve a review.
+
+## Recover a submission
+
+- If the response is lost and you sent `requestId` to `print_files`, call `list_print_jobs` with `{"requestId":"<original UUID>"}` using the original MCP key. If found, pass `jobs[0].id` to `get_print_progress`. An empty result may mean submission is still in progress. Retry only with the same key, request ID, file keys, printer and settings. A fresh request ID can print twice.
 - For `submission_conflict`, look up the original request ID and clarify what the user wants before starting a separate job.
 - Without a request ID, call `list_print_jobs` with `{}` or `{"printer":"Front desk","limit":10}`. Compare destination, time, pages, copies and state. Ask the user to resolve ambiguity before cancellation or another submission. Never automatically retry an unkeyed submission.
-
-- Use `get_print_progress` with `{"id":"<job id>"}`. Report `state` and the number of jobs `ahead`. Only `completed` confirms success. For `review`, have an administrator check the output before deciding whether to requeue.
-- On a cancellation request, call `cancel_print` with the same ID. Only `queued` and `leased` can be stopped. Report cancellation only when `cancelled` is true. Otherwise report the returned state.
 - On `isError`, read the error code and recovery text. For `printer_required`, obtain the user's choice before continuing. For `file_missing`, check ownership and expiry, then upload any missing source again.

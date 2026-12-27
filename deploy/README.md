@@ -237,6 +237,8 @@ Before installation, the profile lives in `%LOCALAPPDATA%\x-printer\station.sqli
 
 To look up a job later, open `/jobs`, enter the reference and complete Cap. A direct or recent job link only fills in the reference. Each verified submission or lookup grants access to one job so automatic progress updates can continue without repeated challenges. The browser keeps this authorization in memory. Reloading the page, restarting the server or leaving the grant idle for an hour requires fresh verification.
 
+The submitting browser saves a per-job submission proof in local storage. If that write fails, it tries session storage, which limits recovery to the current tab's session. Anyone with the saved proof and verified tracking can resolve that job during review. The browser removes the proof when it sees a terminal state. A different browser, cleared storage or an older submission may require administrator help. Requeue checks the original QR code's validity, printer and color permissions.
+
 Choose **Disable** to suspend access temporarily. To retire a code, choose **Delete QR code**, verify its name and confirm. This immediately invalidates the link and downloaded copies of the QR image. The code disappears from the dashboard and cannot be re-enabled. The database retains the record for existing print jobs, which keep their queue positions and tracking numbers. If a link leaks, delete it and issue a new one.
 
 **All printers** includes newly published printers as they come online. To keep a poster tied to one location, select a named printer. The link follows its registry ID across display name changes. Users see the destination automatically. Disabling it, pausing the station or exceeding the health timeout makes the link unavailable for printing until that same printer returns or an administrator edits the link.
@@ -257,9 +259,13 @@ Test at least two stations before rollout. Send distinguishable documents to dif
 
 Open **Print queue** for pending, downloading, printing and review jobs in submission order. Match the job number to **Job history** on the station. For jobs awaiting review, open the **…** menu on the row to choose **Mark printed**, **Requeue** or **Cancel job**. Check the physical printer before confirming any manual action.
 
+The sender can make the same decision from **Track job**. For an integration, use the submitting key with current printer access. Read the job's `attempt` from progress, then use REST `POST /api/v1/jobs/{id}/resolve` or MCP `resolve_print_job` with `mark_printed`, `requeue` or `cancel` as the action. See the [request examples](../README.md). Cancelling closes the server job. Check Windows separately for any pending output.
+
 **Print history** lists all submissions in reverse order, 25 per page. Each record keeps the public printer name at submission. Use **Job details** for the status, timestamps and source information, or **Document preview** to inspect the submitted PDF. Rows with three or more actions group them under **…**. The finish time records the server's first terminal transition, including failure or cancellation. Timestamps use the administrator's local time. A submission's time zone is shown separately.
 
-PostgreSQL assigns work in FIFO order per printer. A blocked job holds only its destination. Other printers on the same station can run in parallel. A job keeps its chosen destination. Renaming the public label does not reroute it. Renaming a Windows queue creates a new directory entry. Changing the local device name requires a new key. Drain or cancel old work before changing either identifier.
+Open **Job activity** in the details or tracking view to see transitions by time, attempt, source and reason. Migration `0009` backfills the submission and the last known state of existing jobs. **Earlier record** identifies a snapshot. Its timestamp uses the recorded finish time when available and the migration time otherwise. Intermediate transitions are available from the upgrade onward.
+
+PostgreSQL assigns work in FIFO order per printer. A blocked job holds only its destination. Waiting jobs show any earlier review and current printer problem together. The administrator sees the blocking job number. Other printers on the same station can run in parallel. A job keeps its chosen destination. Renaming the public label does not reroute it. Renaming a Windows queue creates a new directory entry. Changing the local device name requires a new key. Drain or cancel old work before changing either identifier.
 
 WebSockets wake workers and carry event notifications. A five-second polling fallback remains active. A claimed job has a 60-second lease, renewed every 15 seconds with a ten-minute maximum. The station downloads a PDF through a 120-second signed URL and checks its SHA-256 digest. It records the lease in SQLite before printing. The server rechecks the target before granting print approval.
 
@@ -267,16 +273,21 @@ WebSockets wake workers and carry event notifications. A five-second polling fal
 | --- | --- |
 | `queued` | Check that the exact target remains enabled, online and compatible. Restore that printer or cancel the waiting job. |
 | `leased` | Allow time for the download. An interrupted lease before approval can return to the queue. After three failed attempts it fails. |
-| `printing` | Inspect the Windows queue before touching the job. The client waits for the spooler. Never submit a second copy solely because the Web page is slow. |
+| `printing` | Inspect the Windows queue. The station monitors the same spooler job for up to 60 seconds after the first recoverable fault, within the overall print deadline. Recovery requires an unambiguous `PRINTED` status. Persistent errors, deletion, changed identity or disappearance after a fault require review. |
 | `review` | The affected printer queue is held. Inspect the output tray and Windows spooler. Confirm completion if printed, retry only after excluding a pending or partially printed copy, or cancel. |
-| `completed` | The Windows print system or an administrator confirmed completion. Some port monitors can report completion before sheets emerge. Confirm paper delivery separately when required. |
+| `completed` | Windows reported completion or the sender, integration or administrator marked the job printed. Check **Job activity** for the source. Some port monitors can report completion before sheets emerge. |
+| `cancelled` | The sender or integration cancelled the job. Check the Windows queue for outstanding pages if the job had reached review. |
 | `failed` | Check the reason in the dashboard. A damaged PDF or a driver that rejects the requested settings before spooling ends the job immediately. Correct the problem before submitting another job. |
 
 Before Windows submission, paper, jam and offline faults pause the printer without spending the three ordinary retries. A successful heartbeat after recovery makes the printer eligible again. If Windows already accepted the job, clear the fault at that printer. Never resubmit based on the warning alone. Reset the device key after an authorization failure. If the execution log cannot be written, restore disk space and permissions and restart the client.
 
 SQLite stores the job and lease, PDF digest, spooler ID when available and the last execution state. It records when the station received the job, submitted it to Windows, completed it and received acknowledgement from the server. Keep the SQLite file and its WAL together. After an interruption the station replays saved results. It checks the printer queue for the exact document title and lease-specific suffix, plus the spooler ID when available. A missing, reused or ambiguous record goes to review. Requeue authorizes a new execution. Replaying an old server snapshot against the same station journal cannot authorize that copy again. A fresh client, new origin or lost journal has no such protection.
 
+After review, the station tracks any known Windows spooler job in SQLite across restarts. If the original job is still active or Windows cannot read the queue, the station holds that printer and reports that it needs attention. Check the original job in Windows before clearing it. The station resumes polling for new work when it can confirm the original job has left the queue or reached a clear terminal status.
+
 **Device logs** shows the latest 100 matches by device label, IP address, MAC address, job number, code, HTTP status or error message. The client queues up to 256 diagnostic events locally, separately from print receipts. An unclean session can indicate a crash, forced termination or power loss. Server diagnostics expire after 30 days.
+
+Search by job number for the initial `printing` diagnostic and any subsequent `reconciliation` diagnostic. Updated stations include the Windows job ID, raw status and flags, page counts, printer status, first fault time, elapsed time and available driver text. After an interruption the station includes any matching job's status and driver text. Public job activity uses reason codes.
 
 For a failed print, search by job number and read the message under **Status**. The Windows client includes the failing operation and Win32 error number when available. It filters common paths, credentials and URLs before saving a single line of up to 512 bytes. Driver messages can contain printer names and other local information. Only administrators can read these details. Check the protected service log for the complete error.
 

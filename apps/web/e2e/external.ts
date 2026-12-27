@@ -68,9 +68,11 @@ export async function checkExternalPrinting(
   assert.deepEqual(discovery._meta["io.modelcontextprotocol/serverInfo"], handshake.serverInfo)
   assert(handshake.serverInfo.description)
   assert.equal(handshake.instructions, discovery.instructions)
-  assert(discovery.instructions)
+  assert.match(discovery.instructions, /get_print_progress immediately/)
+  assert.match(discovery.instructions, /while queued, leased or printing/)
+  assert.match(discovery.instructions, /resolve_print_job/)
   const tools = (await rpc("tools/list", {})).tools
-  assert.equal(tools.length, 7)
+  assert.equal(tools.length, 8)
   assert.deepEqual((await rpc("tools/list", {}, true)).tools, tools)
   for (const tool of tools) {
     assert(tool.title && tool.description)
@@ -81,6 +83,11 @@ export async function checkExternalPrinting(
     )
   }
   const submit = tools.find((tool: { name: string }) => tool.name === "print_files")
+  assert.match(submit.description, /get_print_progress immediately/)
+  assert.match(submit.description, /while queued, leased or printing/)
+  const resolve = tools.find((tool: { name: string }) => tool.name === "resolve_print_job")
+  assert.deepEqual(resolve.inputSchema.required, ["id", "attempt"])
+  assert.match(resolve.inputSchema.properties.action.description, /[Oo]mit/)
   assert.equal(submit.annotations.idempotentHint, false)
   assert.deepEqual(submit.inputSchema.required, ["fileKeys"])
   assert.equal(submit.inputSchema.properties.orientation.default, "landscape")
@@ -225,12 +232,16 @@ export async function checkExternalPrinting(
   assert.equal(job.destination, printer)
   assert.equal((await rest(path, tokens.other)).status, 404)
   assert.equal((await rest(path, tokens.other, "DELETE")).status, 404)
+  const decision = { attempt: 1, action: "requeue" }
+  assert.equal((await post(`v1/${path}/resolve`, tokens.other, decision)).status, 404)
+  assert.equal((await post(`v1/${path}/resolve`, tokens.http, decision)).status, 409)
   assert.equal((await call("get_print_progress", { id })).isError, true)
   const [{ api_key_id: keyId, target }] = await database`SELECT api_key_id, target FROM print_jobs WHERE id=${id}`
   await database`UPDATE api_keys SET printer_ids=ARRAY(SELECT id FROM printers WHERE name='Private') WHERE id=${keyId}`
   assert.equal((await rest(path)).status, 404)
   assert.deepEqual(await (await rest(historyPath)).json(), { jobs: [] })
   assert.equal((await rest(path, tokens.http, "DELETE")).status, 404)
+  assert.equal((await post(`v1/${path}/resolve`, tokens.http, decision)).status, 404)
   await database`UPDATE api_keys SET printer_ids=ARRAY[${target}::uuid] WHERE id=${keyId}`
   const [row] = await database`SELECT object_key FROM print_jobs WHERE id=${id}`
   const output = await PDFDocument.load(await bucket.file(row.object_key).arrayBuffer())
@@ -344,6 +355,103 @@ export async function checkExternalPrinting(
   assert.deepEqual((await call("print_files", { ...concurrent, copies: 1 })).structuredContent, next)
   assert.equal(await claim(), null)
   console.log("PASS REST, MCP discovery and handshake, private files, printer selection, printing and cancellation")
+  const held = (await call("print_files", { ...args, printer })).structuredContent
+  const behind = await (await post("v1/jobs", tokens.http, input)).json()
+  const pending = (await call("print_files", { ...args, printer })).structuredContent
+  async function sendForReview(id: string) {
+    const ticket = await claim()
+    assert.equal(ticket.id, id)
+    const event = { id, lease: ticket.lease }
+    for (const state of ["printing", "renew", "review", "review"]) {
+      assert((await device("event", { ...event, state, detail: state === "review" ? "reconciliation" : null })).ok)
+    }
+    return event
+  }
+  const first = await sendForReview(held.id)
+  const progressPath = `jobs/${behind.id}`
+  await database`UPDATE printers SET ready=false, fault='attention' WHERE id=${target}`
+  const blocked = await (await rest(progressPath)).json()
+  assert.equal(blocked.blockedByReview, true)
+  assert.equal(blocked.printerProblem, "attention")
+  assert.equal(blocked.ahead, 1)
+  assert(!JSON.stringify(blocked).includes(held.id))
+  const review = (await call("get_print_progress", held)).structuredContent
+  assert.equal(review.state, "review")
+  assert.equal(review.attempt, 1)
+  assert.equal(review.printerProblem, "attention")
+  assert.deepEqual(
+    review.events.map((event: { state: string }) => event.state),
+    ["queued", "leased", "printing", "review"]
+  )
+  assert.equal(review.events.at(-1).reason, "reconciliation")
+  const pendingJob = (await call("get_print_progress", pending)).structuredContent
+  assert.equal(pendingJob.state, "queued")
+  assert.equal(pendingJob.blockedByReview, true)
+  assert.equal((await call("resolve_print_job", { ...pending, attempt: 1 })).content[0].text, "stale")
+  assert.equal((await call("resolve_print_job", { ...behind, attempt: 1 })).content[0].text, "missing")
+  const current = { ...held, attempt: review.attempt }
+  const fallback = await call("resolve_print_job", current, true)
+  assert.equal(fallback.isError, true)
+  assert.equal(fallback.content[0].text, "review_required")
+  assert.match(fallback.content[1].text, /[Aa]sk the user/)
+  async function requestReview(job: { id: string; attempt: number }) {
+    const prompt = await call("resolve_print_job", job)
+    assert.equal(prompt.resultType, "input_required", JSON.stringify(prompt))
+    const [key] = Object.keys(prompt.inputRequests)
+    const { message, requestedSchema } = prompt.inputRequests[key].params
+    assert(message.includes(job.id) && message.includes("Windows"))
+    assert.deepEqual(requestedSchema.properties.action.enum, ["mark_printed", "requeue", "cancel"])
+    assert.deepEqual(requestedSchema.required, ["action"])
+    return (response: object, args: object = job) =>
+      rpc("tools/call", { name: "resolve_print_job", arguments: args, inputResponses: { [key]: response } })
+  }
+  const answer = await requestReview(current)
+  const requeue = { action: "accept", content: { action: "requeue" } }
+  for (const response of [
+    { action: "cancel" },
+    { action: "decline" },
+    { action: "accept", content: { action: "bad" } }
+  ]) {
+    assert.equal((await answer(response)).content[0].text, "review_unconfirmed")
+  }
+  assert.equal((await answer({ action: "decline" }, { ...current, action: "cancel" })).isError, true)
+  assert.deepEqual((await call("get_print_progress", held)).structuredContent, review)
+  const retries = await Promise.all([answer(requeue), call("resolve_print_job", { ...held, ...decision }, true)])
+  assert.equal(retries.filter(result => result.structuredContent?.state === "queued").length, 1)
+  assert.equal(retries.filter(result => result.isError && result.content[0].text === "stale").length, 1)
+  const requeued = (await call("get_print_progress", held)).structuredContent
+  assert.equal(requeued.state, "queued")
+  assert.equal(requeued.events.at(-1).source, "mcp")
+  const stillWaiting = await (await rest(progressPath)).json()
+  assert.equal(stillWaiting.blockedByReview, false)
+  assert.equal(stillWaiting.printerProblem, "attention")
+  assert.equal(await claim(), null)
+  await database`UPDATE printers SET ready=true, fault=null WHERE id=${target}`
+  assert.equal((await device("event", { ...first, state: "completed" })).status, 409)
+  await sendForReview(held.id)
+  assert((await call("resolve_print_job", { ...held, ...decision })).isError)
+  assert.equal((await answer(requeue)).content[0].text, "stale")
+  assert.equal((await answer(requeue, { ...held, attempt: 2 })).isError, true)
+  assert.equal(
+    (await call("resolve_print_job", { ...held, attempt: 2, action: "mark_printed" })).structuredContent.state,
+    "completed"
+  )
+  await sendForReview(behind.id)
+  assert.equal((await post(`v1/${progressPath}/resolve`, tokens.other, decision)).status, 404)
+  const closed = await post(`v1/${progressPath}/resolve`, tokens.http, { attempt: 1, action: "cancel" })
+  assert.deepEqual(await closed.json(), { id: behind.id, state: "cancelled" })
+  const activity = (await (await rest(progressPath)).json()).events
+  assert.equal(activity.at(-2).reason, "reconciliation")
+  assert.equal(activity.at(-1).source, "http")
+  await sendForReview(pending.id)
+  assert.equal((await answer(requeue, { ...pending, attempt: 1 })).content[0].text, "review_unconfirmed")
+  const cancelReview = await requestReview({ ...pending, attempt: 1 })
+  const cancelledReview = await cancelReview({ action: "accept", content: { action: "cancel" } })
+  assert.equal(cancelledReview.structuredContent.state, "cancelled")
+  const resolved = (await call("get_print_progress", pending)).structuredContent
+  assert.equal(resolved.state, "cancelled")
+  assert.equal(resolved.events.at(-1).source, "mcp")
+  console.log("PASS owner-scoped review forms, chat fallback, FIFO blockers, concurrent requeue and retained history")
   const simulated = await post("v1/jobs", tokens.http, {
     printer,
     fileKeys,

@@ -9,6 +9,7 @@ import {
   printerInput,
   printing,
   printInput,
+  resolveInput,
   requestIdSchema,
   uploadInput,
   type Printing
@@ -78,6 +79,10 @@ externalRoutes.get("/v1/jobs", getOnly, async context => {
 externalRoutes.get("/v1/jobs/:id", getOnly, async context =>
   json(await context.var.service.getJob(jobInput.parse(context.req.param())))
 )
+externalRoutes.post("/v1/jobs/:id/resolve", async context => {
+  const input = resolveInput.omit({ id: true }).parse(await context.req.raw.json())
+  return json(await context.var.service.resolve({ ...jobInput.parse(context.req.param()), ...input }))
+})
 externalRoutes.delete("/v1/jobs/:id", async context =>
   json(await context.var.service.cancel(jobInput.parse(context.req.param())))
 )

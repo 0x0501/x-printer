@@ -131,9 +131,14 @@ for (const action of ["rotate", "revoke"] as const) {
 
 adminRoutes.post("/resolve", async context => {
   const input = z
-    .object({ id: idSchema, attempt: z.int(), state: z.enum(["queued", "completed", "failed"]) })
+    .object({
+      id: idSchema,
+      attempt: z.int().nonnegative(),
+      state: z.enum(["queued", "completed", "failed"]),
+      from: z.enum(["queued", "review"]).optional()
+    })
     .parse(await context.req.raw.json())
-  await resolve(input.id, input.attempt, input.state)
+  await resolve(input.id, input.attempt, input.state, input.from)
   wake()
   return ok()
 })

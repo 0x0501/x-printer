@@ -7,7 +7,7 @@ import {
   type ClientCapabilities,
   type ToolErrorResult
 } from "@modelcontextprotocol/server"
-import { jobStates, printerFaults } from "@x-printer/shared"
+import { eventSources, jobReasons, jobStates, printerFaults, printerProblems } from "@x-printer/shared"
 import { z } from "zod"
 import { HttpError } from "@/api/http"
 import {
@@ -17,6 +17,7 @@ import {
   printerInput,
   printInput,
   requestIdSchema,
+  resolveInput,
   uploadInput,
   type Printing
 } from "@/api/printing"
@@ -24,6 +25,11 @@ import { maxUploadBody } from "@/api/storage"
 
 const choosePrinter =
   "Ask the user which printer to use. Never select a printer automatically, even if only one is available."
+const trackJob =
+  "Call get_print_progress immediately with the submitted or recovered job id. Keep checking every 5 seconds while queued, leased or printing. Space checks up to 30 seconds apart if unchanged. Only completed confirms success."
+const reviewChoice = z.object({ action: resolveInput.shape.action })
+const reviewOptions =
+  "Choose mark_printed if all copies printed. Choose requeue to print the whole job again only if nothing printed and nothing is pending. Choose cancel to close the job in X Printer. Windows may still print pages already sent."
 const readOnly = { readOnlyHint: true, openWorldHint: false }
 const printerInfo = z.strictObject({
   id: z.uuid().describe("Printer registry ID. Pass the name as printer in tool calls."),
@@ -58,12 +64,20 @@ const recovery: Record<string, string> = {
   layout_out_of_bounds:
     "No job was submitted. Reduce layout.scale or adjust offsetX and offsetY so every page stays inside the margins.",
   missing: "Check the print_files job id, the original MCP key and its current printer access.",
+  review_required: `Ask the user to check the Windows queue and output tray. ${reviewOptions} Wait for their choice before calling resolve_print_job with action.`,
+  review_unconfirmed: "No review decision was applied. Stop and wait for the user.",
+  stale: "Read get_print_progress again. A new review attempt needs a fresh user decision.",
   restricted: "The key's printer access changed. Check list_printers before choosing a destination.",
   unauthorized: "Check the MCP key's validity and permissions in X Printer.",
   submission_conflict:
     "This requestId is already in use. Look it up with list_print_jobs. Use a fresh UUID only for a new intended job.",
   server:
     "If submission is uncertain, use list_print_jobs with the original requestId or review recent jobs before retrying."
+}
+
+function supportsForm(meta: { [CLIENT_CAPABILITIES_META_KEY]?: ClientCapabilities } | undefined) {
+  const elicitation = meta?.[CLIENT_CAPABILITIES_META_KEY]?.elicitation
+  return Boolean(elicitation && (elicitation.form || !elicitation.url))
 }
 
 function toolError(error: unknown): ToolErrorResult {
@@ -86,8 +100,9 @@ function createServer(service: Printing) {
     {
       name: "x-printer",
       title: "X Printer",
-      version: "1.2.0",
-      description: "Find authorized printers, print PDFs and images, search your print history, track or cancel jobs."
+      version: "1.3.0",
+      description:
+        "Find authorized printers, print PDFs and images, search print history, track jobs and resolve reviews."
     },
     {
       instructions: [
@@ -96,7 +111,9 @@ function createServer(service: Printing) {
         "Use orientation for the sheet and layout for content placement. For a wide invoice at the top of portrait A4, set orientation to portrait and layout.vertical to top.",
         "Save a fresh requestId before each intended job and pass it to print_files. On timeout, use list_print_jobs with that requestId.",
         "Only retry the identical request with the same requestId and key. Without a requestId, review recent jobs and ask before resubmitting.",
-        "Use the job id for get_print_progress or, on request, cancel_print."
+        trackJob,
+        "Report blockers and state changes. blockedByReview refers to an earlier job. Use cancel_print for queued or leased jobs on request. Stop on completed, failed or cancelled.",
+        "At review, pause polling, explain the latest event and call resolve_print_job with id and attempt to ask the user. Supply action only for their explicit choice on that attempt. Check progress after a decision and resume tracking after requeue. Never submit a duplicate."
       ].join(" ")
     }
   )
@@ -161,8 +178,7 @@ function createServer(service: Printing) {
     "print_files",
     {
       title: "Submit a physical print job",
-      description:
-        "Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, centered on A4 landscape, one monochrome single-sided copy. Use layout to align, resize, offset or rotate each page. Pass requestId for safe retries. Recover a lost id with list_print_jobs.",
+      description: `Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, centered on A4 landscape, one monochrome single-sided copy. Use layout to align, resize, offset or rotate each page. Pass requestId for safe retries. Recover a lost id with list_print_jobs. ${trackJob}`,
       inputSchema: printInput.extend({
         requestId: requestIdSchema
           .optional()
@@ -185,9 +201,7 @@ function createServer(service: Printing) {
         const { printers } = await service.listPrinters()
         const names = printers.map(item => item.name)
         if (!names.length) return toolError(new HttpError(409, "no_available_printers"))
-        const meta: { [CLIENT_CAPABILITIES_META_KEY]?: ClientCapabilities } | undefined = envelope
-        const elicitation = meta?.[CLIENT_CAPABILITIES_META_KEY]?.elicitation
-        if (elicitation && (elicitation.form || !elicitation.url)) {
+        if (supportsForm(envelope)) {
           return inputRequired({
             inputRequests: {
               choice: inputRequired.elicit({
@@ -235,10 +249,23 @@ function createServer(service: Printing) {
     {
       title: "Check print progress",
       description:
-        "Look up a job by id. If missing, find the id with list_print_jobs. Only completed confirms success. A review job needs an administrator to check the output.",
+        "Read the latest state, blockers and events by job id. Keep polling submitted jobs while queued, leased or printing. Stop on completed, failed or cancelled. For review, pause and call resolve_print_job with id and attempt, omitting action to ask the user. blockedByReview concerns an earlier job.",
       inputSchema: jobInput,
       outputSchema: jobSummary.extend({
-        ahead: z.int().nonnegative().describe("Earlier active jobs at this printer. Zero also occurs while printing.")
+        ahead: z.int().nonnegative().describe("Earlier active jobs at this printer. Zero also occurs while printing."),
+        attempt: z.int().nonnegative(),
+        blockedByReview: z.boolean().describe("An earlier job needs review before this job can start."),
+        waitMinutes: z.int().nonnegative().describe("Minutes since submission for queued jobs."),
+        printerProblem: z.enum(printerProblems).nullable(),
+        events: z.array(
+          z.strictObject({
+            state: jobState,
+            attempt: z.int().nonnegative(),
+            source: z.enum(eventSources),
+            reason: z.enum(jobReasons).nullable(),
+            at: z.iso.datetime()
+          })
+        )
       }),
       annotations: readOnly
     },
@@ -249,11 +276,50 @@ function createServer(service: Printing) {
       })
   )
   server.registerTool(
+    "resolve_print_job",
+    {
+      title: "Resolve a print job awaiting review",
+      description: `For state review, pass id and attempt from get_print_progress to request a human decision. Check the Windows queue and output tray with the user. ${reviewOptions} On review_required ask in chat. Respect dismissal. After a decision, stale or a lost response, refresh get_print_progress.`,
+      inputSchema: resolveInput.extend({
+        action: reviewChoice.shape.action
+          .optional()
+          .describe("Omit to ask the user. Pass only the user's explicit choice for this job and attempt.")
+      }),
+      outputSchema: jobInput.extend({ state: jobState }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }
+    },
+    async ({ id, attempt, action }, context) => {
+      const { inputResponses, envelope } = context.mcpReq
+      const key = `review_${id}_${attempt}`
+      if (inputResponses) {
+        const choice = acceptedContent(inputResponses, key, reviewChoice)
+        if (!choice || action) return toolError(new HttpError(400, "review_unconfirmed"))
+        return result(() => service.resolve({ id, attempt, action: choice.action }))
+      }
+      if (action) return result(() => service.resolve({ id, attempt, action }))
+      try {
+        const job = await service.getJob({ id })
+        if (job.state !== "review" || job.attempt !== attempt) throw new HttpError(409, "stale")
+        if (!supportsForm(envelope)) return toolError(new HttpError(400, "review_required"))
+        return inputRequired({
+          inputRequests: {
+            [key]: inputRequired.elicit({
+              message: `Check the Windows queue and output tray for job ${id} on ${JSON.stringify(job.destination)} (attempt ${attempt}, ${job.copies} × ${job.pages} pages). ${reviewOptions} Dismiss this form to leave the job in review.`,
+              requestedSchema: reviewChoice
+            })
+          }
+        })
+      } catch (error) {
+        return toolError(error)
+      }
+    }
+  )
+  server.registerTool(
     "cancel_print",
     {
       title: "Cancel a pending print job",
       description:
-        "Cancel a specific job on user request. Only queued and leased jobs can be stopped. Already cancelled jobs return cancelled=true. If false, report the returned state.",
+        "Cancel a queued or leased job on user request. Already cancelled jobs return cancelled=true. If false, refresh get_print_progress. For review, use resolve_print_job to confirm the user's choice for the current attempt.",
       inputSchema: jobInput,
       outputSchema: jobInput.extend({ cancelled: z.boolean(), state: jobState }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }

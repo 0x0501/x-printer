@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, FileSearch, History, ListChecks, ListTree, RefreshCw } from "lucide-react"
 import { lazy, Suspense, useRef, useState } from "react"
-import type { JobHistory, JobRecord } from "@x-printer/shared"
+import type { JobEvent, JobHistory, JobRecord } from "@x-printer/shared"
+import { JobActivity, QueueNotes } from "@/components/job-activity"
 import { Busy, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
@@ -48,16 +49,15 @@ export function JobStatus({ job }: { job: Pick<JobRecord, "state"> }) {
   return <span className={`status ${tone}`}>{m[job.state]()}</span>
 }
 
-function Details({ id, current }: { id: string; current?: JobRecord }) {
+function Details({ id }: { id: string }) {
   const record = useQuery({
     queryKey: ["admin", "job", id],
-    queryFn: ({ signal }) => request<JobRecord>(`admin/jobs/${id}`, { signal }),
-    enabled: !current,
+    queryFn: ({ signal }) => request<JobRecord & { events: JobEvent[] }>(`admin/jobs/${id}`, { signal }),
     refetchInterval: query => (query.state.error || query.state.data?.finishedAt ? false : 5000),
     gcTime: 0
   })
-  const job = current ?? record.data
-  if (!current && record.error) return <ErrorText text={explain(record.error)} />
+  const job = record.data
+  if (record.error) return <ErrorText text={explain(record.error)} />
   if (!job) return <Busy />
   const timestamp = (value: string) => new Date(value).toLocaleString("en", { dateStyle: "medium", timeStyle: "long" })
   const { client, settings } = job
@@ -86,20 +86,24 @@ function Details({ id, current }: { id: string; current?: JobRecord }) {
     [m.job_agent(), client.userAgent]
   ]
   return (
-    <dl className="job-details">
-      <div>
-        <dt>{m.status()}</dt>
-        <dd>
-          <JobStatus job={job} />
-        </dd>
-      </div>
-      {rows.map(([label, value]) => (
-        <div key={label}>
-          <dt>{label}</dt>
-          <dd>{value || m.not_recorded()}</dd>
+    <>
+      <dl className="job-details">
+        <div>
+          <dt>{m.status()}</dt>
+          <dd>
+            <JobStatus job={job} />
+            <QueueNotes job={job} />
+          </dd>
         </div>
-      ))}
-    </dl>
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value || m.not_recorded()}</dd>
+          </div>
+        ))}
+      </dl>
+      <JobActivity events={job.events} />
+    </>
   )
 }
 
@@ -110,7 +114,6 @@ export function JobList({ jobs, actions }: { jobs: JobRecord[]; actions?: (job: 
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLElement | null>(null)
   const preview = inspection?.view === "pdf"
-  const selected = jobs.find(job => job.id === inspection?.job.id)
   function inspect(job: JobRecord, view: Inspection["view"]) {
     const active = document.activeElement
     const menu = active?.closest('[role="menu"]')?.getAttribute("aria-labelledby")
@@ -168,9 +171,10 @@ export function JobList({ jobs, actions }: { jobs: JobRecord[]; actions?: (job: 
                   </td>
                   <td>
                     <JobStatus job={job} />
+                    <QueueNotes job={job} />
                     {job.finishedAt && <p>{date(job.finishedAt)}</p>}
                     {job.detail === "lease_timeout" && <p>{m.timeout()}</p>}
-                    {job.detail === "capability" && <p>{m.no_mode()}</p>}
+                    {job.detail === "capability" && job.printerProblem !== "capability" && <p>{m.no_mode()}</p>}
                     {job.detail === "invalid_pdf" && <p>{m.diagnostic_invalid_pdf()}</p>}
                     {job.detail === "reconciliation" && <p>{m.diagnostic_reconciliation()}</p>}
                   </td>
@@ -216,7 +220,7 @@ export function JobList({ jobs, actions }: { jobs: JobRecord[]; actions?: (job: 
                 settings={inspection.job.settings}
               />
             ) : (
-              <Details id={inspection.job.id} current={selected} />
+              <Details id={inspection.job.id} />
             ))}
         </DialogContent>
       </Dialog>

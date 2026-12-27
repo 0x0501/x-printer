@@ -31,7 +31,7 @@ import { m } from "@/paraglide/messages.js"
 
 const Preview = lazy(() => import("@/document"))
 type PreviewApi = Parameters<DocumentPreviewProps["onReady"]>[0]
-type PrintFailure = Parameters<DocumentPreviewProps["onError"]>[0] | "large" | Error
+type PrintFailure = Parameters<DocumentPreviewProps["onError"]>[0] | "large" | "proof_storage" | Error
 const initial: Settings = {
   paper: "A4",
   kind: "pdf",
@@ -58,6 +58,15 @@ function pendingKey(scope: string) {
     return localStorage.getItem(scope)
   } catch {
     return null
+  }
+}
+
+function saveItem(storage: "localStorage" | "sessionStorage", key: string, value: string) {
+  try {
+    window[storage].setItem(key, value)
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -384,18 +393,18 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
     setChallenge(value => value + 1)
   }
 
-  async function acknowledge(key: string) {
+  async function finishSubmission(key: string, id: string, next: "track" | "new") {
+    const proof = `job-submission:${id}`
+    const saved = saveItem("localStorage", proof, key) || saveItem("sessionStorage", proof, key)
+    saveItem("localStorage", "recent", id)
+    if (next === "track") await navigate({ to: "/jobs", search: { id } })
+    // Keep the pending UUID recoverable if neither store could save the proof.
+    if (!saved) return setError("proof_storage")
     await withSubmissionLock(scope, () => {
       if (pendingKey(scope) === key) localStorage.removeItem(scope)
       setPending(pendingKey(scope))
       setError("")
     })
-  }
-
-  async function openJob(key: string, id: string) {
-    localStorage.setItem("recent", id)
-    await navigate({ to: "/jobs", search: { id } })
-    await acknowledge(key)
   }
 
   async function send() {
@@ -441,7 +450,7 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
         setSlowUpload(undefined)
       })
       if ("trackingToken" in result) client.setQueryData(["status", result.id], result)
-      await openJob(key, result.id)
+      await finishSubmission(key, result.id, "track")
     } catch (error) {
       setError(
         error instanceof MissingGlyphError
@@ -466,10 +475,20 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
           <div className="entry-form">
             <h1>{m.submission_found()}</h1>
             <p>{m.submission_explanation()}</p>
-            <Button label={`${m.track()} · ${recovered}`} caption onClick={() => void openJob(pending, recovered)}>
+            {failure === "proof_storage" && <ErrorText text={error} />}
+            <Button
+              label={`${m.track()} · ${recovered}`}
+              caption
+              onClick={() => void finishSubmission(pending, recovered, "track")}
+            >
               <FileText />
             </Button>
-            <Button variant="outline" label={m.submission_new()} caption onClick={() => acknowledge(pending)}>
+            <Button
+              variant="outline"
+              label={m.submission_new()}
+              caption
+              onClick={() => void finishSubmission(pending, recovered, "new")}
+            >
               <Plus />
             </Button>
           </div>

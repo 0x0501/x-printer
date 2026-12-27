@@ -674,11 +674,12 @@ async function checkPrinterFaults(access: string) {
   assert.equal(await heldRun.child.exited, 0)
   await verifySimulation(east, held)
   await printed()
+  assert.equal(evaluate(`localStorage.getItem("job-submission:${held}")`), null)
   assert((await publish(east, false)).ok)
 
   click(en.another)
   waitAction(en.choose)
-  const failed = await send(resolve(folder, "pages.pdf"), "pdf", east)
+  const failed = await send(resolve(folder, "pages.pdf"), "pdf", east, "quota")
   const failedRun = await startSimulator(east, failed, origin, "fault")
   assert.notEqual(await failedRun.child.exited, 0)
   await waitForJobState(failed, "review")
@@ -694,10 +695,18 @@ async function checkPrinterFaults(access: string) {
   } finally {
     outbox.close()
   }
-  await checkAdminQueue(failed, "review")
+  await text(en.review)
+  click(en.retry)
+  await text(en.review_requeue)
+  browser("click", `[role=dialog] [aria-label="${en.retry}"]`)
+  await waitForJobState(failed, "queued")
+  const [decision] =
+    await database`SELECT state, source FROM job_events WHERE job_id=${failed} ORDER BY seq DESC LIMIT 1`
+  assert.deepEqual(decision, { state: "queued", source: "owner" })
   await printNext(east, failed)
   await printed()
-  console.log("PASS goprint held job, printer fault, review state, SQLite outbox receipt and admin retry")
+  assert.equal(evaluate(`sessionStorage.getItem("job-submission:${failed}")`), null)
+  console.log("PASS goprint held job, printer fault, review state, SQLite outbox receipt and sender retry")
 }
 
 function launch(site: string, language = site === "South" ? "en" : "zh") {
@@ -1647,7 +1656,7 @@ async function checkHistory() {
     checkLayout("queue-details-ipv6-dark")
     assert.equal(
       evaluate(`fetch('/api/admin/resolve', {method:'POST',
-      body: JSON.stringify({ id:'${pending}', attempt:0, state:'failed' }) }).then(result => result.status)`),
+      body: JSON.stringify({ id:'${pending}', attempt:0, from:'queued', state:'failed' }) }).then(result => result.status)`),
       200
     )
     await text(en.failed)
@@ -2219,6 +2228,12 @@ async function checkAdminQueue(id: string, state: "queued" | "review" = "queued"
     click(en.retry)
     await until(() => evaluate("!document.querySelector('[role=dialog]')"), "Retry did not close")
     assert.equal((await database`SELECT state FROM print_jobs WHERE id=${id}`)[0].state, "queued")
+    const attempt = active.find(job => job.id === id)!.attempt
+    assert.equal(
+      evaluate(`fetch('/api/admin/resolve', {method:'POST',
+      body: JSON.stringify({ id:'${id}', attempt:${attempt}, from:'review', state:'failed' }) }).then(result => result.status)`),
+      409
+    )
   }
   signOut()
   await text(en.signin)
@@ -2320,7 +2335,7 @@ async function send(
   file: string,
   kind: string,
   deviceId = kind === "docx" ? west : east,
-  interruption?: "lost" | "stalled"
+  interruption?: "lost" | "stalled" | "quota"
 ) {
   const select = (client: string) => chooseOption("#destination", targets.get(client)!)
   if (nativeSites.includes(deviceId)) {
@@ -2437,7 +2452,18 @@ async function send(
     browser("set", "media")
   }
   if (!nativeSites.includes(deviceId)) assert((await publish(deviceId, deviceId === west)).ok)
-  if (interruption) {
+  if (interruption === "quota") {
+    evaluate(`(() => {
+      const write = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key, value) {
+        if (this === localStorage && key.startsWith("job-submission:")) {
+          Storage.prototype.setItem = write
+          throw new DOMException("Storage full", "QuotaExceededError")
+        }
+        return write.call(this, key, value)
+      }
+    })()`)
+  } else if (interruption) {
     evaluate(`(() => {
       const send = window.fetch
       const stalled = ${interruption === "stalled"}
@@ -2457,7 +2483,7 @@ async function send(
     })()`)
   }
   browser("click", ".send button")
-  if (interruption) {
+  if (interruption === "lost" || interruption === "stalled") {
     if (interruption === "lost") await text(en.network)
     else await until(() => evaluate("!!window.interruptedKey"), "Missing POST response")
     const key = evaluate("window.interruptedKey")
@@ -2467,7 +2493,14 @@ async function send(
     if (interruption === "lost") browser("reload")
     await text(en.submission_found, 100)
     assert(!evaluate("!!document.querySelector('#file')"))
-    click(`${en.track} · ${rows[0].id}`)
+    if (interruption === "lost") {
+      click(en.submission_new)
+      waitAction(en.choose)
+      assert.equal(evaluate(`localStorage.getItem("job-submission:${rows[0].id}")`), key)
+      browser("open", `${origin}/jobs?id=${rows[0].id}`)
+    } else {
+      click(`${en.track} · ${rows[0].id}`)
+    }
     await lookupJob(rows[0].id)
     assert.equal((await database`SELECT id FROM print_jobs WHERE submission=${key}`).length, 1)
     console.log(`PASS ${interruption} POST response and recovery of the original job`)
@@ -2478,6 +2511,10 @@ async function send(
   const [row] = await database`SELECT * FROM print_jobs WHERE id=${id}`
   assert.equal(row.device_id, stationId(deviceId))
   assert.equal(row.target, targets.get(deviceId))
+  if (row.state === "queued") {
+    const store = interruption === "quota" ? "sessionStorage" : "localStorage"
+    assert.equal(evaluate(`${store}.getItem("job-submission:${id}")`), row.submission)
+  }
   assert.equal(row.client.userAgent, evaluate("navigator.userAgent"))
   assert.equal(row.client.timeZone, evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone"))
   const bytes = await storage.file(row.object_key).arrayBuffer()
@@ -2922,7 +2959,8 @@ async function checkProtectedAccess(address: string, upstream: string, id: strin
   assert.equal(response.status, 200)
   const job = await response.json()
   assert.equal(job.state, "completed")
-  assert(!("client" in job || "ip" in job || "objectKey" in job))
+  assert(!("client" in job || "ip" in job || "objectKey" in job || "submission" in job || "blockingJobId" in job))
+  assert.equal(job.events.at(-1).state, job.state)
   assert(job.trackingToken)
   const headers = { "X-Job-Token": job.trackingToken }
   assert.equal((await status(id, headers)).status, 200)

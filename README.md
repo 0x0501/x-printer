@@ -33,7 +33,9 @@ If a submission loses its response, reopen the same print link in the same brows
 
 In **Device logs**, administrators can search by device label, device IP, source IP, MAC address, job number, event code, HTTP status or error message. Network details reflect the time of upload. MAC searches accept either colons or hyphens. **Printers** shows paper, jam and connectivity alerts when Windows reports them. Each printer has an independent FIFO queue.
 
-For **Awaiting admin review**, search **Device logs** by job number. Updated Windows clients include a short error message and the Win32 error number when available. Check the Windows queue and output tray before requeuing. Error messages stay out of public tracking. Update the Web server before the Windows clients. Older events retain only the information originally reported.
+For **Awaiting review**, check the Windows queue and output tray. The sender can open **Track job** in the original browser and choose **Mark printed**, **Requeue** or **Cancel job**. This requires the submission proof saved in browser storage and a verified tracking session. A job number alone grants no control. Requeue requires an active print link that still allows the job. Administrators can resolve jobs from **Print queue** if the sender has lost the proof.
+
+**Job activity** shows the state, time, attempt, source and reason for each transition. Waiting jobs show when an earlier review or a printer fault blocks them. Administrators can see the blocking job number and search **Device logs** for Windows details. Updated stations watch the same spooler job for up to 60 seconds after a recoverable fault and record its status flags, page counts, printer status and available driver message. Update the Web server before the Windows clients.
 
 The [deployment guide](deploy/README.md) covers configuration, updates, backups, Windows installation, locked sessions, health checks and safe recovery. For a private origin behind Cloudflare, see [Worker and Tunnel setup](deploy/README.md#optional-cloudflare-worker-and-tunnel).
 
@@ -43,11 +45,11 @@ Open **Admin → API keys** (`/admin?section=keys`) and select the **MCP** or **
 
 Set the start time and an optional expiration in local time. Leaving the expiration blank allows ongoing access. The menu on each key lets you edit permissions, disable, re-enable or permanently revoke it. Revoking a key leaves submitted jobs in the queue.
 
-Copy the token when it is issued. The server keeps its hash and the last six characters for identification. Use HTTPS and send `Authorization: Bearer <token>` on **every** request, including MCP discovery, initialization and notifications. HTTP and MCP keys are separate. A device token, print link or admin session cannot authorize these operations. A file or job belongs to the key that created it. Job lookup and cancellation also require current permission for the printer.
+Copy the token when it is issued. The server keeps its hash and the last six characters for identification. Use HTTPS and send `Authorization: Bearer <token>` on **every** request, including MCP discovery, initialization and notifications. HTTP and MCP keys are separate. A device token, print link or admin session cannot authorize these operations. A file or job belongs to the key that created it. Job lookup, cancellation and review require current permission for the printer.
 
 Configure an MCP client with the Streamable HTTP URL `https://print.example.org/api/mcp` and the MCP bearer token. The same endpoint handles SDK v2 requests (`2026-07-28`, `server/discover`) and SDK v1 Streamable HTTP clients (`initialize`, including `2025-11-25`). Use the HTTP token with the REST base URL `https://print.example.org/api/v1`.
 
-For agents that support skills, copy [skills/x-printer](skills/x-printer/SKILL.md) into the agent’s skills directory. It includes a multi-file print example and guidance for ambiguous destinations, lost submission responses and cancellation. The server also advertises instructions, tool descriptions and input and output schemas directly over MCP.
+For agents that support skills, copy [skills/x-printer](skills/x-printer/SKILL.md) into the agent’s skills directory. It covers multi-file printing, lost responses, progress checks and human review. The server also advertises instructions, tool descriptions and input and output schemas directly over MCP.
 
 | MCP tool | REST request relative to `/api/v1` | Input and result |
 | --- | --- | --- |
@@ -56,7 +58,8 @@ For agents that support skills, copy [skills/x-printer](skills/x-printer/SKILL.m
 | `upload_files` | `POST /files` | Send `{"files":[{"name":"report.pdf","data":"<base64>"}]}`. Returns `files` in order with `name`, `key`, `pages` and `expiresAt`. MCP also supplies a fresh `requestId`. REST also accepts repeated multipart `files` fields. |
 | `print_files` | `POST /jobs` | Supply the chosen `printer`, ordered `fileKeys` and optional print settings. Use `requestId` on MCP or the `Idempotency-Key` header on REST for safe retries. Returns one `id` for the merged job. |
 | `list_print_jobs` | `GET /jobs` | Pass `requestId` to find one submission, or list recent jobs with optional `printer` and `limit` (default 10, maximum 50). Returns `jobs` newest first, scoped to this key and its current printer permissions. |
-| `get_print_progress` | `GET /jobs/{id}` | Pass `id` to see `state`, `ahead`, `destination`, `pages`, `copies` and `createdAt`. |
+| `get_print_progress` | `GET /jobs/{id}` | Pass `id` to see `state`, `attempt`, `ahead`, `blockedByReview`, `printerProblem`, `waitMinutes`, `events`, `destination`, `pages`, `copies` and `createdAt`. |
+| `resolve_print_job` | `POST /jobs/{id}/resolve` | Pass the current `attempt` and the user's `action` of `mark_printed`, `requeue` or `cancel`. MCP takes `id` and lets you omit `action` to request a decision. REST requires `action`. Returns `id` and `state` after resolution. |
 | `cancel_print` | `DELETE /jobs/{id}` | Pass `id`. Returns `cancelled` and `state`. Cancellation can stop `queued` and `leased` jobs until the server approves printing. |
 
 Always ask the user which printer to use if they have not chosen one, even when only one is available. An MCP client supporting form elicitation can present this choice directly. Other clients receive a prompt to ask and retry with the selected name. REST requires `printer`.
@@ -113,7 +116,20 @@ curl -fsS -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs/$JOB_ID"
 curl -fsS -X DELETE -H "Authorization: Bearer $HTTP_KEY" "$BASE/jobs/$JOB_ID"
 ```
 
-`printing`, `review`, `completed` and `failed` jobs cannot be cancelled by the caller. A `review` job needs administrator confirmation. An already cancelled job returns `cancelled: true`. REST errors include an `error` code. Check `401` for a missing or inactive key, `404` for unavailable resources, `409` for incompatible or changed printers, `413` for size limits and `415` for unsupported files. MCP tools report execution failures with `isError`.
+For `queued` and `leased` jobs use `DELETE` or `cancel_print`. An already cancelled job returns `cancelled: true`. For a queued job, `waitMinutes` counts whole minutes since submission. Check both `blockedByReview` and `printerProblem` because both can apply at once. Progress includes ordered `events` with `state`, `attempt`, `source`, `reason` and `at`. Older jobs have a submission entry and, when available, a migration snapshot.
+
+For `state: "review"`, read the current `attempt` and confirm the output with the sender. Use `mark_printed` if all copies printed, `requeue` to print the entire job again only after ruling out pending or partial output, or `cancel` to close the job in X Printer. Pages already sent to Windows can still print. For example, to confirm output on attempt 1 via REST, run
+
+```sh
+curl -fsS -H "Authorization: Bearer $HTTP_KEY" -H 'Content-Type: application/json' \
+  -d '{"attempt":1,"action":"mark_printed"}' "$BASE/jobs/$JOB_ID/resolve"
+```
+
+Agents should call `get_print_progress` immediately after submitting, recovering or requeuing a job. Check every 5 seconds while `queued`, `leased` or `printing`, increasing the interval up to 30 seconds when progress is unchanged. Report blockers and state changes. Stop on `completed`, `failed` or `cancelled`. Only `completed` confirms success.
+
+If the job itself enters `review`, pause polling and call `resolve_print_job` with the current ID and attempt, for example `{"id":"<job id>","attempt":1}`. Clients supporting form elicitation receive an `input_required` request. Dismissing the form leaves the decision pending. On `review_required`, ask the user in chat. Once they have chosen in chat, include their choice, for example `{"id":"<job id>","attempt":1,"action":"mark_printed"}`.
+
+Check progress again after a decision, a lost response or `stale`. A new review attempt requires a fresh decision. REST errors include an `error` code. Check `401` for a missing or inactive key, `404` for unavailable resources, `409` for incompatible or changed printers, `413` for size limits and `415` for unsupported files. MCP tools report execution failures with `isError`.
 
 ### Place a PDF or image on the sheet
 
@@ -284,7 +300,7 @@ For a foreground or headless simulator, set `X_PRINTER_SIMULATOR_BEHAVIOR` befor
 | --- | --- |
 | `offline`, `paper_jam`, `paper_out` | Report the fault on every heartbeat. The printer disappears from the available list and rejects new jobs until recovery. |
 | `jam-once` | Report a paper jam on the first submission. The next healthy heartbeat lets the worker retry the same job automatically. |
-| `fault` | Fail the first submission and leave the job in review for an administrator. |
+| `fault` | Fail the first submission and leave the job in review for the sender or an administrator. |
 | `hold` | Wait for the file named by `X_PRINTER_SIMULATOR_RELEASE` before completing a job. |
 | `latency` | Delay printing by `X_PRINTER_SIMULATOR_LATENCY_MS` (1–300000 ms). |
 

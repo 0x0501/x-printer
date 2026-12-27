@@ -11,6 +11,8 @@ import {
   onlinePrinters,
   previousPrint,
   printerStatus,
+  resolveReview,
+  reviewInput,
   status
 } from "@/api/queue"
 import { checksum, enqueue } from "@/api/submission"
@@ -43,6 +45,7 @@ export const jobInput = z.strictObject({
   )
 })
 export const requestIdSchema = z.uuidv4().toLowerCase()
+export const resolveInput = jobInput.extend(reviewInput.shape)
 export const historyInput = z.strictObject({
   requestId: requestIdSchema
     .optional()
@@ -160,6 +163,11 @@ export function printing(key: Grant, client: JobClient) {
     },
     listJobs: (input: z.infer<typeof historyInput>) => apiJobHistory(key, input),
     getJob: ({ id }: z.infer<typeof jobInput>) => status(id, key),
+    async resolve({ id, ...input }: z.infer<typeof resolveInput>) {
+      const job = await db.transaction(async tx => resolveReview(tx, id, input, await recheck(key, tx)))
+      wake(job.deviceId)
+      return { id, state: job.state }
+    },
     async cancel({ id }: z.infer<typeof jobInput>) {
       const { deviceId, state } = await db.transaction(async tx => cancelJob(tx, id, await recheck(key, tx)))
       if (deviceId) wake(deviceId)

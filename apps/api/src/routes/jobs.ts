@@ -7,13 +7,14 @@ import { z } from "zod"
 import { allowTracking, canTrack, verifyCap } from "@/api/cap"
 import { codes, db, jobs } from "@/api/db"
 import { type ApiEnv, getOnly, HttpError, idSchema, json } from "@/api/http"
-import { destination, onlinePrinters, status } from "@/api/queue"
+import { destination, onlinePrinters, resolveReview, reviewInput, status } from "@/api/queue"
+import { wake } from "@/api/websocket"
 import { maxPdf, storedName } from "@/api/storage"
 import { checksum, enqueue, readPdf } from "@/api/submission"
 import { jobClient } from "@/api/visitor"
 
-async function access(request: Request, executor: Pick<typeof db, "select"> = db) {
-  const id = z.uuid().safeParse(request.headers.get("x-print-access"))
+async function access(value: string | null, executor: Pick<typeof db, "select"> = db) {
+  const id = z.uuid().safeParse(value)
   if (!id.success) throw new HttpError(403, "expired")
   const [code] = await executor
     .select()
@@ -35,7 +36,7 @@ async function access(request: Request, executor: Pick<typeof db, "select"> = db
 export const jobRoutes = new Hono<ApiEnv>()
 
 jobRoutes.get("/access", getOnly, async context => {
-  const code = await access(context.req.raw)
+  const code = await access(context.req.raw.headers.get("x-print-access"))
   const printers = await onlinePrinters(code)
   return json({
     submissionScope: createHash("sha256").update(code.id).digest("hex"),
@@ -48,7 +49,7 @@ jobRoutes.get("/access", getOnly, async context => {
 })
 
 jobRoutes.get("/submission", getOnly, async context => {
-  const code = await access(context.req.raw)
+  const code = await access(context.req.raw.headers.get("x-print-access"))
   const submission = z.uuid().parse(context.req.header("idempotency-key"))
   const [job] = await db
     .select({ id: jobs.id })
@@ -66,9 +67,27 @@ jobRoutes.get("/jobs/:id", getOnly, async context => {
   return json({ ...job, ...(await allowTracking(id)) })
 })
 
+jobRoutes.post("/jobs/:id/resolve", async context => {
+  const id = idSchema.parse(context.req.param("id"))
+  if (!canTrack(id, context.req.header("x-job-token") ?? "")) throw new HttpError(403, "captcha")
+  const submission = z.uuid().parse(context.req.header("x-job-submission"))
+  const input = reviewInput.parse(await context.req.raw.json())
+  const job = await db.transaction(tx =>
+    resolveReview(tx, id, input, {
+      submission,
+      async authorizeRequeue(codeId, target, settings) {
+        const code = await access(codeId, tx)
+        if (!permitsJob(code, target, settings)) throw new HttpError(403, "restricted")
+      }
+    })
+  )
+  wake(job.deviceId)
+  return json({ id, state: job.state })
+})
+
 jobRoutes.post("/jobs", async context => {
   const request = context.req.raw
-  const code = await access(request)
+  const code = await access(request.headers.get("x-print-access"))
   const submission = z.uuid().parse(request.headers.get("idempotency-key"))
   const fields = { id: jobs.id, access: jobs.access, sha256: jobs.sha256, target: jobs.target, settings: jobs.settings }
   const [known] = await db.select(fields).from(jobs).where(eq(jobs.submission, submission))
@@ -109,7 +128,7 @@ jobRoutes.post("/jobs", async context => {
     pages: pdf.getPageCount(),
     client: jobClient(request.headers, context.env.source),
     async authorize(tx) {
-      const current = await access(request, tx)
+      const current = await access(request.headers.get("x-print-access"), tx)
       if (!permitsJob(current, target, settings)) throw new HttpError(403, "restricted")
       return { access: code.id }
     }

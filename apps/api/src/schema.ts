@@ -14,7 +14,16 @@ import {
   uniqueIndex,
   uuid
 } from "drizzle-orm/pg-core"
-import type { ApiKey, ColorMode, Diagnostic, JobClient, JobState, Settings, printerFaults } from "@x-printer/shared"
+import type {
+  ApiKey,
+  ColorMode,
+  Diagnostic,
+  JobClient,
+  JobEvent,
+  JobState,
+  Settings,
+  printerFaults
+} from "@x-printer/shared"
 
 const instant = (name: string) => timestamp(name, { withTimezone: true })
 
@@ -199,6 +208,24 @@ export const jobs = pgTable(
       .on(table.target)
       .where(sql`${table.state} in ('leased','printing','review')`)
   ]
+)
+
+export const jobEvents = pgTable(
+  "job_events",
+  {
+    seq: bigserial({ mode: "number" }).primaryKey(),
+    jobId: text("job_id")
+      .notNull()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    state: text().$type<JobState>().notNull(),
+    attempt: integer().notNull(),
+    source: text().$type<JobEvent["source"]>().notNull(),
+    reason: text().$type<JobEvent["reason"]>(),
+    at: instant("at")
+      .notNull()
+      .default(sql`clock_timestamp()`)
+  },
+  table => [index("job_event_history").on(table.jobId, table.seq)]
 )
 
 export const diagnostics = pgTable(

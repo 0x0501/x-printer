@@ -5,7 +5,7 @@ import { PDFDocument } from "pdf-lib"
 import { jobs, type printers } from "@/api/db"
 import { HttpError } from "@/api/http"
 import { storePdfs } from "@/api/pdf-objects"
-import { destination, type Transaction } from "@/api/queue"
+import { destination, recordState, type Transaction } from "@/api/queue"
 import { maxPdf } from "@/api/storage"
 import { wake } from "@/api/websocket"
 
@@ -66,6 +66,7 @@ export async function enqueue({ selected, data, authorize, request, ...job }: Su
       })
       .onConflictDoNothing({ target: request ? [jobs.apiKeyId, jobs.requestId] : jobs.submission })
       .returning({ id: jobs.id })
+    if (inserted) await recordState(tx, { id: inserted.id, state: "queued", attempt: 0 }, "submission")
     return inserted
   })
   if (result) wake(selected.deviceId)

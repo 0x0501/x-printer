@@ -95,10 +95,38 @@ export type ApiKey = Pick<Code, "id" | "name" | "enabled" | "startsAt" | "expire
 }
 export const jobStates = ["queued", "leased", "printing", "review", "completed", "failed", "cancelled"] as const
 export type JobState = (typeof jobStates)[number]
+export const reviewActions = ["mark_printed", "requeue", "cancel"] as const
+export type ReviewAction = (typeof reviewActions)[number]
+export const eventSources = ["submission", "device", "timeout", "admin", "owner", "http", "mcp", "snapshot"] as const
+export const jobReasons = [
+  ...printerFaults,
+  "lease_timeout",
+  "capability",
+  "invalid_pdf",
+  "reconciliation",
+  "download",
+  "approval",
+  "printing"
+] as const
+export type JobEvent = {
+  state: JobState
+  attempt: number
+  source: (typeof eventSources)[number]
+  reason: (typeof jobReasons)[number] | null
+  at: string
+}
+export const printerProblems = [...printerFaults, "disabled", "not_ready", "capability"] as const
+export type QueueStatus = {
+  waitMinutes: number
+  blockedByReview: boolean
+  printerProblem: (typeof printerProblems)[number] | null
+}
 export type JobTracking = { id: string; trackingToken: string }
-export type Status = {
+export type Status = QueueStatus & {
   id: string
   state: JobState
+  attempt: number
+  events: JobEvent[]
   pages: number
   copies: number
   createdAt: string
@@ -122,8 +150,9 @@ export type JobClient = {
   mac: string | null
   userAgent: string | null
 }
-export type JobRecord = {
+export type JobRecord = Pick<QueueStatus, "printerProblem" | "waitMinutes"> & {
   id: string
+  blockingJobId: string | null
   printer: string
   state: JobState
   createdAt: string
