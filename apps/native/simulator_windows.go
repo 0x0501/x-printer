@@ -81,6 +81,10 @@ func newSimulator(directory, profile string) (printBackend, error) {
 	return sim, nil
 }
 
+func (*simulator) spoolJobs(string) []spoolEntry {
+	return []spoolEntry{}
+}
+
 func (sim *simulator) discover(ctx context.Context) ([]printer, error) {
 	queues, err := sim.provider.Printers(ctx)
 	if err != nil {

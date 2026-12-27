@@ -113,22 +113,33 @@ func queueStatus(name string, virtual bool) (printerFault, bool) {
 		return "", false
 	}
 	defer closePrinter.Call(handle)
+	info, okInfo := readPrinterInfo(handle)
+	if !okInfo {
+		return "", false
+	}
+	return faultFor(info.Status, info.Attributes), available(0, 0, windows.UTF16PtrToString(info.Port), virtual)
+}
+
+func readPrinterInfo(handle uintptr) (*printerInfo, bool) {
 	var size uint32
 	getPrinter.Call(handle, 2, 0, 0, uintptr(unsafe.Pointer(&size)))
 	if size < uint32(unsafe.Sizeof(printerInfo{})) || size > 16<<20 {
-		return "", false
+		return nil, false
 	}
 	data := make([]byte, size)
-	ok, _, _ = getPrinter.Call(handle, 2, uintptr(unsafe.Pointer(&data[0])), uintptr(size), uintptr(unsafe.Pointer(&size)))
+	ok, _, _ := getPrinter.Call(handle, 2, uintptr(unsafe.Pointer(&data[0])), uintptr(size), uintptr(unsafe.Pointer(&size)))
 	if ok == 0 {
-		return "", false
+		return nil, false
 	}
-	info := (*printerInfo)(unsafe.Pointer(&data[0]))
-	return faultFor(info.Status, info.Attributes), available(0, 0, windows.UTF16PtrToString(info.Port), virtual)
+	return (*printerInfo)(unsafe.Pointer(&data[0])), true
 }
 
 type printSystem struct {
 	testName, output string
+}
+
+func (printSystem) spoolJobs(printer string) []spoolEntry {
+	return spoolJobs(printer)
 }
 
 func (system printSystem) discover(ctx context.Context) ([]printer, error) {

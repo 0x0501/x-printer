@@ -79,6 +79,7 @@ type api struct {
 	local         *store
 	mu            sync.Mutex
 	heartbeatIP   net.IP
+	spoolBlocked  []string
 	resume        map[string]time.Time
 	lastIncident  map[string]time.Time
 	storageFailed atomic.Bool

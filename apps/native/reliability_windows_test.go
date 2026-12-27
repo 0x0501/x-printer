@@ -28,6 +28,17 @@ type testPrinter struct {
 	prints atomic.Int32
 	run    func(context.Context, string) error
 	reject error
+	jobs   map[string][]spoolEntry
+}
+
+func (system *testPrinter) spoolJobs(name string) []spoolEntry {
+	if jobs, ok := system.jobs[name]; ok {
+		return jobs
+	}
+	if jobs := spoolJobs(name); jobs != nil {
+		return jobs
+	}
+	return []spoolEntry{}
 }
 
 func (system *testPrinter) discover(context.Context) ([]printer, error) {
@@ -274,25 +285,31 @@ func TestPDFiumFailureReceipt(test *testing.T) {
 
 func TestWindowsCrashReconciliation(test *testing.T) {
 	entry := pendingEvent{event: event{lease: lease{"1234567890ABCDEF", "original"}}, spoolID: "42"}
-	printed := spoolEntry{"42", entry.title(), 0x80, false}
+	printed := spoolEntry{id: "42", title: entry.title(), status: 0x80}
 	for _, example := range []struct {
 		jobs     []spoolEntry
 		expected phase
 	}{
 		{nil, review}, {[]spoolEntry{printed}, completed}, {[]spoolEntry{printed, printed}, review},
-		{[]spoolEntry{{"43", entry.title(), 0x80, false}}, review},
-		{[]spoolEntry{{"42", "unrelated", 0x80, false}}, review},
-		{[]spoolEntry{{"42", entry.title(), 0x1000, false}}, review},
-		{[]spoolEntry{{"42", entry.title(), 0x10, false}}, printing},
-		{[]spoolEntry{{"42", entry.title(), 0x82, false}}, review},
-		{[]spoolEntry{{"42", entry.title(), 0x80, true}}, review},
+		{[]spoolEntry{{id: "43", title: entry.title(), status: 0x80}}, review},
+		{[]spoolEntry{{id: "42", title: "unrelated", status: 0x80}}, review},
+		{[]spoolEntry{{id: "42", title: entry.title(), status: 0x1000}}, review},
+		{[]spoolEntry{{id: "42", title: entry.title(), status: jobComplete | jobRetained}}, review},
+		{[]spoolEntry{{id: "42", title: entry.title(), status: jobDeleted}}, review},
+		{[]spoolEntry{{id: "42", title: entry.title(), status: 0x10}}, printing},
+		{[]spoolEntry{{id: "42", title: entry.title(), status: 0x82}}, review},
+		{[]spoolEntry{{id: "42", title: entry.title(), status: 0x80, description: "check tray"}}, review},
 	} {
 		if _, state := entry.match(example.jobs); state != example.expected {
 			test.Fatalf("unsafe match %+v", example.jobs)
 		}
 	}
+	failed := spoolEntry{id: "42", title: entry.title(), status: 0x2012, description: "check tray", printed: 2, pages: 11}
+	if found, state := entry.match([]spoolEntry{failed}); state != review || found != failed {
+		test.Fatal("lost Windows error after restart")
+	}
 	entry.spoolID = ""
-	if id, state := entry.match([]spoolEntry{printed}); state != completed || id != "42" {
+	if found, state := entry.match([]spoolEntry{printed}); state != completed || found.id != "42" {
 		test.Fatal("late spool ID not recovered")
 	}
 }
@@ -624,6 +641,84 @@ func TestPollingAndPrinterIsolation(test *testing.T) {
 	}
 	if sockets.Load() < 2 || worker.system.(*testPrinter).prints.Load() != 2 {
 		test.Fatal("failed to retry websocket or printed twice")
+	}
+}
+
+func TestReviewSpoolWatch(t *testing.T) {
+	var reports atomic.Int32
+	worker, server, item := printFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/device/event":
+			var message event
+			if err := json.NewDecoder(r.Body).Decode(&message); err != nil || message.State != review {
+				t.Errorf("expected review, got %+v, %v", message, err)
+			}
+			reports.Add(1)
+			w.WriteHeader(http.StatusConflict)
+		case "/api/device/claim":
+			var request struct{ Printers []string }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Printers) == 0 {
+				t.Errorf("invalid claim: %+v, %v", request, err)
+				return
+			}
+			fmt.Fprintf(w, `{"job":{"printer":%q}}`, request.Printers[0])
+		case "/api/device/heartbeat":
+			fmt.Fprint(w, `{"ok":true}`)
+		}
+	})
+	if err := worker.local.begin(server, event{item.lease, server.device, unsubmitted, ""}, item); err != nil {
+		t.Fatal(err)
+	}
+	run := execution{local: worker.local, server: server, lease: item.lease}
+	if err := run.submitting(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.submitted("37"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.local.db.Exec("UPDATE outbox SET submitted_at=?", time.Now().Add(-6*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	queue := &testPrinter{jobs: make(map[string][]spoolEntry)}
+	worker.system = queue
+	devices := []printer{{Name: item.Printer}, {Name: "Backup"}}
+	busy := map[string]bool{}
+	check := func(jobs []spoolEntry, want string) {
+		t.Helper()
+		queue.jobs[item.Printer] = jobs
+		next, err := worker.nextJob(t.Context(), server, devices, busy)
+		if err != nil || next == nil || next.Printer != want || len(busy) != 0 {
+			t.Fatalf("expected %s, got %+v, busy %v, %v", want, next, busy, err)
+		}
+	}
+	job := spoolEntry{id: "37", title: item.title(), status: jobPrinting}
+	check([]spoolEntry{job}, "Backup")
+	path := strings.TrimSuffix(worker.local.lock.Name(), ".lock")
+	worker.local.close()
+	reopened, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker.local, server.local = reopened, reopened
+	check(nil, "Backup")
+	checkHeartbeat := func(fault string) {
+		t.Helper()
+		worker.scan(t.Context())
+		printers, err := worker.advertise(t.Context(), server, testProfile())
+		if err != nil || len(printers) != 1 || printers[0].Fault != fault {
+			t.Fatalf("expected fault %q, got %+v, %v", fault, printers, err)
+		}
+	}
+	checkHeartbeat("attention")
+	job.description = "check tray"
+	check([]spoolEntry{job}, "Backup")
+	checkHeartbeat("attention")
+	job.description, job.status = "", jobComplete|jobRetained
+	check([]spoolEntry{job}, item.Printer)
+	checkHeartbeat("")
+	check(nil, item.Printer)
+	if reports.Load() != 1 {
+		t.Fatalf("sent %d reports for one review", reports.Load())
 	}
 }
 

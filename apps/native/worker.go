@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log"
+	"maps"
 	"net"
 	"slices"
 	"sync"
@@ -80,6 +81,7 @@ type status struct {
 type printBackend interface {
 	discover(context.Context) ([]printer, error)
 	print(context.Context, string, []byte, goprint.Settings, *execution) error
+	spoolJobs(string) []spoolEntry
 }
 
 type station struct {
@@ -197,21 +199,41 @@ func (station *station) deliver(ctx context.Context, server *api, message event)
 	return nil
 }
 
-func (station *station) drain(ctx context.Context, server *api, busy map[string]bool) error {
+func (entry watchedSpool) blocks(jobs []spoolEntry) bool {
+	for _, job := range jobs {
+		if job.id != entry.spoolID || (job.title != "" && job.title != entry.title()) {
+			continue
+		}
+		if !job.released() {
+			return true
+		}
+	}
+	return false
+}
+
+func (station *station) drain(ctx context.Context, server *api, unavailable map[string]bool) error {
 	pending, err := station.local.pendingEvents(server)
 	if err != nil {
 		server.note("storage", "", err)
 		return err
 	}
+	snapshots := make(map[string][]spoolEntry)
+	var blockedPrinters []string
+	jobs := func(printer string) []spoolEntry {
+		if _, ok := snapshots[printer]; !ok {
+			snapshots[printer] = station.system.spoolJobs(printer)
+		}
+		return snapshots[printer]
+	}
 	for _, entry := range pending {
-		if busy[entry.printer] {
+		if unavailable[entry.printer] {
 			continue
 		}
 		if entry.state == "submitting" || entry.state == "submitted" {
-			spoolID, state := entry.match(spoolJobs(entry.printer))
-			if spoolID != "" && entry.spoolID == "" {
+			match, state := entry.match(jobs(entry.printer))
+			if match.id != "" && entry.spoolID == "" {
 				run := execution{local: station.local, server: server, lease: entry.lease}
-				if err := run.submitted(spoolID); err != nil {
+				if err := run.submitted(match.id); err != nil {
 					return err
 				}
 				if entry.submittedAt == "" {
@@ -221,6 +243,10 @@ func (station *station) drain(ctx context.Context, server *api, busy map[string]
 			if state == printing {
 				started, parseErr := time.Parse(time.RFC3339Nano, entry.submittedAt)
 				if parseErr == nil && time.Since(started) >= 0 && time.Since(started) < 5*time.Minute {
+					if unavailable != nil {
+						unavailable[entry.printer] = true
+						blockedPrinters = append(blockedPrinters, entry.printer)
+					}
 					continue
 				}
 				state = review
@@ -228,7 +254,11 @@ func (station *station) drain(ctx context.Context, server *api, busy map[string]
 			entry.State, entry.Detail = state, ""
 			if state == review {
 				entry.Detail = "reconciliation"
-				server.note("reconciliation", entry.ID, nil)
+				detail := "No unique Windows job matched the interrupted execution"
+				if match.id != "" {
+					detail = "After interruption: " + (spoolWatch{}).diagnostic(time.Now(), match, "unknown")
+				}
+				server.note("reconciliation", entry.ID, errors.New(detail))
 			}
 			if err := station.local.update(server, entry.event); err != nil {
 				server.note("storage", entry.ID, err)
@@ -239,6 +269,30 @@ func (station *station) drain(ctx context.Context, server *api, busy map[string]
 			return err
 		}
 	}
+	if unavailable == nil {
+		return nil
+	}
+	watched, err := station.local.watchedSpools(server)
+	if err != nil {
+		server.note("storage", "", err)
+		return err
+	}
+	for _, entry := range watched {
+		if unavailable[entry.printer] {
+			continue
+		}
+		snapshot := jobs(entry.printer)
+		if snapshot == nil || entry.blocks(snapshot) {
+			blockedPrinters = append(blockedPrinters, entry.printer)
+			unavailable[entry.printer] = true
+		} else if err := station.local.clearWatch(server, entry); err != nil {
+			server.note("storage", entry.ID, err)
+			return err
+		}
+	}
+	server.mu.Lock()
+	server.spoolBlocked = blockedPrinters
+	server.mu.Unlock()
 	return nil
 }
 
@@ -398,7 +452,9 @@ func (station *station) execute(ctx context.Context, server *api, item *job, dev
 }
 
 func (station *station) nextJob(ctx context.Context, server *api, devices []printer, busy map[string]bool) (*job, error) {
-	if err := station.drain(ctx, server, busy); err != nil {
+	unavailable := make(map[string]bool, len(busy))
+	maps.Copy(unavailable, busy)
+	if err := station.drain(ctx, server, unavailable); err != nil {
 		return nil, err
 	}
 	if server.storageFailed.Load() {
@@ -406,7 +462,7 @@ func (station *station) nextJob(ctx context.Context, server *api, devices []prin
 	}
 	var eligible []string
 	for _, device := range devices {
-		if !busy[device.Name] && device.Fault == "" {
+		if !unavailable[device.Name] && device.Fault == "" {
 			eligible = append(eligible, device.Name)
 		}
 	}
@@ -426,6 +482,13 @@ func (station *station) nextJob(ctx context.Context, server *api, devices []prin
 
 func (station *station) advertise(ctx context.Context, server *api, profile config) ([]printer, error) {
 	devices := station.selected(profile)
+	server.mu.Lock()
+	for i, device := range devices {
+		if device.Fault == "" && slices.Contains(server.spoolBlocked, device.Name) {
+			devices[i].Fault = "attention"
+		}
+	}
+	server.mu.Unlock()
 	enabled := profile.Enabled && len(devices) != 0 && !server.storageFailed.Load()
 	err := server.heartbeat(ctx, enabled, devices)
 	if discoveryErr := station.snapshot().discoveryErr; discoveryErr != nil {

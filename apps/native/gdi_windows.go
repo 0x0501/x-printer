@@ -220,10 +220,18 @@ func printPDFium(ctx context.Context, title string, data []byte, plan goprint.Se
 		}
 		return err
 	}
-	return waitForGDI(ctx, handle, spoolID, title)
+	return waitForGDI(ctx, handle, spoolID, title, run)
 }
 
-func waitForGDI(ctx context.Context, handle, spoolID uintptr, title string) error {
+func waitForGDI(ctx context.Context, handle, spoolID uintptr, title string, run *execution) error {
+	var watch spoolWatch
+	var firstDetail string
+	interrupted := func(err error) error {
+		if firstDetail == "" {
+			return err
+		}
+		return fmt.Errorf("%w after %s of recovery, %s", err, time.Since(watch.firstFault).Round(time.Millisecond), firstDetail)
+	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	buffer := make([]byte, 4096)
@@ -233,29 +241,51 @@ func waitForGDI(ctx context.Context, handle, spoolID uintptr, title string) erro
 			uintptr(len(buffer)), uintptr(unsafe.Pointer(&needed)))
 		if ok == 0 {
 			if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
-				return nil
+				if watch.disappeared() == spoolFinished {
+					return nil
+				}
+				return interrupted(fmt.Errorf("Windows job disappeared: %w", err))
 			}
 			if errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) && needed > uint32(len(buffer)) && needed <= 16<<20 {
 				buffer = make([]byte, needed)
 				continue
 			}
-			return fmt.Errorf("GetJobW %d: %w", spoolID, err)
+			return interrupted(fmt.Errorf("GetJobW %d: %w", spoolID, err))
 		}
 		info := (*jobInfo)(unsafe.Pointer(&buffer[0]))
 		if info.ID != uint32(spoolID) || windows.UTF16PtrToString(info.Document) != title {
-			return fmt.Errorf("Windows job %d changed identity", spoolID)
+			return interrupted(fmt.Errorf("Windows job %d changed identity", spoolID))
 		}
-		const failed, deleting, deleted = 0x2, 0x4, 0x100
-		const printed, complete = 0x80, 0x1000
-		if info.Status&(failed|deleting|deleted) != 0 {
-			return fmt.Errorf("Windows job %d stopped (status %#x)", spoolID, info.Status)
-		}
-		if info.Status&(printed|complete) != 0 {
+		now := time.Now()
+		custom := info.Description != nil && *info.Description != 0
+		result := watch.observe(now, info.Status, custom)
+		if result == spoolFinished {
 			return nil
+		}
+		if result == spoolUncertain || (firstDetail == "" && !watch.firstFault.IsZero()) {
+			printer := "unknown"
+			if snapshot, ok := readPrinterInfo(handle); ok {
+				printer = fmt.Sprintf("%#x", snapshot.Status)
+				if fault := faultFor(snapshot.Status, snapshot.Attributes); fault != "" {
+					printer += " (" + string(fault) + ")"
+				}
+			}
+			detail := watch.diagnostic(now, info.snapshot(), printer)
+			if result == spoolUncertain {
+				return fmt.Errorf("Output uncertain: %s", detail)
+			}
+			firstDetail = detail
+			if run != nil && run.server != nil {
+				run.server.note("printing", run.ID, fmt.Errorf("Monitoring recovery: %s", detail))
+			}
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			if firstDetail == "" {
+				detail := watch.diagnostic(time.Now(), info.snapshot(), "unknown")
+				return fmt.Errorf("%w: %s", ctx.Err(), detail)
+			}
+			return interrupted(ctx.Err())
 		case <-ticker.C:
 		}
 	}

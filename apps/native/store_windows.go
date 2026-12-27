@@ -75,6 +75,15 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 	);
 	CREATE INDEX IF NOT EXISTS unreported ON outbox(origin, device) WHERE receipt IS NULL;
 	CREATE INDEX IF NOT EXISTS execution_history ON outbox(origin, job, reprint);
+	CREATE TABLE IF NOT EXISTS spool_watch AS
+		SELECT origin, device, printer, job, lease, spooler_job_id FROM outbox
+		WHERE execution_state='review' AND spooler_job_id IS NOT NULL;
+	CREATE UNIQUE INDEX IF NOT EXISTS watched_lease ON spool_watch(origin, device, printer, job, lease);
+	CREATE TRIGGER IF NOT EXISTS watch_review AFTER UPDATE OF execution_state ON outbox
+	WHEN NEW.execution_state='review' AND NEW.spooler_job_id IS NOT NULL
+	BEGIN
+		INSERT OR IGNORE INTO spool_watch VALUES(NEW.origin, NEW.device, NEW.printer, NEW.job, NEW.lease, NEW.spooler_job_id);
+	END;
 	CREATE TABLE IF NOT EXISTS incidents(
 		origin TEXT NOT NULL, device TEXT NOT NULL, event_id TEXT PRIMARY KEY,
 		code TEXT NOT NULL, job TEXT NOT NULL, status INTEGER NOT NULL, occurred_at TEXT NOT NULL,
@@ -369,6 +378,34 @@ func (local *store) pendingEvents(server *api) ([]pendingEvent, error) {
 		pending = append(pending, entry)
 	}
 	return pending, rows.Err()
+}
+
+type watchedSpool struct {
+	lease
+	printer, spoolID string
+}
+
+func (local *store) watchedSpools(server *api) ([]watchedSpool, error) {
+	rows, err := local.db.Query(`SELECT printer, job, lease, spooler_job_id FROM spool_watch WHERE origin=? AND device=?`,
+		server.base.String(), server.device)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var watched []watchedSpool
+	for rows.Next() {
+		var entry watchedSpool
+		if err := rows.Scan(&entry.printer, &entry.ID, &entry.Lease, &entry.spoolID); err != nil {
+			return nil, err
+		}
+		watched = append(watched, entry)
+	}
+	return watched, rows.Err()
+}
+
+func (local *store) clearWatch(server *api, entry watchedSpool) error {
+	return local.change(`DELETE FROM spool_watch WHERE origin=? AND device=? AND printer=? AND job=? AND lease=?`,
+		server.base.String(), server.device, entry.printer, entry.ID, entry.Lease)
 }
 
 type record struct {
