@@ -15,10 +15,11 @@ import (
 var active = make(chan struct{}, 1)
 
 type Document struct {
-	handle uintptr
-	pages  int
-	procs  map[string]*windows.Proc
-	band   []byte
+	handle   uintptr
+	pages    int
+	procs    map[string]*windows.Proc
+	band     []byte
+	rgbBands bool
 }
 
 func WithDocument(ctx context.Context, data []byte, print func(*Document) error) error {

@@ -341,7 +341,9 @@ The client uses `goprint` for printer discovery, capabilities and print settings
 
 The Windows resource build downloads the x64 non-V8 archive from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) and caches it in `apps/native/dist`. For offline builds, prepopulate `pdfium-win-x64-8230.tgz` there. Update the build number and both SHA-256 values in `apps/native/internal/pdfium/bundle.go` together when upgrading. The executable contains the verified archive, including its third-party notices. On first use, the printing account extracts `pdfium.dll` and `LICENSES.txt` under its own local app data directory in `x-printer/pdfium/<build>`. The client verifies the DLL before loading it.
 
-For monochrome jobs, PDFium composites each page on white in horizontal bands at printer resolution. The client converts the finished pixels to 8-bit grayscale before sending them to GDI. This also covers transparent images with a colored matte. The band buffer uses up to 16 MiB. Rasterizing high-resolution pages can increase rendering time and spool size. Explicit color jobs keep the direct PDFium-to-GDI path.
+For monochrome jobs, PDFium composites each page on white in horizontal bands at printer resolution. The client converts the finished pixels to 8-bit grayscale before sending them to GDI. This also covers transparent images with a colored matte. The rendering buffer uses up to 16 MiB. Rasterizing high-resolution pages can increase rendering time and spool size. Explicit color jobs keep the direct PDFium-to-GDI path.
+
+If a driver accepts zero rows of an indexed band, the client sends that band and the rest of the document as smaller bottom-up 24-bit strips with equal red, green and blue values. This stays within the same Windows job. A partial write or failed compatibility transfer stops the job for review.
 
 On color-capable printers the client also requests the matching driver mode and stops submission if the driver rejects it. Monochrome-only printers and the test-only Microsoft PDF queue use the driver's default color mode for monochrome jobs.
 

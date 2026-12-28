@@ -10,7 +10,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var setDIBitsToDevice = windows.NewLazySystemDLL("gdi32.dll").NewProc("SetDIBitsToDevice")
+var (
+	gdi               = windows.NewLazySystemDLL("gdi32.dll")
+	setDIBitsToDevice = gdi.NewProc("SetDIBitsToDevice")
+	stretchDIBits     = gdi.NewProc("StretchDIBits")
+	createDIBSection  = gdi.NewProc("CreateDIBSection")
+	deleteObject      = gdi.NewProc("DeleteObject")
+)
 
 // BITMAPINFO with a literal, 256-entry RGBQUAD grayscale palette.
 type grayBitmapInfo struct {
@@ -55,15 +61,84 @@ func (document *Document) renderGray(ctx context.Context, dc, page uintptr, left
 			return err
 		}
 		packGray(pixels, width)
+		if err := document.writeGray(ctx, dc, left, top+y, lines, &info, pixels, sendDIB); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type dibTransfer func(dc uintptr, left, top int, info *grayBitmapInfo, pixels []byte) int32
+
+func sendDIB(dc uintptr, left, top int, info *grayBitmapInfo, pixels []byte) int32 {
+	width := uintptr(info.width)
+	if info.bitsPerPixel == 8 {
+		lines := uintptr(-info.height)
+		written, _, _ := setDIBitsToDevice.Call(dc, uintptr(left), uintptr(top),
+			width, lines, 0, 0, 0, lines, uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(info)), 0)
+		return int32(written)
+	}
+	const srcCopy = 0x00cc0020
+	lines := uintptr(info.height)
+	written, _, _ := stretchDIBits.Call(dc, uintptr(left), uintptr(top), width, lines,
+		0, 0, width, lines, uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(info)), 0, srcCopy)
+	return int32(written)
+}
+
+func (document *Document) writeGray(ctx context.Context, dc uintptr, left, top, lines int, info *grayBitmapInfo, gray []byte, send dibTransfer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !document.rgbBands {
+		info.height = -int32(lines)
+		written := send(dc, left, top, info, gray)
+		if written == int32(lines) {
+			return nil
+		}
+		if written != 0 {
+			return fmt.Errorf("SetDIBitsToDevice at row %d wrote %d of %d lines", top, written, lines)
+		}
+		// Some printer DCs accept no rows of a top-down indexed DIB. Switch
+		// this document to bottom-up truecolor within the same StartPage.
+		document.rgbBands = true
+	}
+	return writeGrayRGB(ctx, dc, left, top, lines, int(info.width), gray, send)
+}
+
+func writeGrayRGB(ctx context.Context, dc uintptr, left, top, lines, width int, gray []byte, send dibTransfer) error {
+	srcStride, dstStride := (width+3)&^3, (3*width+3)&^3
+	rows := min(lines, max(1, (512<<10)/dstStride))
+	rgb := grayBitmapInfo{width: int32(width), height: int32(rows),
+		planes: 1, bitsPerPixel: 24, bytes: uint32(rows * dstStride)}
+	rgb.size = uint32(unsafe.Offsetof(rgb.palette))
+	// One Windows allocation keeps GDI's source in a single memory region
+	// (KB4567569). Only the CPU writes these bits. No bitmap is selected.
+	var bits *byte
+	bitmap, _, err := createDIBSection.Call(0, uintptr(unsafe.Pointer(&rgb)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bitmap == 0 {
+		return fmt.Errorf("CreateDIBSection for grayscale output: %w", err)
+	}
+	defer deleteObject.Call(bitmap)
+	buf := unsafe.Slice(bits, rows*dstStride)
+	for y := 0; y < lines; y += rows {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		info.height = -int32(lines) // top-down, one independent DIB per band
-		written, _, err := setDIBitsToDevice.Call(dc, uintptr(left), uintptr(top+y),
-			uintptr(width), uintptr(lines), 0, 0, 0, uintptr(lines),
-			uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&info)), 0)
-		if int32(written) != int32(lines) {
-			return fmt.Errorf("SetDIBitsToDevice at row %d wrote %d of %d lines: %w", y, int32(written), lines, err)
+		n := min(rows, lines-y)
+		for i := range n {
+			src := gray[(y+i)*srcStride:][:width]
+			dst := buf[(n-1-i)*dstStride:][:dstStride]
+			for x, v := range src {
+				dst[3*x], dst[3*x+1], dst[3*x+2] = v, v, v
+			}
+			clear(dst[3*width:])
+		}
+		rgb.height, rgb.bytes = int32(n), uint32(n*dstStride)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if written := send(dc, left, top+y, &rgb, buf[:n*dstStride]); written != int32(n) {
+			return fmt.Errorf("StretchDIBits 24-bit %dpx at row %d wrote %d of %d lines after SetDIBitsToDevice returned zero", width, top+y, written, n)
 		}
 	}
 	return nil
