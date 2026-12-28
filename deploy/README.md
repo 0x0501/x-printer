@@ -166,7 +166,7 @@ Run `docker compose up -d --wait` and `bash deploy/verify.sh`. A local source bu
 
 Use a Windows x64 station with Print Spooler running. Install each printer and driver for the machine, grant the service permission to print, and disable driver prompts for filenames, PINs and per-job confirmation. The service runs as `NT AUTHORITY\LocalService` with the `NT SERVICE\XPrinter` service SID. Network shares requiring the signed-in user's credentials and user-only printer connections may be unavailable. Verify each printer through the service before leaving the station unattended.
 
-Build one `x-printer.exe` per server. In GitHub, create the repository variable `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables**. Set it to the same public origin as `APP_URL`, for example `https://print.example.org`. Use the same public HTTPS address behind Cloudflare. Push a `win-v*` tag such as `win-v1.0.0`, open the corresponding run under **Actions → Windows x86_64** and download `x-printer.exe` from **Artifacts**. For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
+Build one `x-printer.exe` per server. For a signed build, [configure Windows releases](#publish-windows-updates). For a local build, follow the [Windows build instructions](../README.md#build-windows-x64).
 
 The Windows build embeds this public address. It ignores runtime URL overrides, including in background and headless modes. If the server origin changes, rebuild and distribute the new executable. A profile from a different origin requires pairing again before it can print. Device tokens belong only on the stations. The VPS and Docker Compose do not require `X_PRINTER_URL`.
 
@@ -179,7 +179,7 @@ PDFium needs write access to the printing account's local app data folder for it
 1. Open the downloaded executable. **Background printing** is on by default. Approve the Windows administrator prompt to install and start the service. Cancel to print only while the app is open. Select the checkbox to retry. Under **Station settings**, confirm the **Device name**. The default is the computer name. The local name can differ from the dashboard label.
 2. Paste the pairing key into **Device token**. Use the eye button to verify the entry privately and click it again to hide the token. The application uses Windows DPAPI for saved settings. Never enter the administrator password or the S3 secret here.
 3. Review the local queues. The first setup preselects a single available printer. If multiple printers are available, select the queues that should accept jobs. File pickers, fax queues and offline or paused queues are excluded. Click **Save and enable** and wait for the connected printer count. Use **Pause printing** or **Resume printing** in the footer or the tray menu to change availability.
-4. Confirm **Background printing** is checked and **X Printer** is running with automatic startup in Windows Services. The first installation copies the executable to `%ProgramFiles%\X Printer\x-printer.exe`, migrates the saved pairing and print history, and removes the previous X Printer logon task or Startup shortcut. Quit an older tray client before upgrading.
+4. Confirm **Background printing** is checked and **X Printer** is running with automatic startup in Windows Services. The first installation copies the executable to `%ProgramFiles%\X Printer\x-printer.exe`, migrates the saved pairing and print history, and removes the previous X Printer logon task or Startup shortcut. Quit an older tray client before a manual upgrade.
 5. Click the white and purple X Printer tray icon to check connectivity. Select **Job history** to see recent job numbers, times, Windows printer names and results. **Job time** shows when the station received the job in local time. If the receipt time is missing, the station shows the first available submission, completion or reporting time. Right-click the tray icon to pause, resume or quit. Closing the window hides it. Pausing stops new claims. Allow an approved print to finish before moving paper, changing drivers or powering down the PC.
 
 **Cancel edits** and **Save and enable** appear only when connection details or printer selections change. **Cancel edits** restores those settings and hides the token. Pausing or resuming printing preserves pending edits. Use the language button in the lower left to switch between Simplified Chinese and English. The adjacent button cycles through themes. The client saves both preferences immediately.
@@ -191,6 +191,39 @@ When an error occurs, a panel opens above **Error details** in the footer. Press
 The `XPrinter` service starts with Windows after Print Spooler. Windows restarts it after a failure. The current user's **X Printer** entry in Task Manager → Startup apps launches the tray controller at sign-in. Disabling that entry or choosing **Quit** leaves the service running. **Pause printing** keeps the service connected and stops new claims. Clear **Background printing** and approve the administrator prompt to remove the service and tray startup entry. The open app takes over printing until you quit. This preference persists across launches independently of the paused state.
 
 **Unattended verification**. Submit a test job after signing out, then reboot and leave Windows at the sign-in screen. From a second device, confirm the station reconnects, submit another test job and verify physical output and one completion per job. The server and network must be reachable before sign-in. Test each driver. On AC power an enabled service requests protection against idle sleep. Sleep, hibernation, lid-close policies, updates and power loss can still interrupt printing.
+
+### Update a Windows station
+
+On Windows 10 or 11 x64, click the version beside the language and theme buttons. Wait for the check, compare the current and offered versions, then choose **Update and restart**. Save or discard edits first. The dialog shows the compressed download size, installer size, progress and transfer rate. You can cancel until installation starts. A station with an active print waits for a safe opportunity or asks you to retry.
+
+The client checks the signed manifest against its server and download domain. An embedded helper runs MyGo Updater in a temporary directory. MyGo checks the archive signature, then the controller verifies the extracted executable before requesting administrator approval for a machine installation. Windows stops and removes the owned service, replaces the executable and recreates the automatic service if enabled. The tray restarts under the original user. A locked old image under Program Files may remain until reboot. The update keeps the database, pairing, pause state, print history and Windows print queue. Other headless stations and other users' downloads stay separate.
+
+For a client without the version button, finish current jobs, quit the tray and open the first signed installer manually. Replace older downloaded copies so launching one later cannot reinstall an old service. A development build cannot use the production feed.
+
+### Publish Windows updates
+
+1. Create a dedicated Cloudflare R2 bucket for public Windows downloads. Keep print documents and credentials in private storage. Connect a public custom HTTPS domain, for example `https://downloads.example.org`. Make `/windows/v*/` eligible for caching with the origin TTL. Bypass cache for `/windows/update-windows-amd64.json`. The domain must serve the files directly without redirects or interactive challenges.
+2. From `apps/native`, run `go tool mygo keygen` once on a trusted machine. Back up the generated Ed25519 key pair privately. Keep the same key, public download domain and server origin for future versions. A key or domain change requires a migration for existing installations.
+3. Set the following repository values in **Settings → Secrets and variables → Actions**. Limit the R2 token to object read and write on this bucket. Restrict release tag creation to trusted maintainers.
+
+| Kind | Name | Value |
+| --- | --- | --- |
+| Variable | `X_PRINTER_URL` | Public server origin matching `APP_URL` |
+| Variable | `X_PRINTER_UPDATE_URL` | Public R2 HTTPS origin without a path |
+| Variable | `X_PRINTER_UPDATE_PUBLIC_KEY` | Base64 contents of `mygo-update.pub` |
+| Variable | `R2_ACCOUNT_ID` | Cloudflare account ID |
+| Variable | `R2_BUCKET` | Dedicated public bucket name |
+| Secret | `MYGO_UPDATER_PRIVATE_KEY` | Base64 contents of `mygo-update.key` |
+| Secret | `R2_ACCESS_KEY_ID` | R2 S3 access key ID |
+| Secret | `R2_SECRET_ACCESS_KEY` | R2 S3 secret access key |
+
+Push a stable tag such as `win-v1.2.0`. The **Windows x86_64** workflow queues releases, signs the build, uploads `windows/v1.2.0/x-printer.exe` and `windows/v1.2.0/x-printer.tar.gz`, verifies both through the public domain and conditionally advances `windows/update-windows-amd64.json`. Read the manifest's `installer` field for the current standalone download URL. An older tag cannot republish its files or roll back the feed.
+
+R2 keeps only the latest published Windows release. After the public manifest matches the uploaded file, the workflow deletes older installers and archives. It skips unrelated keys and higher versions. The bucket token needs list, read, write and delete access. If cleanup fails, rerun the same release with identical packages. Failed uploads can leave staging files for a retry. The workflow skips GitHub artifact uploads. To revert a change, publish a fixed build under a higher version.
+
+Package responses request five minutes of shared caching. An edge may still serve a deleted object until its cache expires. Purge the old URLs if they must disappear immediately, especially for older long-lived cache entries. A client that waited too long before starting a download can use **Retry** to check for the new release.
+
+The signing key authenticates updates inside X Printer. Windows Authenticode signing for the first download is a separate step. For manual distribution verify the installer SHA-256 against the digest in the trusted release workflow log. Keep the private key and R2 credentials out of client configuration and the public bucket.
 
 ### Manage a device
 

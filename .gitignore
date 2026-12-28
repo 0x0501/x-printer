@@ -2,6 +2,7 @@ node_modules/
 dist/
 apps/native/*.syso
 apps/native/.mygo/
+mygo-update*.key
 apps/edge/.wrangler/
 apps/edge/.env.*
 apps/edge/.dev.vars*

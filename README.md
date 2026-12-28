@@ -315,7 +315,23 @@ $env:X_PRINTER_URL = "https://print.example.org"
 bun run native:build
 ```
 
-The equivalent Go command is `go run -mod=readonly ./cmd/build` in `apps/native` with the same environment variable. For GitHub Actions, set `X_PRINTER_URL` under **Settings → Secrets and variables → Actions → Variables** before pushing a `win-v*` tag. A Windows release fails if the variable is missing. Ordinary CI checks do not need a server URL.
+The equivalent Go command is `go run -mod=readonly ./cmd/build` in `apps/native` with the same environment variable. Add `-out dist/preview` to keep the existing binary. Untagged builds show `v0.0.0-dev` and have no update feed. For release builds, [configure the R2 domain and signing key](deploy/README.md#publish-windows-updates) before pushing a stable `win-vMAJOR.MINOR.PATCH` tag. Ordinary CI checks use disposable keys and a local HTTP server.
+
+To preview the native updater on Windows, run `bun run --cwd apps/native preview:updater` from the repository root. The window simulates a check for v1.2.1. Choose **Update and restart** to watch the transfer, verification, print wait and installation. Click **v1.2.0** to replay, or use the footer to preview an error or an up-to-date result. This separate build uses temporary preferences, leaves the printer and service alone and downloads no update.
+
+To exercise the live installer on Windows x64, run the following in PowerShell from `apps/native`. The foreground case works as a standard user. The other cases require an elevated terminal and a working Print Spooler.
+
+```powershell
+$env:CGO_ENABLED = "0"
+foreach ($mode in "foreground", "service", "download", "disabled") {
+  $env:X_PRINTER_TEST_UPDATE = $mode
+  go test -mod=readonly -run '^TestWindowsOnlineUpdate$' -count=1 -timeout 6m -v ./cmd/build
+  if ($LASTEXITCODE) { throw "Online update failed in $mode" }
+}
+Remove-Item Env:X_PRINTER_TEST_UPDATE
+```
+
+The test builds v1.2.0 and v1.2.1 with a disposable key, serves the signed release over loopback HTTP and operates the native update dialog through MyGo Automation. It checks the restarted tray, executable hash, saved pairing, history, PDF output and one completion per job. The foreground case rejects a damaged archive and waits for an active print. The service case locks the installed file to check recovery, then retries. The download case updates both running and installed copies. The disabled case upgrades a different v1.1.9 installation and leaves background printing off. Each machine test uses a unique `XPrinterTest-*` installation and cleans it up. These tests use the PDF simulator and need no R2 credentials.
 
 The executable embeds the server origin. The release UI shows **Device name** and **Device token**. Runtime environment variables and saved settings cannot change the server. Changing the origin requires a new build and a new pairing. Never include a device key in the build.
 
@@ -374,6 +390,6 @@ Branch pushes (including `main`), pull requests, manual runs and unrelated tags 
 | Component | Example commands | Output |
 | --- | --- | --- |
 | Web server | `git tag web-v1.0.0` then `git push origin web-v1.0.0` | GHCR image tagged `v1.0.0` and the full commit SHA. After both pushes succeed, `latest` points to the same image. |
-| Windows x64 | `git tag win-v1.0.0` then `git push origin win-v1.0.0` | `x-printer.exe` under **Actions → Windows x86_64 → Artifacts** for that run. Set [`X_PRINTER_URL`](#build-windows-x64) first. |
+| Windows x64 | `git tag win-v1.2.0` then `git push origin win-v1.2.0` | [Latest installer, signed update and manifest in R2](deploy/README.md#publish-windows-updates). Use the manifest's `installer` URL for standalone downloads. |
 
 Web releases run one at a time. `latest` follows the last successful publication, including a prerelease or a rerun of an older Web release. Pin a version or commit SHA to keep a deployment on a specific build.

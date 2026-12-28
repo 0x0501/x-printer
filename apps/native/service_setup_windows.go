@@ -24,7 +24,7 @@ type serviceSetup struct {
 	simulated                     bool
 }
 
-func newServiceSetup(simulated bool) (serviceSetup, error) {
+func (setup serviceSetup) withPaths() (serviceSetup, error) {
 	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
 		return serviceSetup{}, err
@@ -32,12 +32,6 @@ func newServiceSetup(simulated bool) (serviceSetup, error) {
 	data, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	if err != nil {
 		return serviceSetup{}, err
-	}
-	setup := serviceSetup{name: "XPrinter", title: appName, simulated: simulated}
-	if simulated {
-		setup.name, setup.title = "XPrinterSimulator", appName+" Simulator"
-	} else if releaseOrigin == "" {
-		setup.name, setup.title = "XPrinterDev", appName+" Dev"
 	}
 	setup.target = filepath.Join(programs, setup.title, "x-printer.exe")
 	setup.database = filepath.Join(data, setup.name, stationDatabase)
@@ -242,7 +236,7 @@ func (setup serviceSetup) administer(program, action, user string) (result error
 		if err := waitService(service, svc.Stopped); err != nil {
 			return err
 		}
-		if action == "--install-service" && state.State == svc.Running {
+		if (action == "--install-service" || action == "--remove-service") && state.State == svc.Running {
 			defer func() {
 				if result != nil {
 					_ = service.Start()

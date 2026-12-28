@@ -6,6 +6,7 @@
     "dev": "bun run resources && CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false -tags=simulator\" X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go tool mygo dev",
     "dev:system": "bun run resources && CGO_ENABLED=0 GOFLAGS=\"$GOFLAGS -buildvcs=false\" X_PRINTER_DB=.mygo/station.sqlite3 go tool mygo dev",
     "start": "bun run resources && go run -mod=readonly .",
+    "preview:updater": "bun run resources && CGO_ENABLED=0 go run -mod=readonly -tags updater_preview,mygo_noinspector .",
     "simulate": "bun run resources && CGO_ENABLED=0 X_PRINTER_DB=.mygo/simulator/queue.sqlite3 go run -mod=readonly -tags simulator . --simulate",
     "build": "go run -mod=readonly ./cmd/build",
     "test": "go test -mod=readonly ./..."

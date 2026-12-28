@@ -88,7 +88,6 @@ type printService struct {
 func (service printService) run(ctx context.Context, ready func()) error {
 	timer := time.NewTicker(time.Second)
 	defer timer.Stop()
-	ready()
 	for {
 		_, err := os.Stat(service.path)
 		if err == nil {
@@ -96,6 +95,12 @@ func (service printService) run(ctx context.Context, ready func()) error {
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
+		}
+		// On first install the controller migrates the database only after
+		// SCM reports Running. An upgrade already has a database.
+		if ready != nil {
+			ready()
+			ready = nil
 		}
 		select {
 		case <-timer.C:
@@ -150,6 +155,10 @@ func (service printService) run(ctx context.Context, ready func()) error {
 		if time.Since(published) > 4*time.Second {
 			if err := local.publish(worker.snapshot()); err != nil {
 				return err
+			}
+			if ready != nil {
+				ready()
+				ready = nil
 			}
 			published = time.Now()
 		}

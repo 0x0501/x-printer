@@ -143,6 +143,16 @@ func TestInstalledSimulatorService(test *testing.T) {
 	if !sameExecutable(updated, setup.target) {
 		test.Fatal("hot reload did not replace the installed service executable")
 	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := setup.upgrade(program, user.User.Sid.String(), true); err != nil {
+		test.Fatal(err)
+	}
+	if _, running, err := setup.inspect(); err != nil || !running || !sameExecutable(program, setup.target) {
+		test.Fatalf("upgrade did not restore the automatic service: %v", err)
+	}
 	controller, err = setup.openController("")
 	if err != nil {
 		test.Fatal(err)
@@ -317,6 +327,9 @@ func TestServiceAppName(test *testing.T) {
 	}
 	program, err := os.Executable()
 	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := programVersion(program); err != nil {
 		test.Fatal(err)
 	}
 	size, err := windows.GetFileVersionInfoSize(program, nil)
@@ -563,5 +576,35 @@ func TestServiceWaitsForFirstProfile(test *testing.T) {
 	_, statErr := os.Stat(path)
 	if err != nil || !os.IsNotExist(statErr) {
 		test.Fatalf("service should wait for the controller's migration: %v", err)
+	}
+}
+
+func TestServiceReadyRequiresWorkingStation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), stationDatabase)
+	local, err := openStationStore(path, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.close()
+	if _, err := local.db.Exec("INSERT INTO profile(singleton, encrypted) VALUES(1, x'00')"); err != nil {
+		t.Fatal(err)
+	}
+	service := printService{path: path, backend: func(*store) (printBackend, error) { return &testPrinter{}, nil }}
+	ready := false
+	if err := service.run(t.Context(), func() { ready = true }); err == nil || ready {
+		t.Fatalf("service accepted an unreadable profile: ready=%t err=%v", ready, err)
+	}
+	if err := local.save(config{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err = service.run(ctx, func() {
+		_, readErr := local.serviceStatus()
+		ready = readErr == nil
+		cancel()
+	})
+	if err != nil || !ready {
+		t.Fatalf("station did not publish before reporting Running: ready=%t err=%v", ready, err)
 	}
 }

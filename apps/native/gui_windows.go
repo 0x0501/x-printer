@@ -40,6 +40,7 @@ type panel struct {
 	tokenVisible        *ui.Signal[bool]
 	formError           *ui.Signal[string]
 	quitting            bool
+	updates             *updateDialog
 }
 
 type action int
@@ -145,7 +146,7 @@ func (app *panel) canTogglePrinting() bool {
 }
 
 func (app *panel) send(command action) {
-	if app.changing != nil && app.changing.Peek() {
+	if app.changing != nil && app.changing.Peek() || app.updates != nil && app.updates.locked() {
 		return
 	}
 	next := *app.profile.Peek()
@@ -224,7 +225,7 @@ func (app *panel) toggleMaximize() {
 	app.syncMaximized()
 }
 
-func (app *panel) init() {
+func (app *panel) createWindow(title string, view func()) {
 	profile := app.profile.Peek()
 	app.autoStart = ui.NewSignal(app.installOnOpen || app.control != nil && app.control.active)
 	app.changing = ui.NewSignal(false)
@@ -256,10 +257,10 @@ func (app *panel) init() {
 		log.Printf("Using system font: %v", err)
 	}
 	app.window = mygo.NewWindow(mygo.WindowOptions{
-		Title: appName, Width: 808, Height: 624, MinWidth: 640, MinHeight: 420,
+		Title: title, Width: 808, Height: 624, MinWidth: 640, MinHeight: 420,
 		Frameless: true, Hidden: app.background && profile.validate() == nil,
 		BackgroundColor: "light-dark(#ffffff, #111111)",
-		Content:         ui.View(app.view),
+		Content:         ui.View(view),
 	})
 	app.syncMaximized()
 	app.window.OnMaximize(app.syncMaximized)
@@ -268,13 +269,29 @@ func (app *panel) init() {
 	app.window.OnHide(func() { app.tokenVisible.Set(false) })
 	app.window.OnMinimize(func() { app.tokenVisible.Set(false) })
 	bindWindowIcons(app.window)
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { app.quitting = true })
+}
+
+func (app *panel) init() {
+	app.createWindow(appName, app.view)
+	mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
+		if u := app.updates; u != nil {
+			if u.phase.Peek() == installingUpdate && relaunchProgram == "" && !event.SessionEnding {
+				event.PreventDefault()
+				return
+			}
+			if u.cancel != nil {
+				u.cancel()
+			}
+		}
+		app.quitting = true
+	})
 	app.window.OnClose(func(event *mygo.CloseEvent) {
 		if !app.quitting {
 			event.PreventDefault()
 			app.window.Hide()
 		}
 	})
+	var err error
 	app.tray, err = mygo.NewTray(mygo.TrayOptions{Icon: trayIcon(), ToolTip: appName})
 	if err != nil {
 		log.Fatal(err)
@@ -330,6 +347,9 @@ func (app *panel) run(profile config) error {
 	mygo.App.SetName(appName)
 	mygo.App.WhenReady(app.init)
 	err = mygo.App.Run()
+	if app.updates != nil && app.updates.done != nil {
+		<-app.updates.done
+	}
 	if app.setupDone != nil {
 		<-app.setupDone
 	}

@@ -11,10 +11,10 @@ import (
 )
 
 func (app *panel) view() {
-	ui.DynamicOn(func() string { return app.preferences.Get().Language }, func(string) { app.layout() })
+	ui.DynamicOn(func() string { return app.preferences.Get().Language }, func(string) { app.layout(app.footer) })
 }
 
-func (app *panel) layout() {
+func (app *panel) layout(footer func()) {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Font("Geist"), style.Background(controls.Paper)).Children(func() {
 		app.titleBar()
 		controls.Divider()
@@ -25,7 +25,7 @@ func (app *panel) layout() {
 			})
 		})
 		controls.Divider()
-		app.footer()
+		footer()
 	})
 }
 

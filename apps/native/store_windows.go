@@ -18,7 +18,27 @@ import (
 type store struct {
 	db      *sql.DB
 	lock    *os.File
+	jobLock string
 	machine bool
+}
+
+// Byte zero is the station's single-instance lock. Each claim holds a shared
+// lock on byte one through delivery. The updater needs byte one exclusively,
+// including when a separate Windows service owns the worker.
+func (local *store) lockJobs(updating bool) (*os.File, error) {
+	file, err := os.OpenFile(local.jobLock, os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if updating {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
+	if err := windows.LockFileEx(windows.Handle(file.Fd()), flags, 0, 1, 0, &windows.Overlapped{Offset: 1}); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 func exclusive(path string) (*os.File, error) {
@@ -55,7 +75,7 @@ func openStationStore(path string, machine, controller bool) (*store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	local := &store{db: db, lock: lock, machine: machine}
+	local := &store{db: db, lock: lock, machine: machine, jobLock: path + ".lock"}
 	_, err = db.Exec(`BEGIN IMMEDIATE;
 	CREATE TABLE IF NOT EXISTS profile(
 		singleton INTEGER PRIMARY KEY CHECK(singleton = 1), encrypted BLOB NOT NULL

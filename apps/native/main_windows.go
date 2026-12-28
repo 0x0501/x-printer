@@ -11,12 +11,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"x-printer/assets"
 	"x-printer/internal/origin"
-
-	"golang.org/x/sys/windows"
 )
 
 const appName = assets.AppName
@@ -25,16 +24,7 @@ const stationDatabase = "station.sqlite3"
 
 var createSimulator func(string, string) (printBackend, error)
 var releaseOrigin string
-
-func main() {
-	if err := run(os.Args[1:]); err != nil {
-		log.Print(err)
-		if len(os.Args) == 1 {
-			windows.MessageBox(0, windows.StringToUTF16Ptr(err.Error()), windows.StringToUTF16Ptr(appName), windows.MB_ICONERROR)
-		}
-		os.Exit(1)
-	}
-}
+var relaunchProgram string
 
 func fromEnvironment() config {
 	address := releaseOrigin
@@ -81,6 +71,20 @@ func run(args []string) error {
 	}
 	if len(args) == 1 && args[0] == "--service" {
 		return setup.serve()
+	}
+	if len(args) == 2 && args[0] == "--after-update" {
+		pid, err := strconv.Atoi(args[1])
+		if err != nil || pid <= 0 {
+			return errors.New("invalid update process")
+		}
+		backup := previousProgram(program, pid)
+		if _, err := programVersion(backup); err == nil {
+			_ = retryAfterStop(func() error { return os.Remove(backup) })
+		}
+		args = nil
+	}
+	if len(args) == 2 && (args[0] == "--upgrade-service" || args[0] == "--upgrade-installed") {
+		return setup.upgrade(program, args[1], args[0] == "--upgrade-service")
 	}
 	if len(args) == 2 && slices.Contains([]string{"--install-service", "--remove-service", "--uninstall-service"}, args[0]) {
 		return setup.administer(program, args[0], args[1])
@@ -188,6 +192,11 @@ func run(args []string) error {
 			control.legacy = filepath.Join(root, "bin", "x-printer.exe")
 		}
 		app.control = control
+		defer func() {
+			if app.updates != nil && app.updates.guard != nil {
+				app.updates.guard.Close()
+			}
+		}()
 		defer control.stop()
 		enabled, err := local.backgroundEnabled()
 		if err != nil {

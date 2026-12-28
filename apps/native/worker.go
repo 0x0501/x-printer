@@ -696,7 +696,17 @@ func (station *station) process(ctx context.Context, server *api, profile config
 					return time.Now().Before(retryAt[device.Name])
 				})
 			}
-			item, err := station.nextJob(ctx, server, devices, busy)
+			guard, err := station.local.lockJobs(false)
+			if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+				continue
+			}
+			var item *job
+			if err == nil {
+				item, err = station.nextJob(ctx, server, devices, busy)
+				if item == nil || err != nil {
+					guard.Close()
+				}
+			}
 			if err != nil {
 				failures++
 				next = time.Now().Add(backoff(failures, err))
@@ -716,6 +726,7 @@ func (station *station) process(ctx context.Context, server *api, profile config
 			}
 			busy[item.Printer] = true
 			workers.Go(func() {
+				defer guard.Close()
 				defer func() {
 					if failure := recover(); failure != nil {
 						server.note("panic", item.ID, nil)

@@ -90,5 +90,6 @@ func (app *panel) preferenceControls() {
 			next.Theme = themes[next.Theme].next
 			app.savePreferences(next)
 		})
+		app.versionControl()
 	})
 }

@@ -9,12 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strings"
+	"path/filepath"
 	"time"
 
 	"x-printer/assets"
-	"x-printer/internal/origin"
 	"x-printer/internal/pdfium"
+	"x-printer/internal/release"
 
 	"github.com/tc-hib/winres"
 	"github.com/tc-hib/winres/version"
@@ -47,7 +47,7 @@ func pdfiumArchive() ([]byte, error) {
 	return data, os.WriteFile(cache, data, 0644)
 }
 
-func writeResources() error {
+func writeResources(config buildConfig, output string) error {
 	file, err := os.Open("assets/app-icon.ico")
 	if err != nil {
 		return err
@@ -68,6 +68,15 @@ func writeResources() error {
 	if err := resources.Set(winres.RT_RCDATA, winres.ID(pdfium.ResourceID), 0, archive); err != nil {
 		return err
 	}
+	if config.version != "" {
+		helper, err := config.updater()
+		if err != nil {
+			return err
+		}
+		if err := resources.Set(winres.RT_RCDATA, winres.ID(release.HelperResource), 0, helper); err != nil {
+			return err
+		}
+	}
 	var info version.Info
 	for field, value := range map[string]string{
 		version.FileDescription:  assets.AppName,
@@ -79,8 +88,8 @@ func writeResources() error {
 			return err
 		}
 	}
-	release, tagged := strings.CutPrefix(os.Getenv("GITHUB_REF"), "refs/tags/win-v")
-	if !tagged || release == "" {
+	release := config.version
+	if release == "" {
 		release = "0.0.0.0"
 	}
 	info.SetFileVersion(release)
@@ -90,7 +99,7 @@ func writeResources() error {
 	if err := resources.WriteObject(&object, winres.ArchAMD64); err != nil {
 		return err
 	}
-	return os.WriteFile("printer_windows_amd64.syso", object.Bytes(), 0644)
+	return os.WriteFile(output, object.Bytes(), 0644)
 }
 
 func run(args ...string) {
@@ -104,17 +113,29 @@ func run(args ...string) {
 
 func main() {
 	resourcesOnly := flag.Bool("resources", false, "generate only the Windows application resources")
+	output := flag.String("out", "dist", "directory for the Windows release")
 	flag.Parse()
-	if err := writeResources(); err != nil {
+	var config buildConfig
+	if !*resourcesOnly {
+		var err error
+		config, err = configuration()
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	private := os.Getenv("MYGO_UPDATER_PRIVATE_KEY")
+	os.Unsetenv("MYGO_UPDATER_PRIVATE_KEY")
+	if err := writeResources(config, "printer_windows_amd64.syso"); err != nil {
 		log.Fatal(err)
 	}
 	if *resourcesOnly {
 		return
 	}
-	server, err := origin.Parse(os.Getenv("X_PRINTER_URL"))
-	if err != nil {
-		log.Fatalf("Set X_PRINTER_URL before building X Printer (for example https://print.example.org): %v", err)
-	}
 	run("build", "-mod=readonly", "-trimpath", "-tags", "mygo_noinspector",
-		"-ldflags=-H windowsgui -s -w -X main.releaseOrigin="+server.String(), "-o", "dist/x-printer.exe", ".")
+		"-ldflags="+config.flags(false), "-o", filepath.Join(*output, release.Program), ".")
+	if config.version != "" {
+		if err := config.publishFiles(*output, private); err != nil {
+			log.Fatal(err)
+		}
+	}
 }
