@@ -99,7 +99,14 @@ func (app *panel) updatePrinters(items []printer) {
 		initial.Printers = []string{items[0].Name}
 		app.profile.Set(&initial)
 	}
-	app.devices.Set(items)
+	rows := slices.Clone(items)
+	for i, item := range rows {
+		rows[i].Windows = nil
+		if item.Fault == "" {
+			rows[i].Fault = app.state.Peek().Connection.faults[item.Name]
+		}
+	}
+	app.devices.Set(rows)
 }
 
 func (app *panel) hasEdits() bool {
@@ -302,9 +309,9 @@ func (app *panel) init() {
 			case <-app.station.changed:
 				mygo.RunOnMain(func() {
 					snapshot := app.station.snapshot()
+					app.state.Set(&snapshot)
 					app.updatePrinters(snapshot.Printers)
 					app.records.Set(snapshot.History)
-					app.state.Set(&snapshot)
 				})
 			}
 		}

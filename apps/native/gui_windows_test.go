@@ -51,6 +51,7 @@ func TestPrintingStatusAndTray(test *testing.T) {
 		{"paused without printers", connection{state: connected}, false, "Connected to server", "", "Resume printing"},
 		{"paused", connection{state: connected, printers: 1}, false, "Connected to server", "", "Resume printing"},
 		{"ready", connection{state: connected, printers: 1}, true, "Connected printers", "", "Pause printing"},
+		{"fault", connection{state: connected, printers: 2, faults: map[string]string{"Office": "attention"}}, true, "Connected · Printer fault", "", "Pause printing"},
 	} {
 		test.Run(item.name, func(test *testing.T) {
 			profile := testProfile()
@@ -148,6 +149,24 @@ func TestConnectionPopover(test *testing.T) {
 	visible("Device authorization failed", true)
 	app.state.Set(&status{Connection: connection{state: connected, printers: 1}})
 	visible("Dismiss", false)
+}
+
+func TestPrinterFaultRecovery(t *testing.T) {
+	app := testPanel(&station{}, testProfile())
+	app.devices = ui.NewSignalFunc([]printer(nil), slices.Equal[[]printer])
+	app.selected = map[string]*ui.Signal[bool]{}
+	rows := []printer{{Name: "Office", Windows: &windowsState{}}, {Name: "Backup", Fault: "paper_out"}}
+	app.state.Set(&status{Connection: connection{state: connected, printers: 1, faults: map[string]string{"Office": "attention"}}})
+	app.updatePrinters(rows)
+	if app.currentIssue().title != "Printer fault" || app.devices.Peek()[0].Fault != "attention" ||
+		app.devices.Peek()[1].Fault != "paper_out" || rows[0].Fault != "" {
+		t.Fatal("queue fault did not reach the right printer")
+	}
+	app.state.Set(&status{Connection: connection{state: connected, printers: 1}})
+	app.updatePrinters(rows)
+	if app.currentIssue().title != "" || app.devices.Peek()[0].Fault != "" || app.devices.Peek()[1].Fault != "paper_out" {
+		t.Fatal("stale warning after queue recovery")
+	}
 }
 
 func TestInitialPrinterSelection(test *testing.T) {

@@ -68,6 +68,8 @@ export function explain(error: unknown) {
         return m.file_missing()
       case "stale_device":
         return m.stale_device()
+      case "queue_changed":
+        return m.queue_changed()
       case "missing":
         return m.no_job()
       case "code_missing":

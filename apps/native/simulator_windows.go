@@ -94,7 +94,7 @@ func (sim *simulator) discover(ctx context.Context) ([]printer, error) {
 		return nil, errors.New("expected a single simulated printer")
 	}
 	queue := queues[0]
-	return []printer{{queue.Name, queue.Caps.Color, queue.Caps.Duplex, sim.fault}}, nil
+	return []printer{{Name: queue.Name, Color: queue.Caps.Color, Duplex: queue.Caps.Duplex, Fault: sim.fault}}, nil
 }
 
 func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan goprint.Settings, run *execution) error {

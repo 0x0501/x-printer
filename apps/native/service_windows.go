@@ -17,13 +17,14 @@ import (
 type serviceSnapshot struct {
 	State                       connectionState
 	Count                       int
+	Faults                      map[string]string
 	Hint, Activity, Job, Detail string
 	status
 }
 
 func (local *store) publish(info status) error {
 	snapshot := serviceSnapshot{
-		State: info.Connection.state, Count: info.Connection.printers, Hint: info.Connection.hint,
+		State: info.Connection.state, Count: info.Connection.printers, Hint: info.Connection.hint, Faults: info.Connection.faults,
 		Activity: info.Activity.key, Job: info.Activity.job, Detail: info.Activity.detail,
 		status: info,
 	}
@@ -50,7 +51,7 @@ func (local *store) serviceStatus() (status, error) {
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return status{}, err
 	}
-	snapshot.Connection = connection{state: snapshot.State, printers: snapshot.Count, hint: snapshot.Hint}
+	snapshot.Connection = connection{state: snapshot.State, printers: snapshot.Count, hint: snapshot.Hint, faults: snapshot.Faults}
 	snapshot.status.Activity = notice{key: snapshot.Activity, job: snapshot.Job, detail: snapshot.Detail}
 	return snapshot.status, nil
 }

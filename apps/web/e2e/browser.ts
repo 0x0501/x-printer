@@ -1209,6 +1209,154 @@ async function submitDevice(id: string) {
   browser("wait", stationRow(id))
 }
 
+async function checkWindowsQueue(adminStatus: (path: string, data: object) => number) {
+  const deviceId = stationId(east)
+  const [{ id: printerId }] = await database`SELECT id FROM printers WHERE device_id=${deviceId}`
+  const access = crypto.randomUUID()
+  const job = "AAAABBBBCCCCDDDD"
+  const ref = "e".repeat(32)
+  const input = { deviceId, printerId, version: 1, ref, previousId: null }
+  const remove = (values: object) => adminStatus("/remove-job", values)
+  const again = async () => {
+    const [last] = await database`SELECT removal->>'id' AS id FROM printers WHERE id=${printerId}`
+    return remove({ ...input, previousId: last.id })
+  }
+  await database`INSERT INTO access_codes(id,name,enabled,starts_at) VALUES(${access},'Windows',true,now())`
+  await database`INSERT INTO print_jobs(id,access,submission,object_key,sha256,settings,pages,state,attempt,device_id,printer,target,destination,client)
+    VALUES (${job},${access},${crypto.randomUUID()},'test','test','{}',2,'failed',1,${deviceId},${simulatorName},${printerId},'East desk','{}')`
+  const report = async (token = ref, removalResult?: object, status = 0x2012, enabled = true) => {
+    const windows = {
+      status: 0x100000,
+      attributes: 0x80,
+      blocker: { id: 4, status, printed: 1, job, ref: token }
+    }
+    const response = await device("heartbeat", {
+      deviceId: east,
+      enabled,
+      printers: [{ ...drivers(false)[0], fault: "attention", windows }],
+      removalResult
+    })
+    assert(response.ok)
+    return response.json()
+  }
+  assert.equal(remove(input), 409)
+  await report()
+  await report()
+  const logs =
+    await database`SELECT detail FROM device_diagnostics WHERE device_id=${deviceId} AND code='printer_status' AND job=${job}`
+  assert.equal(logs.length, 1)
+  assert.match(logs[0].detail, /printer=0x100000 .*USER_INTERVENTION Windows job 4 status=0x2012/)
+  const unrelated = await device("heartbeat", {
+    deviceId: east,
+    enabled: true,
+    printers: [
+      {
+        ...drivers(false)[0],
+        fault: "attention",
+        windows: { status: 0, attributes: 0, blocker: { id: 5, status: 1, printed: 0 } }
+      }
+    ]
+  })
+  assert(unrelated.ok)
+  const [otherJob] = await database`SELECT job FROM device_diagnostics WHERE device_id=${deviceId}
+    AND code='printer_status' AND detail LIKE '%Windows job 5 %'`
+  assert.equal(otherJob.job, null)
+  assert.equal(remove(input), 409)
+  await report()
+  assert.equal(remove({ ...input, ref: "f".repeat(32) }), 409)
+  assert.equal(remove({ ...input, deviceId: stationId(west) }), 409)
+  assert.equal(remove({ ...input, version: 2 }), 409)
+  await report(ref, undefined, 16)
+  assert.equal(remove(input), 409)
+  await report(ref, undefined, 0x2012, false)
+  assert.equal(remove(input), 409)
+  await report()
+  await database`UPDATE printers SET seen=now()-interval '31 seconds' WHERE id=${printerId}`
+  assert.equal(remove(input), 409)
+  await report()
+  await text(en.fault_attention)
+  stationAction(east, en.windows_queue)
+  await text(job)
+  click(en.queue_remove)
+  await text(en.queue_warning)
+  await report(ref, undefined, 16)
+  await text(en.queue_unavailable)
+  await report()
+  await text(en.queue_allowed)
+  click(en.queue_remove)
+  await text(en.queue_warning)
+  checkLayout("windows-removal")
+  browser("set", "viewport", "360", "780")
+  checkLayout("windows-removal-mobile")
+  click(en.queue_confirm)
+  await text(en.removal_pending)
+  assert.equal(remove(input), 409)
+  assert.equal((await (await publish(west, true)).json()).remove, undefined)
+  const { remove: cmd } = await report()
+  assert.deepEqual(cmd, { id: cmd.id, printer: simulatorName, ref, ttlMs: 15000 })
+  assert.equal((await report()).remove, undefined)
+  assert.equal(remove(input), 409)
+  await report(ref, { id: crypto.randomUUID(), state: "accepted" })
+  const [inFlight] = await database`SELECT removal->>'state' AS state FROM printers WHERE id=${printerId}`
+  assert.equal(inFlight.state, "sent")
+  await report(ref, { id: cmd.id, state: "failed", error: 5 })
+  await text("Win32 5")
+  assert.equal(remove(input), 409)
+  assert.equal(await again(), 200)
+  assert.equal((await report("a".repeat(32))).remove, undefined)
+  await report()
+  assert.equal(await again(), 200)
+  assert.equal((await report(ref, undefined, 2)).remove, undefined)
+  await report()
+  assert.equal(await again(), 200)
+  await database`UPDATE print_jobs SET state='printing' WHERE id=${job}`
+  assert.equal((await report()).remove, undefined)
+  assert.equal(await again(), 409)
+  await database`UPDATE print_jobs SET state='failed' WHERE id=${job}`
+  const expire = () =>
+    database`UPDATE printers SET removal=jsonb_set(removal,'{requestedAt}',to_jsonb((removal->>'requestedAt')::bigint-60000)) WHERE id=${printerId}`
+  assert.equal(await again(), 200)
+  await expire()
+  assert.equal((await report()).remove, undefined)
+  const [expired] = await database`SELECT removal->>'state' AS state FROM printers WHERE id=${printerId}`
+  assert.equal(expired.state, "expired")
+  assert.equal(await again(), 200)
+  await database`UPDATE printers SET removal=jsonb_set(removal,'{requestedAt}',to_jsonb((removal->>'requestedAt')::bigint-33000)) WHERE id=${printerId}`
+  const late = (await report()).remove
+  assert(late.ttlMs > 0 && late.ttlMs <= 12000)
+  await expire()
+  assert.equal((await report(ref, { id: late.id, state: "accepted" })).remove, undefined)
+  const [unknown] = await database`SELECT removal->>'state' AS state FROM printers WHERE id=${printerId}`
+  assert.equal(unknown.state, "unknown")
+  assert.equal(await again(), 200)
+  const retry = (await report()).remove
+  assert.notEqual(retry.id, cmd.id)
+  assert(
+    (
+      await device("heartbeat", {
+        deviceId: east,
+        enabled: true,
+        printers: drivers(false),
+        removalResult: { id: retry.id, state: "accepted" }
+      })
+    ).ok
+  )
+  await text(en.removal_accepted)
+  assert.equal(remove(input), 409)
+  const [final] =
+    await database`SELECT j.state, p.ready, p.windows FROM print_jobs j JOIN printers p ON j.target=p.id WHERE j.id=${job}`
+  assert.deepEqual(final, { state: "failed", ready: true, windows: null })
+  const audit = await database`SELECT detail FROM device_diagnostics WHERE device_id=${deviceId}
+    AND job=${job} AND code='queue_removal' ORDER BY received_at, occurred_at`
+  assert.deepEqual(
+    audit.filter(row => row.detail.includes(late.id)).map(row => row.detail.split(" · ").at(-2)),
+    ["pending", "sent", "unknown"]
+  )
+  browser("press", "Escape")
+  browser("set", "viewport", "1280", "800")
+  console.log("PASS Windows fault diagnostics, scoped queue removal, stale work, failure, recovery and no reprint")
+}
+
 async function checkDeviceAccess() {
   section("printers")
   await text(en.no_stations)
@@ -1315,6 +1463,7 @@ async function checkDeviceAccess() {
   )
   await text(en.fault_paper_out)
   assert((await publish(east, false)).ok)
+  if (devicesOnly) await checkWindowsQueue(adminStatus)
   console.log("PASS diagnostic redaction, device binding, replay, IP and MAC search and paper-out visibility")
   const plain = await fetch(`${origin}/api/device/ws`, { headers: { Authorization: `Bearer ${initial}` } })
   assert.equal(plain.status, 400)

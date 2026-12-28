@@ -11,13 +11,15 @@ import { Diagnostics } from "@/features/admin/diagnostics"
 import { JobList, PrintHistory } from "@/features/admin/jobs"
 import type { RowAction } from "@/features/admin/row-actions"
 import { AdminSidebar, sections, type Section } from "@/features/admin/sidebar"
-import { StationForm, Stations, type StationEdit } from "@/features/admin/stations"
+import { StationForm, Stations, type StationEdit, type WindowsEdit } from "@/features/admin/stations"
+import { WindowsQueueDialog } from "@/features/admin/windows-queue"
 import { Storage } from "@/features/admin/storage"
 import { explain, post } from "@/lib/api"
 import { m } from "@/paraglide/messages.js"
 
 type Edit =
   | StationEdit
+  | WindowsEdit
   | KeyEdit
   | { kind: "code"; code: Code | null }
   | { kind: "delete-code"; code: Code }
@@ -96,6 +98,7 @@ export default function AdminDashboard({
   }
   const { codes, printers, stations, jobs } = data
   const printerById = new Map(printers.map(printer => [printer.id, printer]))
+  const queuePrinter = editing?.kind === "windows" ? printerById.get(editing.printerId) : undefined
   return (
     <div className="admin">
       <AdminSidebar signOut={() => logout().catch(setError)} />
@@ -230,6 +233,16 @@ export default function AdminDashboard({
             </>
           )}
           {editing?.kind === "station" && <StationForm edit={editing} close={close} refresh={refresh} />}
+          {editing?.kind === "windows" && (
+            <WindowsQueueDialog
+              key={JSON.stringify([editing.printerId, queuePrinter?.windows?.blocker, queuePrinter?.removal?.id])}
+              edit={editing}
+              printer={queuePrinter}
+              station={stations.find(station => station.id === editing.station.id)}
+              close={close}
+              refresh={refresh}
+            />
+          )}
           {editing?.kind === "key" && (
             <ApiKeyForm
               edit={editing}

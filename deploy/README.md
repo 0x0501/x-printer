@@ -285,6 +285,15 @@ SQLite stores the job and lease, PDF digest, spooler ID when available and the l
 
 After review, the station tracks any known Windows spooler job in SQLite across restarts. If the original job is still active or Windows cannot read the queue, the station holds that printer and reports that it needs attention. Check the original job in Windows before clearing it. The station resumes polling for new work when it can confirm the original job has left the queue or reached a clear terminal status.
 
+### Remove a stalled Windows job remotely
+
+Upgrade the Web service with migration `0010_windows_queue` first, then update the Windows app and its background service. Older clients continue to report basic faults. The new **Connected · Printer fault** heading means the server received a heartbeat and at least one selected printer has a fault.
+
+1. In **Printer setup**, open **Windows queue** on the affected printer. Check the last heartbeat, printer status, Windows job ID, X Printer number and reported pages printed. Search **Device logs** for `printer_status` to see changes. The station omits document titles and owners from the queue report.
+2. Check for partial output and other waiting work. **Remove job** requires an enabled station, a report less than 30 seconds old and a stalled Windows job that the station is tracking after review. Select **Confirm removal** to request deletion of that one job. Other waiting jobs may start once the blockage clears. The administrator action leaves the Web job and any pending review intact.
+3. The server checks the job and its print attempt before sending the request once on a heartbeat. The station verifies the queue, lease-specific title, Windows ID, submission time, error flags and page counts again before requesting deletion. It has up to 15 seconds to start deletion within the 45-second request lifetime. At expiry an undelivered request is marked expired and a missing result is marked unknown. Check the latest queue state before retrying. Search **Device logs** for `queue_removal` to see the request and result.
+4. Windows can accept deletion while the job is still leaving the queue. Wait for **Online** and check for any remaining **Awaiting review** job. Resolve it separately after verifying the physical output. A paper jam, unavailable spooler, permission error or unrelated job may require help at the station.
+
 **Device logs** shows the latest 100 matches by device label, IP address, MAC address, job number, code, HTTP status or error message. The client queues up to 256 diagnostic events locally, separately from print receipts. An unclean session can indicate a crash, forced termination or power loss. Server diagnostics expire after 30 days.
 
 Search by job number for the initial `printing` diagnostic and any subsequent `reconciliation` diagnostic. Updated stations include the Windows job ID, raw status and flags, page counts, printer status, first fault time, elapsed time and available driver text. After an interruption the station includes any matching job's status and driver text. Public job activity uses reason codes.

@@ -34,7 +34,8 @@ export async function ingest(input: unknown, hash: string, ip: string | null) {
     const [limited] = await tx
       .select({ id: diagnostics.eventId })
       .from(diagnostics)
-      .where(sql`${diagnostics.deviceId} = ${id} and ${diagnostics.receivedAt} > now() - interval '1 minute'`)
+      .where(sql`${diagnostics.deviceId} = ${id} and ${diagnostics.receivedAt} > now() - interval '1 minute'
+        and ${diagnostics.code} not in ('printer_status', 'queue_removal')`)
       .offset(99)
       .limit(1)
     if (limited) throw new HttpError(429, "rate")

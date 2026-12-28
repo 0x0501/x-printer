@@ -79,7 +79,10 @@ type api struct {
 	local         *store
 	mu            sync.Mutex
 	heartbeatIP   net.IP
-	spoolBlocked  []string
+	spoolBlocked  map[string]queueBlock
+	removal       *removal
+	removalResult *removalResult
+	processed     map[string]bool
 	resume        map[string]time.Time
 	lastIncident  map[string]time.Time
 	storageFailed atomic.Bool
@@ -236,7 +239,7 @@ func (server *api) post(ctx context.Context, method string, body, result any) er
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(result); err != nil {
 		return err
 	}
-	if method != "claim" && !reply.OK {
+	if result == &reply && !reply.OK {
 		return errors.New("request declined")
 	}
 	return nil
@@ -255,7 +258,41 @@ func (server *api) heartbeat(ctx context.Context, enabled bool, printers []print
 			}
 		},
 	})
-	return server.post(ctx, "heartbeat", map[string]any{"deviceId": server.device, "enabled": enabled, "printers": printers}, nil)
+	body := map[string]any{"deviceId": server.device, "enabled": enabled, "printers": printers}
+	server.mu.Lock()
+	result := server.removalResult
+	server.mu.Unlock()
+	if result != nil {
+		body["removalResult"] = result
+	}
+	var reply struct {
+		OK     bool
+		Remove *removal
+	}
+	start := time.Now()
+	if err := server.post(ctx, "heartbeat", body, &reply); err != nil {
+		return err
+	}
+	if !reply.OK {
+		return errors.New("heartbeat declined")
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.removalResult == result {
+		server.removalResult = nil
+	}
+	if cmd := reply.Remove; enabled && cmd != nil && cmd.Ref != "" && commandID.MatchString(cmd.ID) &&
+		cmd.TTL > 0 && cmd.TTL <= 15000 && server.removal == nil && server.removalResult == nil && !server.processed[cmd.ID] {
+		for _, device := range printers {
+			if device.Name == cmd.Printer && device.Windows != nil && !device.Windows.Unreadable && device.Windows.Blocker != nil &&
+				device.Windows.Blocker.Ref == cmd.Ref && device.Fault != "" {
+				cmd.deadline = start.Add(time.Duration(cmd.TTL) * time.Millisecond)
+				server.removal = cmd
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func (server *api) claim(ctx context.Context, printers []string) (*job, error) {

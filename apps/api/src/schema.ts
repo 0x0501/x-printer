@@ -21,7 +21,9 @@ import type {
   JobClient,
   JobEvent,
   JobState,
+  QueueRemoval,
   Settings,
+  WindowsQueue,
   printerFaults
 } from "@x-printer/shared"
 
@@ -65,6 +67,8 @@ export const printers = pgTable(
     enabled: boolean().notNull().default(false),
     ready: boolean().notNull(),
     fault: text().$type<(typeof printerFaults)[number]>(),
+    windows: jsonb().$type<WindowsQueue>(),
+    removal: jsonb().$type<QueueRemoval>(),
     color: boolean().notNull(),
     duplex: boolean().notNull(),
     seen: instant("seen").notNull(),

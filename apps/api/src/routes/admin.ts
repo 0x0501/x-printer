@@ -15,7 +15,8 @@ import {
   stations,
   updateDevice
 } from "@/api/devices"
-import { HttpError, idSchema, json, ok } from "@/api/http"
+import { type ApiEnv, HttpError, idSchema, json, ok } from "@/api/http"
+import { requestRemoval } from "@/api/windows-queue"
 import { catalog, history, jobRecord, printQueue, resolve } from "@/api/queue"
 import { deleteFile, listFiles, readFile } from "@/api/stored-files"
 import { disconnect, wake } from "@/api/websocket"
@@ -52,7 +53,7 @@ async function codeValues(request: Request) {
   }
 }
 
-export const adminRoutes = new Hono()
+export const adminRoutes = new Hono<ApiEnv>()
 
 adminRoutes.use("*", async (context, next) => {
   if (!(await isAdmin(context.req.raw))) throw new HttpError(401, "unauthorized")
@@ -109,6 +110,11 @@ adminRoutes.delete("/:kind{jobs|uploads}/:id/pdf", async context => {
 adminRoutes.post("/devices", async context => {
   const { remark } = registration.parse(await context.req.raw.json())
   return json(await registerDevice(remark))
+})
+
+adminRoutes.post("/devices/remove-job", async context => {
+  await requestRemoval(await context.req.raw.json(), context.env.source.ip)
+  return ok()
 })
 
 adminRoutes.patch("/devices", async context => {

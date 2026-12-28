@@ -30,8 +30,8 @@ deviceRoutes.post("/diagnostics", async context => {
 })
 
 deviceRoutes.post("/heartbeat", async context => {
-  await heartbeat(heartbeatSchema.parse(context.var.body), context.var.hash)
-  return ok()
+  const remove = await heartbeat(heartbeatSchema.parse(context.var.body), context.var.hash, context.env.source.ip)
+  return json({ ok: true, remove })
 })
 
 deviceRoutes.post("/claim", async context => {

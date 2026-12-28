@@ -14,6 +14,7 @@ Object.assign(process.env, {
 })
 const { createApi } = await import("@/api/app")
 const { resolve, transition } = await import("@/api/queue")
+const { currentRemoval, removableBlocker, removalResult } = await import("@/api/windows-queue")
 const api = createApi(await fontCatalogue(`${import.meta.dir}/missing-fonts`))
 const source = visitor(new Headers(), "127.0.0.1")
 
@@ -57,6 +58,7 @@ test("admin middleware protects the dashboard, nested PDFs and mutations", async
     ["/admin/jobs/0123456789ABCDEF/pdf", "DELETE"],
     ["/admin/jobs/0123456789ABCDEF/pdf", "GET"],
     ["/admin/devices", "PATCH"],
+    ["/admin/devices/remove-job", "POST"],
     ["/admin/keys", "POST"],
     ["/admin/keys/invalid", "DELETE"],
     ["/admin/codes", "POST"]
@@ -309,6 +311,51 @@ test("check device credentials before parsing and validating JSON", async () => 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: "invalid" })
   }
+})
+
+test("only a readable, faulted and identified Windows job can be removed", () => {
+  const blocker = { id: 4, status: 0x2012, printed: 1, job: "AAAABBBBCCCCDDDD", ref: "e".repeat(32) }
+  const windows = { status: 0, attributes: 0, blocker }
+  expect(removableBlocker(windows)).toEqual(blocker)
+  expect(removableBlocker({ ...windows, unreadable: true })).toBeUndefined()
+  for (const status of [undefined, 0, 8, 16, 0x2000, 0x6, 0x82, 0x102, 0x802, 0x1002]) {
+    expect(removableBlocker({ ...windows, blocker: { ...blocker, status } })).toBeUndefined()
+  }
+  for (const extra of [{ ref: undefined }, { job: undefined }]) {
+    expect(removableBlocker({ ...windows, blocker: { ...blocker, ...extra } })).toBeUndefined()
+  }
+  const id = crypto.randomUUID()
+  expect(removalResult.safeParse({ id, state: "accepted", error: 5 }).success).toBe(false)
+  const removal = { ...blocker, id, spoolId: 4, requestedAt: 1000, version: 1, attempt: 1, jobState: "review" as const }
+  expect(currentRemoval({ ...removal, state: "pending" }, 45999)?.state).toBe("pending")
+  expect(currentRemoval({ ...removal, state: "pending" }, 46000)?.state).toBe("expired")
+  expect(currentRemoval({ ...removal, state: "sent" }, 46000)?.state).toBe("unknown")
+})
+
+test("Windows queue reports use numeric flags and reject private spooler fields and forged audit events", async () => {
+  const headers = { Authorization: `Bearer xp_${"a".repeat(43)}` }
+  for (const extra of [{ title: "private" }, { owner: "someone" }, { status: -1 }, { ref: "arbitrary" }, { id: 0 }]) {
+    const windows = { status: 2, attributes: 0, blocker: { id: 4, status: 0x2012, printed: 1, ...extra } }
+    const body = JSON.stringify({
+      deviceId: "station",
+      enabled: true,
+      printers: [{ name: "Office", color: false, duplex: false, fault: "attention", windows }]
+    })
+    expect((await request("/device/heartbeat", { method: "POST", headers, body })).status).toBe(400)
+  }
+  const body = JSON.stringify({
+    deviceId: "station",
+    events: [{ eventId: "a".repeat(32), code: "queue_removal", occurredAt: new Date().toISOString() }]
+  })
+  expect(
+    (
+      await request("/device/diagnostics", {
+        method: "POST",
+        headers: { ...headers, "content-length": String(body.length) },
+        body
+      })
+    ).status
+  ).toBe(400)
 })
 
 test("keep font and Cap responses distinct from the page fallback", async () => {

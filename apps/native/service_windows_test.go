@@ -273,7 +273,7 @@ func TestServiceMigrationAndOptOut(test *testing.T) {
 		test.Fatal(err)
 	}
 	info := status{
-		Connection: connection{state: connected, printers: 2}, Activity: notice{"Printing", message.ID, "Office"},
+		Connection: connection{state: connected, printers: 2, faults: map[string]string{"Office": "attention"}}, Activity: notice{"Printing", message.ID, "Office"},
 		Printers: []printer{{Name: "Office"}}, History: []record{{ID: message.ID}}, StorageFailed: true,
 	}
 	if err := worker.publish(info); err != nil {

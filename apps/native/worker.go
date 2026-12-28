@@ -43,6 +43,7 @@ type connection struct {
 	state    connectionState
 	printers int
 	hint     string
+	faults   map[string]string
 }
 
 func connectionHint(err error) string {
@@ -199,16 +200,29 @@ func (station *station) deliver(ctx context.Context, server *api, message event)
 	return nil
 }
 
-func (entry watchedSpool) blocks(jobs []spoolEntry) bool {
+func (entry watchedSpool) blocker(jobs []spoolEntry) (queueBlock, bool) {
+	if jobs == nil {
+		return queueBlock{watch: entry, unreadable: true}, true
+	}
 	for _, job := range jobs {
 		if job.id != entry.spoolID || (job.title != "" && job.title != entry.title()) {
 			continue
 		}
 		if !job.released() {
-			return true
+			return queueBlock{watch: entry, job: job}, true
 		}
 	}
-	return false
+	return queueBlock{}, false
+}
+
+func (station *station) spoolSnapshot() func(string) []spoolEntry {
+	snapshots := make(map[string][]spoolEntry)
+	return func(printer string) []spoolEntry {
+		if _, ok := snapshots[printer]; !ok && station.system != nil {
+			snapshots[printer] = station.system.spoolJobs(printer)
+		}
+		return snapshots[printer]
+	}
 }
 
 func (station *station) drain(ctx context.Context, server *api, unavailable map[string]bool) error {
@@ -217,14 +231,7 @@ func (station *station) drain(ctx context.Context, server *api, unavailable map[
 		server.note("storage", "", err)
 		return err
 	}
-	snapshots := make(map[string][]spoolEntry)
-	var blockedPrinters []string
-	jobs := func(printer string) []spoolEntry {
-		if _, ok := snapshots[printer]; !ok {
-			snapshots[printer] = station.system.spoolJobs(printer)
-		}
-		return snapshots[printer]
-	}
+	jobs := station.spoolSnapshot()
 	for _, entry := range pending {
 		if unavailable[entry.printer] {
 			continue
@@ -245,7 +252,6 @@ func (station *station) drain(ctx context.Context, server *api, unavailable map[
 				if parseErr == nil && time.Since(started) >= 0 && time.Since(started) < 5*time.Minute {
 					if unavailable != nil {
 						unavailable[entry.printer] = true
-						blockedPrinters = append(blockedPrinters, entry.printer)
 					}
 					continue
 				}
@@ -272,28 +278,37 @@ func (station *station) drain(ctx context.Context, server *api, unavailable map[
 	if unavailable == nil {
 		return nil
 	}
+	blocked, err := station.checkWatches(server, unavailable, jobs)
+	if err != nil {
+		return err
+	}
+	server.mu.Lock()
+	server.spoolBlocked = blocked
+	server.mu.Unlock()
+	station.processRemoval(ctx, server, blocked)
+	return nil
+}
+
+func (station *station) checkWatches(server *api, unavailable map[string]bool, jobs func(string) []spoolEntry) (map[string]queueBlock, error) {
 	watched, err := station.local.watchedSpools(server)
 	if err != nil {
 		server.note("storage", "", err)
-		return err
+		return nil, err
 	}
+	blocked := make(map[string]queueBlock)
 	for _, entry := range watched {
 		if unavailable[entry.printer] {
 			continue
 		}
-		snapshot := jobs(entry.printer)
-		if snapshot == nil || entry.blocks(snapshot) {
-			blockedPrinters = append(blockedPrinters, entry.printer)
+		if block, found := entry.blocker(jobs(entry.printer)); found {
+			blocked[entry.printer] = block
 			unavailable[entry.printer] = true
 		} else if err := station.local.clearWatch(server, entry); err != nil {
 			server.note("storage", entry.ID, err)
-			return err
+			return nil, err
 		}
 	}
-	server.mu.Lock()
-	server.spoolBlocked = blockedPrinters
-	server.mu.Unlock()
-	return nil
+	return blocked, nil
 }
 
 func keepLease(ctx context.Context, server *api, ticket lease, stop context.CancelFunc) {
@@ -482,10 +497,35 @@ func (station *station) nextJob(ctx context.Context, server *api, devices []prin
 
 func (station *station) advertise(ctx context.Context, server *api, profile config) ([]printer, error) {
 	devices := station.selected(profile)
+	var faults map[string]string
 	server.mu.Lock()
 	for i, device := range devices {
-		if device.Fault == "" && slices.Contains(server.spoolBlocked, device.Name) {
-			devices[i].Fault = "attention"
+		if block, blocked := server.spoolBlocked[device.Name]; blocked {
+			if device.Fault == "" {
+				devices[i].Fault = "attention"
+			}
+			var state windowsState
+			if device.Windows != nil {
+				state = *device.Windows
+			}
+			state.Unreadable = state.Unreadable || block.unreadable
+			// A different Windows job may be ahead of the watched job.
+			held := block.report()
+			if state.Blocker == nil || (held != nil && state.Blocker.ID == held.ID) {
+				state.Blocker = held
+				if state.Unreadable && held != nil {
+					held.Ref = ""
+				}
+			}
+			devices[i].Windows = &state
+		}
+		if devices[i].Fault == "" {
+			devices[i].Windows = nil
+		} else {
+			if faults == nil {
+				faults = make(map[string]string)
+			}
+			faults[device.Name] = devices[i].Fault
 		}
 	}
 	server.mu.Unlock()
@@ -511,7 +551,15 @@ func (station *station) advertise(ctx context.Context, server *api, profile conf
 			}
 			state.Connection = connection{state: disconnected, hint: hint}
 		default:
-			state.Connection = connection{state: connected, printers: len(devices)}
+			if state.Activity.key == "Queue error" && state.Connection.faults[state.Activity.detail] != "" {
+				for _, device := range devices {
+					if device.Name == state.Activity.detail && device.Fault == "" {
+						state.Activity = notice{}
+						break
+					}
+				}
+			}
+			state.Connection = connection{state: connected, printers: len(devices), faults: faults}
 		}
 	})
 	if err != nil || !enabled {
@@ -533,6 +581,12 @@ func (station *station) session(ctx context.Context, profile config, once bool) 
 		return err
 	}
 	defer server.endSession()
+	// Restore outstanding holds before advertising availability after a restart.
+	server.spoolBlocked, err = station.checkWatches(server, make(map[string]bool), station.spoolSnapshot())
+	if err != nil {
+		station.update(func(state *status) { state.StorageFailed = true })
+		return err
+	}
 	devices, err := station.advertise(ctx, server, profile)
 	if errors.Is(err, errUnauthorized) {
 		return err
@@ -625,7 +679,7 @@ func (station *station) process(ctx context.Context, server *api, profile config
 				printerFailures[result.printer]++
 				retryAt[result.printer] = time.Now().Add(backoff(printerFailures[result.printer], result.err))
 				log.Printf("Job processing: %v", result.err)
-				station.update(func(state *status) { state.Activity = notice{key: "Queue error"} })
+				station.update(func(state *status) { state.Activity = notice{key: "Queue error", detail: result.printer} })
 			} else {
 				delete(printerFailures, result.printer)
 				delete(retryAt, result.printer)

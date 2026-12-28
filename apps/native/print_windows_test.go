@@ -17,14 +17,14 @@ import (
 )
 
 func TestPrintPlan(t *testing.T) {
-	target := printer{"Office", true, true, ""}
+	target := printer{Name: "Office", Color: true, Duplex: true}
 	request := settings{"Letter", "landscape", true, true, 3}
 	plan, err := printPlan(target, request)
 	if err != nil || !plan.Strict || plan.Printer != target.Name || plan.Media != goprint.MediaLetter ||
 		plan.Orientation != goprint.Landscape || plan.Color != goprint.Color || plan.Duplex != goprint.DuplexShortEdge || plan.Copies != 3 {
 		t.Fatalf("unexpected print plan %+v, %v", plan, err)
 	}
-	for _, invalid := range []printer{{"Office", false, true, ""}, {"Office", true, false, ""}, {"", true, true, ""}} {
+	for _, invalid := range []printer{{Name: "Office", Duplex: true}, {Name: "Office", Color: true}, {Color: true, Duplex: true}} {
 		if _, err := printPlan(invalid, request); err == nil {
 			t.Fatal("incompatible target accepted")
 		}

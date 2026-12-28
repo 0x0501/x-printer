@@ -155,7 +155,7 @@ export async function changeKey(
     }
     await tx
       .update(printers)
-      .set({ ready: false, enabled: remove ? false : undefined })
+      .set({ ready: false, fault: null, windows: null, removal: null, enabled: remove ? false : undefined })
       .where(eq(printers.deviceId, deviceId))
   })
   disconnect(deviceId, version)

@@ -1,4 +1,5 @@
 import {
+  ListChecks,
   Check,
   KeyRound,
   LoaderCircle,
@@ -31,6 +32,7 @@ export type StationEdit = { kind: "station" } & (
 )
 
 type Queue = Dashboard["printers"][number]
+export type WindowsEdit = { kind: "windows"; station: Station; printerId: string }
 
 function StationRow({
   station,
@@ -72,7 +74,11 @@ function StationRow({
         <strong>{title}</strong>
       </td>
       <td>
-        <span className={`status ${online ? "good" : ""}`}>{status}</span>
+        <span className={`status ${online ? "good" : printer?.fault ? "warning" : ""}`}>{status}</span>
+        {printer?.windows?.blocker && <p>{m.windows_blocked({ id: printer.windows.blocker.id })}</p>}
+        {printer?.removal && ["pending", "sent"].includes(printer.removal.state) && (
+          <p>{m[`removal_${printer.removal.state}`]()}</p>
+        )}
         {seen && (
           <p>
             <span className="sr-only">{m.last_seen()} </span>
@@ -98,7 +104,7 @@ export function Stations({
   change,
   saving
 }: Pick<Dashboard, "stations" | "printers"> & {
-  edit: (edit: StationEdit) => void
+  edit: (edit: StationEdit | WindowsEdit) => void
   change: Change
   saving: boolean
 }) {
@@ -131,6 +137,12 @@ export function Stations({
         run: () => edit({ kind: "station", action: "settings", station, printer })
       }
     ]
+    if (station.authorized && printer && (printer.windows || printer.removal))
+      actions.push({
+        label: m.windows_queue(),
+        icon: ListChecks,
+        run: () => edit({ kind: "windows", station, printerId: printer.id })
+      })
     if (station.authorized && printer)
       actions.push({
         label: printer.enabled ? m.disable() : m.enable(),

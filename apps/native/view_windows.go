@@ -38,6 +38,9 @@ func (link connection) heading(enabled bool) notice {
 	case unauthorized:
 		return notice{key: "Offline"}
 	case connected:
+		if len(link.faults) > 0 {
+			return notice{key: "Connected · Printer fault"}
+		}
 		if enabled && link.printers > 0 {
 			return notice{key: "Connected printers", detail: strconv.Itoa(link.printers)}
 		}
@@ -68,7 +71,10 @@ func (app *panel) titleBar() {
 				ui.Text(appName).Key("brand-name").Style(controls.Heading, style.FontSize(17), style.LetterSpacing(-.6), style.NoShrink(true))
 			})
 			ui.Box().Style(controls.Feedback, style.Margin(0, controls.Field, 0, controls.Section), style.Width(8), style.Height(8), style.Radius(4), style.NoShrink(true), style.Background(func() style.Color {
-				if app.state.Get().Connection.state == connected {
+				if link := app.state.Get().Connection; link.state == connected {
+					if len(link.faults) > 0 {
+						return controls.Error
+					}
 					return controls.Success
 				}
 				return controls.Subtle
@@ -242,7 +248,20 @@ func (app *panel) printers() {
 			Style(controls.CheckboxRow).Children(func() {
 			checkboxMark(selected)
 			ui.Text(item.Name).Tooltip(item.Name).Style(controls.Fill, controls.CheckboxLabel)
-			ui.Text(tr(mode)+" · "+tr(side)).Style(controls.Small, style.NoShrink(true))
+			if item.Fault != "" {
+				label := "Printer fault"
+				switch item.Fault {
+				case "paper_jam":
+					label = "Paper jam"
+				case "paper_out":
+					label = "Out of paper"
+				case "offline":
+					label = "Printer offline"
+				}
+				ui.Text(tr(label)).Style(controls.Small, style.TextColor(controls.Error), style.NoShrink(true))
+			} else {
+				ui.Text(tr(mode)+" · "+tr(side)).Style(controls.Small, style.NoShrink(true))
+			}
 		})
 	}
 }
@@ -343,6 +362,8 @@ func (app *panel) currentIssue() issue {
 		return issue{"Cannot connect to the server", info.Connection.hint}
 	case info.DiscoveryFailed:
 		return issue{"Printer discovery failed", "Check that the Windows Print Spooler is running."}
+	case len(info.Connection.faults) > 0:
+		return issue{"Printer fault", "Check the printer and its Windows queue. Device logs show the reported status."}
 	case info.Activity.key == "Queue error":
 		return issue{"Queue error", "Check job history and the printer status before submitting another copy."}
 	case info.HistoryFailed:

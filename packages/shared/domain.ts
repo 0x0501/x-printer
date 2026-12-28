@@ -43,6 +43,65 @@ export function pageMargins(margin: Settings["margin"]): Margins {
 
 export type Printer = { name: string; color: boolean; duplex: boolean }
 export const printerFaults = ["paper_out", "paper_jam", "offline", "attention"] as const
+export type WindowsQueue = {
+  status: number
+  attributes: number
+  unreadable?: boolean
+  blocker?: { id: number; status?: number; printed: number; job?: string; ref?: string }
+}
+
+const printerFlags = [
+  [1, "PAUSED"],
+  [2, "ERROR"],
+  [4, "PENDING_DELETION"],
+  [8, "PAPER_JAM"],
+  [16, "PAPER_OUT"],
+  [64, "PAPER_PROBLEM"],
+  [128, "OFFLINE"],
+  [0x1000, "NOT_AVAILABLE"],
+  [0x40000, "NO_TONER"],
+  [0x100000, "USER_INTERVENTION"],
+  [0x400000, "DOOR_OPEN"]
+] as const
+const spoolFlags = [
+  [1, "PAUSED"],
+  [2, "ERROR"],
+  [4, "DELETING"],
+  [8, "SPOOLING"],
+  [16, "PRINTING"],
+  [32, "OFFLINE"],
+  [64, "PAPEROUT"],
+  [128, "PRINTED"],
+  [256, "DELETED"],
+  [512, "BLOCKED_DEVQ"],
+  [1024, "USER_INTERVENTION"],
+  [0x800, "RESTART"],
+  [0x1000, "COMPLETE"],
+  [0x2000, "RETAINED"],
+  [0x4000, "RENDERING_LOCALLY"]
+] as const
+
+export function windowsFlags(kind: "printer" | "job", status: number) {
+  return (kind === "printer" ? printerFlags : spoolFlags)
+    .filter(([mask]) => status & mask)
+    .map(([, flag]) => flag)
+    .join("|")
+}
+
+export type QueueRemoval = {
+  id: string
+  version: number
+  ref: string
+  job: string
+  attempt: number
+  jobState: JobState
+  spoolId: number
+  status: number
+  printed: number
+  requestedAt: number
+  state: "pending" | "sent" | "accepted" | "changed" | "failed" | "expired" | "unknown"
+  error?: number
+}
 export const diagnosticCodes = [
   "crash",
   "panic",
@@ -64,7 +123,7 @@ export type Diagnostic = {
   ip: string | null
   localIp: string | null
   mac: string | null
-  code: (typeof diagnosticCodes)[number]
+  code: (typeof diagnosticCodes)[number] | "printer_status" | "queue_removal"
   job: string | null
   status: number | null
   detail: string | null
@@ -186,6 +245,8 @@ export type Dashboard = {
     enabled: boolean
     online: boolean
     fault: (typeof printerFaults)[number] | null
+    windows: WindowsQueue | null
+    removal: QueueRemoval | null
     seen: string
     timeoutSeconds: number
   })[]

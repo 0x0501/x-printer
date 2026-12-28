@@ -16,10 +16,11 @@ import (
 )
 
 type printer struct {
-	Name   string `json:"name"`
-	Color  bool   `json:"color"`
-	Duplex bool   `json:"duplex"`
-	Fault  string `json:"fault,omitempty"`
+	Name    string        `json:"name"`
+	Color   bool          `json:"color"`
+	Duplex  bool          `json:"duplex"`
+	Fault   string        `json:"fault,omitempty"`
+	Windows *windowsState `json:"windows,omitempty"`
 }
 
 type settings struct {
@@ -103,21 +104,29 @@ func queueReady(name string, virtual bool) bool {
 }
 
 func queueStatus(name string, virtual bool) (printerFault, bool) {
+	info, ok := queueInfo(name, virtual)
+	if !ok {
+		return "", false
+	}
+	return faultFor(info.Status, info.Attributes), true
+}
+
+func queueInfo(name string, virtual bool) (*printerInfo, bool) {
 	encoded, err := windows.UTF16PtrFromString(name)
 	if err != nil || name == "" || strings.Contains(name, "://") {
-		return "", false
+		return nil, false
 	}
 	var handle uintptr
 	ok, _, _ := openPrinter.Call(uintptr(unsafe.Pointer(encoded)), uintptr(unsafe.Pointer(&handle)), 0)
 	if ok == 0 {
-		return "", false
+		return nil, false
 	}
 	defer closePrinter.Call(handle)
 	info, okInfo := readPrinterInfo(handle)
 	if !okInfo {
-		return "", false
+		return nil, false
 	}
-	return faultFor(info.Status, info.Attributes), available(0, 0, windows.UTF16PtrToString(info.Port), virtual)
+	return info, available(0, 0, windows.UTF16PtrToString(info.Port), virtual)
 }
 
 func readPrinterInfo(handle uintptr) (*printerInfo, bool) {
@@ -156,12 +165,20 @@ func (system printSystem) discover(ctx context.Context) ([]printer, error) {
 		} else if queue.ToFile {
 			continue
 		}
-		fault, eligible := queueStatus(queue.Name, system.testName != "")
+		info, eligible := queueInfo(queue.Name, system.testName != "")
 		if !eligible {
 			continue
 		}
+		state := &windowsState{Status: info.Status, Attributes: info.Attributes}
+		fault := faultFor(info.Status, info.Attributes)
+		if info.Jobs > 0 {
+			state.inspect(spoolJobs(queue.Name))
+			if fault == "" && (state.Blocker != nil || state.Unreadable) {
+				fault = "attention"
+			}
+		}
 		if fault != "" {
-			result = append(result, printer{Name: queue.Name, Fault: string(fault)})
+			result = append(result, printer{Name: queue.Name, Fault: string(fault), Windows: state})
 			continue
 		}
 		caps, err := goprint.GetCapabilities(ctx, queue.Name)
@@ -169,7 +186,7 @@ func (system printSystem) discover(ctx context.Context) ([]printer, error) {
 			log.Printf("Printer capabilities for %q: %v", queue.Name, err)
 			continue
 		}
-		result = append(result, printer{Name: queue.Name, Color: caps.Color, Duplex: caps.Duplex})
+		result = append(result, printer{Name: queue.Name, Color: caps.Color, Duplex: caps.Duplex, Windows: state})
 	}
 	return result, nil
 }

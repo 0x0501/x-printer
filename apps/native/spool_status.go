@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 // JOB_INFO_1.Status uses a different set of flags from PRINTER_INFO_2.Status.
@@ -58,6 +60,7 @@ type spoolEntry struct {
 	status         uint32
 	description    string
 	printed, pages uint32
+	submitted      windows.Systemtime
 }
 
 type spoolResult int

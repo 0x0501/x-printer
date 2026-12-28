@@ -25,6 +25,7 @@ func (row *jobInfo) snapshot() spoolEntry {
 		description: windows.UTF16PtrToString(row.Description),
 		printed:     row.Printed,
 		pages:       row.Pages,
+		submitted:   row.Submitted,
 	}
 }
 

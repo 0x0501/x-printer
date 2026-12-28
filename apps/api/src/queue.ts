@@ -14,16 +14,26 @@ import {
 import { db, devices, jobEvents, jobs, printers } from "@/api/db"
 import { authorizeDevice, claimSchema } from "@/api/devices"
 import { HttpError } from "@/api/http"
+import {
+  canRemove,
+  currentRemoval,
+  reconcileWindows,
+  removableBlocker,
+  removalResult,
+  windowsQueue
+} from "@/api/windows-queue"
 
 export const heartbeatSchema = claimSchema.extend({
   enabled: z.boolean(),
+  removalResult: removalResult.optional(),
   printers: z
     .array(
       z.object({
         name: z.string().trim().min(1).max(256),
         color: z.boolean(),
         duplex: z.boolean(),
-        fault: z.enum(printerFaults).optional()
+        fault: z.enum(printerFaults).optional(),
+        windows: windowsQueue.optional()
       })
     )
     .max(128)
@@ -141,9 +151,9 @@ function finishedAt(state: JobState) {
   return state === "completed" || state === "failed" || state === "cancelled" ? sql`clock_timestamp()` : null
 }
 
-export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: string) {
+export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: string, ip: string | null = null) {
   const { deviceId: clientId, ...status } = payload
-  await db.transaction(async tx => {
+  return db.transaction(async tx => {
     const [device] = await tx
       .update(devices)
       .set({ clientId, seen: sql`clock_timestamp()` })
@@ -154,32 +164,41 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
           or(isNull(devices.clientId), eq(devices.clientId, clientId))
         )
       )
-      .returning({ id: devices.id, remark: devices.remark })
+      .returning({ id: devices.id, remark: devices.remark, version: devices.tokenVersion })
     if (!device) throw new HttpError(401, "unauthorized")
     const deviceId = device.id
-    const existing = await tx
-      .update(printers)
-      .set({ ready: false, fault: null })
-      .where(eq(printers.deviceId, deviceId))
-      .returning({ localName: printers.localName })
-    if (status.printers.length) {
-      const known = new Set(existing.map(queue => queue.localName))
-      const single = !known.size && status.printers.length === 1
-      const reported = status.printers.map(item => {
-        known.add(item.name)
-        const name = single ? device.remark : `${device.remark.slice(0, 72)} · ${known.size}`
-        return {
-          id: crypto.randomUUID(),
-          deviceId,
-          name,
-          localName: item.name,
-          color: item.color,
-          duplex: item.duplex,
-          ready: status.enabled && !item.fault,
-          fault: item.fault ?? null,
-          seen: sql`clock_timestamp()`
-        }
-      })
+    const existing = await tx.select().from(printers).where(eq(printers.deviceId, deviceId))
+    const reportedNames = new Set(status.printers.map(item => item.name))
+    const missing = existing.filter(row => !reportedNames.has(row.localName)).map(row => row.id)
+    if (missing.length)
+      await tx.update(printers).set({ ready: false, fault: null, windows: null }).where(inArray(printers.id, missing))
+    const known = new Map(existing.map(queue => [queue.localName, queue.name]))
+    const single = !known.size && status.printers.length === 1
+    const reported = status.printers.map(item => {
+      const name =
+        known.get(item.name) ?? (single ? device.remark : `${device.remark.slice(0, 72)} · ${known.size + 1}`)
+      known.set(item.name, name)
+      const report = item.fault && item.windows ? item.windows : null
+      const blocker = report?.blocker
+      const windows =
+        report && blocker?.ref && (!status.enabled || !removableBlocker(report))
+          ? { ...report, blocker: { ...blocker, ref: undefined } }
+          : report
+      return {
+        id: crypto.randomUUID(),
+        deviceId,
+        name,
+        localName: item.name,
+        color: item.color,
+        duplex: item.duplex,
+        ready: status.enabled && !item.fault,
+        fault: item.fault ?? null,
+        windows,
+        seen: sql`clock_timestamp()`
+      }
+    })
+    const command = await reconcileWindows(tx, deviceId, device.version, ip, existing, reported, status.removalResult)
+    if (reported.length) {
       await tx
         .insert(printers)
         .values(reported)
@@ -190,21 +209,26 @@ export async function heartbeat(payload: z.infer<typeof heartbeatSchema>, hash: 
             duplex: sql`case when excluded.fault is null then excluded.duplex else ${printers.duplex} end`,
             ready: sql`excluded.ready`,
             fault: sql`excluded.fault`,
+            windows: sql`excluded.windows`,
             seen: sql`excluded.seen`
           }
         })
     }
+    return command
   })
 }
 
-export function catalog() {
-  return db
+export async function catalog() {
+  const rows = await db
     .select({
       id: printers.id,
       deviceId: printers.deviceId,
       name: printers.name,
       enabled: printers.enabled,
       online: live,
+      windows: printers.windows,
+      removal: printers.removal,
+      canRemove,
       fault: sql<(typeof printers.$inferSelect)["fault"]>`case when ${recent} then ${printers.fault} end`,
       color: printers.color,
       duplex: printers.duplex,
@@ -214,6 +238,12 @@ export function catalog() {
     .from(printers)
     .innerJoin(devices, owner)
     .orderBy(printers.deviceId, printers.localName)
+  return rows.map(({ canRemove, ...row }) => {
+    let windows = row.fault ? row.windows : null
+    if (windows?.blocker?.ref && (!canRemove || !removableBlocker(windows)))
+      windows = { ...windows, blocker: { ...windows.blocker, ref: undefined } }
+    return { ...row, windows, removal: currentRemoval(row.removal) }
+  })
 }
 
 function allowedPrinter(column: typeof printers.id | typeof jobs.target, ids: Grant["printerIds"]) {

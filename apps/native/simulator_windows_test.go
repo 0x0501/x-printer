@@ -87,7 +87,7 @@ func TestSimulator(t *testing.T) {
 				t.Fatal(err)
 			}
 			devices, err := system.discover(ctx)
-			if err != nil || len(devices) != 1 || devices[0] != (printer{simulatorName, profile.color, profile.duplex, ""}) {
+			if err != nil || len(devices) != 1 || devices[0] != (printer{Name: simulatorName, Color: profile.color, Duplex: profile.duplex}) {
 				t.Fatalf("unexpected simulated printer %v, %v", devices, err)
 			}
 			plan, err := printPlan(devices[0], settings{"A3", "landscape", profile.color, profile.duplex, 3})
