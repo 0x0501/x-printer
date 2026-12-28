@@ -337,11 +337,13 @@ The executable embeds the server origin. The release UI shows **Device name** an
 
 Distribute `apps/native/dist/x-printer.exe`. The executable includes SQLite, Lucide resources and PDFium. The same executable runs the Windows service and the separate tray controller. No separate PDF reader or runtime is required on the station. See [Windows setup](deploy/README.md#using-the-windows-app) for permissions, upgrades and unattended printing checks.
 
-The client uses `goprint` for printer discovery, capabilities and print settings. PDFium is the only PDF renderer for both foreground and background printing. On Windows, PDFium renders each page directly to the driver's GDI device context. The client records the Windows job ID as soon as `StartDocW` succeeds and tracks it through the spooler. Calling the default `goprint.Print` on a Windows queue would reintroduce the system PDF renderer, even for image input.
+The client uses `goprint` for printer discovery, capabilities and print settings. PDFium is the only PDF renderer for both foreground and background printing. The client records the Windows job ID as soon as `StartDocW` succeeds and tracks it through the spooler. Calling the default `goprint.Print` on a Windows queue would reintroduce the system PDF renderer, even for image input.
 
 The Windows resource build downloads the x64 non-V8 archive from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) and caches it in `apps/native/dist`. For offline builds, prepopulate `pdfium-win-x64-8230.tgz` there. Update the build number and both SHA-256 values in `apps/native/internal/pdfium/bundle.go` together when upgrading. The executable contains the verified archive, including its third-party notices. On first use, the printing account extracts `pdfium.dll` and `LICENSES.txt` under its own local app data directory in `x-printer/pdfium/<build>`. The client verifies the DLL before loading it.
 
-The client leaves monochrome-only drivers in their default color mode. For a color-capable printer, it explicitly requests monochrome or color according to the job. A driver rejecting the requested settings stops submission. The client never rasterizes documents to force grayscale. The test-only Microsoft PDF queue uses the driver's default color mode for monochrome requests.
+For monochrome jobs, PDFium composites each page on white in horizontal bands at printer resolution. The client converts the finished pixels to 8-bit grayscale before sending them to GDI. This also covers transparent images with a colored matte. The band buffer uses up to 16 MiB. Rasterizing high-resolution pages can increase rendering time and spool size. Explicit color jobs keep the direct PDFium-to-GDI path.
+
+On color-capable printers the client also requests the matching driver mode and stops submission if the driver rejects it. Monochrome-only printers and the test-only Microsoft PDF queue use the driver's default color mode for monochrome jobs.
 
 ## Verification
 
@@ -367,7 +369,7 @@ go test -tags virtual,simulator -count=1 ./...
 Set-Location ../..
 ```
 
-`go test -tags virtual -run '^TestWindowsOutput$' -count=1 -v .` in `apps/native` exercises PDFium with a temporary Microsoft Print to PDF queue. It checks that a damaged PDF produces no spooler job, then verifies the job ID, copy count and rendered content for a valid PDF. The test requires the generated resources and permission to create a temporary queue.
+`go test -tags virtual -run '^TestWindowsOutput$' -count=1 -v .` in `apps/native` exercises PDFium with a temporary Microsoft Print to PDF queue. It checks that a damaged PDF produces no spooler job, then verifies the job ID, copy count, and monochrome and color output for vector graphics, an RGB image and a transparent image. The test requires the generated resources and permission to create a temporary queue.
 
 Run `bun run e2e --storage` to verify the administrator file inventory, RustFS byte totals, filtering, preview, download, deletion safeguards and retained history with agent-browser.
 

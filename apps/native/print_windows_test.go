@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"testing"
 	"time"
+	"unsafe"
 
 	"x-printer/internal/pdfium"
 	"x-printer/internal/testfixture"
@@ -102,34 +103,91 @@ func TestGDIMode(t *testing.T) {
 
 func samplePDF() []byte { return testfixture.PDF() }
 
-func checkPDFDrawing(document *pdfium.Document) error {
+func checkPDFDrawing(ctx context.Context, document *pdfium.Document, mode goprint.ColorMode, wantColor bool) error {
+	// Force a second, short band and a nonzero top offset on a color printer
+	// printing in monochrome. Both image widths need DWORD row padding.
+	scale, margin := 1, 0
+	if mode == goprint.Monochrome {
+		scale, margin = 3, 10
+	}
+	width, height := 842*scale, 595*scale+2*margin
 	dc, _, err := gdi.NewProc("CreateCompatibleDC").Call(0)
 	if dc == 0 {
 		return err
 	}
 	defer deleteDC.Call(dc)
-	bitmap, _, err := gdi.NewProc("CreateBitmap").Call(842, 595, 1, 1, 0)
+	// A one-bit bitmap would hide any color left in the print output.
+	bitmap, _, err := gdi.NewProc("CreateBitmap").Call(uintptr(width), uintptr(height), 1, 32, 0)
 	if bitmap == 0 {
 		return err
 	}
 	defer gdi.NewProc("DeleteObject").Call(bitmap)
 	selectObject := gdi.NewProc("SelectObject")
-	previous, _, err := selectObject.Call(dc, bitmap)
-	if previous == 0 {
-		return err
-	}
-	defer selectObject.Call(dc, previous)
+	pixels := make([]uint32, width*height)
 	for index := range document.Pages() {
-		const whiteness = 0xff0062
-		gdi.NewProc("PatBlt").Call(dc, 0, 0, 842, 595, whiteness)
-		if err := document.Render(dc, index, pdfium.Area{Width: 842, Height: 595, DPIX: 72, DPIY: 72}); err != nil {
+		previous, _, err := selectObject.Call(dc, bitmap)
+		if previous == 0 {
 			return err
 		}
-		pixel := gdi.NewProc("GetPixel")
-		ink, _, _ := pixel.Call(dc, 104, 575)
-		paper, _, _ := pixel.Call(dc, 750, 30)
-		if ink != 0 || paper != 0xffffff {
-			return fmt.Errorf("unexpected PDF drawing on page %d (ink %#x, paper %#x)", index+1, ink, paper)
+		const whiteness = 0xff0062
+		ok, _, err := gdi.NewProc("PatBlt").Call(dc, 0, 0, uintptr(width), uintptr(height), whiteness)
+		if ok == 0 {
+			selectObject.Call(dc, previous)
+			return err
+		}
+		area := pdfium.Area{Width: width, Height: height, DPIX: 72, DPIY: 72}
+		renderErr := renderPage(ctx, document, dc, index, area, mode)
+		if result, _, err := selectObject.Call(dc, previous); result == 0 {
+			return err
+		}
+		if renderErr != nil {
+			return renderErr
+		}
+		// BITMAPINFOHEADER for a top-down, 32-bit BI_RGB readback.
+		header := [10]int32{40, int32(width), -int32(height), 32<<16 | 1}
+		lines, _, err := gdi.NewProc("GetDIBits").Call(dc, bitmap, 0, uintptr(height),
+			uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&header)), 0)
+		if lines != uintptr(height) {
+			return fmt.Errorf("GetDIBits read %d rows: %w", lines, err)
+		}
+		if mode == goprint.Monochrome {
+			for y := range height {
+				want := uint32(0xffffff)
+				if y >= margin && y < height-margin {
+					want = 0x969696 // green
+					if y >= margin+575*scale {
+						want = 0x1d1d1d // blue
+					}
+				}
+				if got := pixels[y*width+800*scale] & 0xffffff; got != want {
+					return fmt.Errorf("row %d RGB #%06x, want #%06x", y, got, want)
+				}
+			}
+		}
+		for _, sample := range []struct {
+			x, y      int
+			rgb, gray uint32
+		}{
+			{440, 379, 0xff0000, 76}, {636, 459, 0x0000ff, 29},
+			{636, 259, 0x7f7fff, 142}, {750, 30, 0xffffff, 255},
+		} {
+			got, want := pixels[(sample.y*scale+margin)*width+sample.x*scale]&0xffffff, sample.rgb
+			if !wantColor {
+				want = sample.gray * 0x010101
+			}
+			for _, shift := range []int{0, 8, 16} {
+				// Allow for JPEG compression in Microsoft Print to PDF.
+				if diff := int(byte(got>>shift)) - int(byte(want>>shift)); diff < -5 || diff > 5 {
+					return fmt.Errorf("page %d (%d,%d) RGB #%06x, want #%06x", index+1, sample.x, sample.y, got, want)
+				}
+			}
+		}
+		if !wantColor {
+			for i, rgb := range pixels {
+				if byte(rgb) != byte(rgb>>8) || byte(rgb) != byte(rgb>>16) {
+					return fmt.Errorf("page %d (%d,%d) leaked color #%06x", index+1, i%width, i/width, rgb&0xffffff)
+				}
+			}
 		}
 	}
 	return nil
@@ -140,7 +198,27 @@ func TestEmbeddedPDFium(test *testing.T) {
 		test.Skip("generate Windows application resources with go run ./cmd/build -resources")
 	}
 	ctx := test.Context()
-	if err := pdfium.WithDocument(ctx, samplePDF(), checkPDFDrawing); err != nil {
+	if err := pdfium.WithDocument(ctx, samplePDF(), func(document *pdfium.Document) error {
+		for _, tc := range []struct{ capable, color bool }{{true, true}, {true, false}, {false, false}} {
+			plan, err := printPlan(printer{Name: "Office", Color: tc.capable}, settings{"A4", "landscape", tc.color, false, 1})
+			if err != nil {
+				return err
+			}
+			if err := checkPDFDrawing(ctx, document, plan.Color, tc.color); err != nil {
+				return fmt.Errorf("mode %d: %w", plan.Color, err)
+			}
+		}
+		area := pdfium.Area{Width: 842, Height: 595, DPIX: 72, DPIY: 72}
+		if err := renderPage(ctx, document, 0, 0, area, goprint.Monochrome); err == nil {
+			return errors.New("accepted a failed GDI transfer")
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := renderPage(cancelled, document, 0, 0, area, goprint.Monochrome); !errors.Is(err, context.Canceled) {
+			return fmt.Errorf("cancelled rendering returned %v", err)
+		}
+		return nil
+	}); err != nil {
 		test.Fatal(err)
 	}
 	reject := func(*pdfium.Document) error {
@@ -252,7 +330,26 @@ func TestWindowsOutput(t *testing.T) {
 		if document.Pages() != 2 {
 			return fmt.Errorf("PDFium read %d pages", document.Pages())
 		}
-		return checkPDFDrawing(document)
+		// Inspect the output in full color so a missed conversion is visible.
+		return checkPDFDrawing(ctx, document, goprint.Color, false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err = printPlan(devices[0], settings{"A4", "landscape", true, false, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	system.output = filepath.Join(t.TempDir(), "color.pdf")
+	if err := system.print(ctx, "FEDCBA9876543211", samplePDF(), plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(system.output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pdfium.WithDocument(ctx, data, func(document *pdfium.Document) error {
+		return checkPDFDrawing(ctx, document, goprint.Color, true)
 	}); err != nil {
 		t.Fatal(err)
 	}

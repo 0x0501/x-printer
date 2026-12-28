@@ -248,9 +248,6 @@ func (system printSystem) print(ctx context.Context, id string, pdf []byte, plan
 			return errors.New("virtual printer mismatch")
 		}
 		plan.Vendor = map[string]string{goprint.VendorOutputFile: system.output}
-		if plan.Color == goprint.Monochrome {
-			plan.Color = goprint.ColorAuto
-		}
 	}
 	fault, eligible := queueStatus(plan.Printer, system.testName != "")
 	if !eligible {

@@ -106,6 +106,11 @@ func (want printerMode) check(got printerMode) error {
 }
 
 func printerDC(handle uintptr, name *uint16, plan goprint.Settings) (uintptr, error) {
+	// The test-only Microsoft PDF driver rejects monochrome. Limit its
+	// exception to this DEVMODE copy, preserving the job's rendering mode.
+	if plan.Vendor[goprint.VendorOutputFile] != "" && plan.Color == goprint.Monochrome {
+		plan.Color = goprint.ColorAuto
+	}
 	const outBuffer, inBuffer = 2, 8
 	size, _, err := documentProperties.Call(0, handle, uintptr(unsafe.Pointer(name)), 0, 0, 0)
 	if size < unsafe.Sizeof(printerMode{}) || size > 16<<20 {
@@ -198,7 +203,7 @@ func printPDFium(ctx context.Context, title string, data []byte, plan goprint.Se
 			if result, _, err := startPage.Call(dc); int32(result) <= 0 {
 				return fmt.Errorf("StartPage %d: %w", index+1, err)
 			}
-			if err := document.Render(dc, index, area); err != nil {
+			if err := renderPage(ctx, document, dc, index, area, plan.Color); err != nil {
 				return fmt.Errorf("page %d: %w", index+1, err)
 			}
 			if err := ctx.Err(); err != nil {
@@ -207,6 +212,9 @@ func printPDFium(ctx context.Context, title string, data []byte, plan goprint.Se
 			if result, _, err := endPage.Call(dc); int32(result) <= 0 {
 				return fmt.Errorf("EndPage %d: %w", index+1, err)
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if result, _, err := endDoc.Call(dc); int32(result) <= 0 {
 			return fmt.Errorf("EndDoc: %w", err)
@@ -221,6 +229,11 @@ func printPDFium(ctx context.Context, title string, data []byte, plan goprint.Se
 		return err
 	}
 	return waitForGDI(ctx, handle, spoolID, title, run)
+}
+
+func renderPage(ctx context.Context, document *pdfium.Document, dc uintptr, index int, area pdfium.Area, mode goprint.ColorMode) error {
+	// ColorAuto is used for monochrome jobs on monochrome-only printers.
+	return document.Render(ctx, dc, index, area, mode == goprint.Color)
 }
 
 func waitForGDI(ctx context.Context, handle, spoolID uintptr, title string, run *execution) error {

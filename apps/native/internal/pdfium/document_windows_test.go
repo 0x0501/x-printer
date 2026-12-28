@@ -46,3 +46,55 @@ func TestRejectUnverifiedPDFium(test *testing.T) {
 		}
 	}
 }
+
+func TestPackGray(t *testing.T) {
+	// Include narrow rows where the output stride can equal the input stride.
+	for width := 1; width <= 9; width++ {
+		const rows = 256
+		buf := make([]byte, width*4*rows)
+		for i := range width * rows {
+			value := byte(i / width)
+			buf[4*i], buf[4*i+1], buf[4*i+2] = value, value, value
+		}
+		packGray(buf, width)
+		stride := (width + 3) &^ 3
+		for y := range rows {
+			for x := range stride {
+				want := byte(y)
+				if x >= width {
+					want = 0
+				}
+				if got := buf[y*stride+x]; got != want {
+					t.Fatalf("width %d (%d,%d) got %d, want %d", width, x, y, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestAllRGBToGray(t *testing.T) {
+	const width = 256
+	info := grayDIB(width)
+	if info.size != 40 || info.bitsPerPixel != 8 || info.planes != 1 {
+		t.Fatalf("invalid grayscale DIB header")
+	}
+	var row [width * 4]byte
+	for r := range 256 {
+		for g := range 256 {
+			for b := range 256 {
+				row[4*b], row[4*b+1], row[4*b+2] = byte(b), byte(g), byte(r)
+			}
+			packGray(row[:], width)
+			for b := range 256 {
+				rgb := info.palette[row[b]]
+				// The palette must be neutral, with luma rounded to the nearest
+				// intensity level and exact half steps rounded up.
+				y := int(byte(rgb))
+				delta := 1000*y - (299*r + 587*g + 114*b)
+				if rgb != uint32(y)*0x010101 || delta <= -500 || delta > 500 {
+					t.Fatalf("RGB(%d,%d,%d) mapped to #%06x", r, g, b, rgb)
+				}
+			}
+		}
+	}
+}

@@ -18,6 +18,7 @@ type Document struct {
 	handle uintptr
 	pages  int
 	procs  map[string]*windows.Proc
+	band   []byte
 }
 
 func WithDocument(ctx context.Context, data []byte, print func(*Document) error) error {
@@ -49,6 +50,8 @@ func WithDocument(ctx context.Context, data []byte, print func(*Document) error)
 		"FPDF_InitLibrary", "FPDF_DestroyLibrary", "FPDF_GetLastError",
 		"FPDF_LoadMemDocument64", "FPDF_CloseDocument", "FPDF_GetPageCount",
 		"FPDF_GetPageSizeByIndexF", "FPDF_LoadPage", "FPDF_RenderPage", "FPDF_ClosePage",
+		"FPDFBitmap_CreateEx", "FPDFBitmap_Destroy", "FPDF_RenderPageBitmap_Start",
+		"FPDF_RenderPage_Continue", "FPDF_RenderPage_Close",
 	} {
 		procs[name], err = library.FindProc(name)
 		if err != nil {
@@ -70,7 +73,7 @@ func WithDocument(ctx context.Context, data []byte, print func(*Document) error)
 	if int32(pages) <= 0 || pages > 200 {
 		return fmt.Errorf("invalid PDF page count %d", int32(pages))
 	}
-	return print(&Document{handle, int(pages), procs})
+	return print(&Document{handle: handle, pages: int(pages), procs: procs})
 }
 
 func (document *Document) Pages() int {
@@ -82,7 +85,8 @@ type Area struct {
 }
 
 func (area Area) fit(width, height float64) (left, top, pixelsX, pixelsY int, err error) {
-	if area.Width <= 0 || area.Height <= 0 || area.DPIX <= 0 || area.DPIY <= 0 ||
+	if area.Width <= 0 || area.Height <= 0 || area.Width > math.MaxInt32 || area.Height > math.MaxInt32 ||
+		area.DPIX <= 0 || area.DPIY <= 0 ||
 		!(width > 0 && height > 0) || math.IsInf(width, 0) || math.IsInf(height, 0) {
 		return 0, 0, 0, 0, errors.New("invalid page dimensions or printer resolution")
 	}
@@ -96,7 +100,12 @@ func (area Area) fit(width, height float64) (left, top, pixelsX, pixelsY int, er
 	return (area.Width - pixelsX) / 2, (area.Height - pixelsY) / 2, pixelsX, pixelsY, nil
 }
 
-func (document *Document) Render(dc uintptr, index int, area Area) error {
+const printFlags = 0x800 | 0x01 // FPDF_PRINTING | FPDF_ANNOT
+
+func (document *Document) Render(ctx context.Context, dc uintptr, index int, area Area, color bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var size struct{ Width, Height float32 }
 	ok, _, _ := document.procs["FPDF_GetPageSizeByIndexF"].Call(document.handle, uintptr(index), uintptr(unsafe.Pointer(&size)))
 	if ok == 0 {
@@ -112,9 +121,11 @@ func (document *Document) Render(dc uintptr, index int, area Area) error {
 		return fmt.Errorf("FPDF_LoadPage failed (PDFium error %d)", code)
 	}
 	defer document.procs["FPDF_ClosePage"].Call(page)
-	const printing, annotations = 0x800, 0x01
+	if !color {
+		return document.renderGray(ctx, dc, page, left, top, width, height)
+	}
 	ok, _, _ = document.procs["FPDF_RenderPage"].Call(dc, page, uintptr(left), uintptr(top),
-		uintptr(width), uintptr(height), 0, printing|annotations)
+		uintptr(width), uintptr(height), 0, printFlags)
 	if ok == 0 {
 		return errors.New("FPDF_RenderPage failed")
 	}

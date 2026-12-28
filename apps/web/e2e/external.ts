@@ -91,6 +91,7 @@ export async function checkExternalPrinting(
   assert.equal(submit.annotations.idempotentHint, false)
   assert.deepEqual(submit.inputSchema.required, ["fileKeys"])
   assert.equal(submit.inputSchema.properties.orientation.default, "landscape")
+  assert.equal(submit.inputSchema.properties.color.default, false)
   const layout = submit.inputSchema.properties.layout
   assert.deepEqual(layout.properties.vertical.enum, ["top", "center", "bottom"])
   assert.deepEqual(layout.properties.rotation.enum, [0, 90, 180, 270])
@@ -338,6 +339,7 @@ export async function checkExternalPrinting(
   assert.equal(printing.settings.paper, "A4")
   assert.equal(printing.settings.copies, 1)
   assert.equal(printing.settings.orientation, "landscape")
+  assert.equal(printing.settings.color, false)
   const event = { id: next.id, lease: printing.lease }
   assert((await device("event", { ...event, state: "printing" })).ok)
   assert.equal((await call("cancel_print", next)).structuredContent.cancelled, false)
@@ -352,22 +354,23 @@ export async function checkExternalPrinting(
   )
   for (const receipt of receipts) assert(receipt.ok)
   assert.equal((await call("get_print_progress", next)).structuredContent.state, "completed")
-  assert.deepEqual((await call("print_files", { ...concurrent, copies: 1 })).structuredContent, next)
+  assert.deepEqual((await call("print_files", { ...concurrent, copies: 1, color: false })).structuredContent, next)
   assert.equal(await claim(), null)
   console.log("PASS REST, MCP discovery and handshake, private files, printer selection, printing and cancellation")
-  const held = (await call("print_files", { ...args, printer })).structuredContent
+  const held = (await call("print_files", { ...args, printer, color: false })).structuredContent
   const behind = await (await post("v1/jobs", tokens.http, input)).json()
-  const pending = (await call("print_files", { ...args, printer })).structuredContent
-  async function sendForReview(id: string) {
+  const pending = (await call("print_files", { ...args, printer, color: true })).structuredContent
+  async function sendForReview(id: string, color: boolean) {
     const ticket = await claim()
     assert.equal(ticket.id, id)
+    assert.equal(ticket.settings.color, color)
     const event = { id, lease: ticket.lease }
     for (const state of ["printing", "renew", "review", "review"]) {
       assert((await device("event", { ...event, state, detail: state === "review" ? "reconciliation" : null })).ok)
     }
     return event
   }
-  const first = await sendForReview(held.id)
+  const first = await sendForReview(held.id, false)
   const progressPath = `jobs/${behind.id}`
   await database`UPDATE printers SET ready=false, fault='attention' WHERE id=${target}`
   const blocked = await (await rest(progressPath)).json()
@@ -428,7 +431,7 @@ export async function checkExternalPrinting(
   assert.equal(await claim(), null)
   await database`UPDATE printers SET ready=true, fault=null WHERE id=${target}`
   assert.equal((await device("event", { ...first, state: "completed" })).status, 409)
-  await sendForReview(held.id)
+  await sendForReview(held.id, false)
   assert((await call("resolve_print_job", { ...held, ...decision })).isError)
   assert.equal((await answer(requeue)).content[0].text, "stale")
   assert.equal((await answer(requeue, { ...held, attempt: 2 })).isError, true)
@@ -436,14 +439,14 @@ export async function checkExternalPrinting(
     (await call("resolve_print_job", { ...held, attempt: 2, action: "mark_printed" })).structuredContent.state,
     "completed"
   )
-  await sendForReview(behind.id)
+  await sendForReview(behind.id, false)
   assert.equal((await post(`v1/${progressPath}/resolve`, tokens.other, decision)).status, 404)
   const closed = await post(`v1/${progressPath}/resolve`, tokens.http, { attempt: 1, action: "cancel" })
   assert.deepEqual(await closed.json(), { id: behind.id, state: "cancelled" })
   const activity = (await (await rest(progressPath)).json()).events
   assert.equal(activity.at(-2).reason, "reconciliation")
   assert.equal(activity.at(-1).source, "http")
-  await sendForReview(pending.id)
+  await sendForReview(pending.id, true)
   assert.equal((await answer(requeue, { ...pending, attempt: 1 })).content[0].text, "review_unconfirmed")
   const cancelReview = await requestReview({ ...pending, attempt: 1 })
   const cancelledReview = await cancelReview({ action: "accept", content: { action: "cancel" } })
@@ -498,6 +501,7 @@ export async function checkExternalPrinting(
   assert.equal(progress.destination, printer)
   for (const changes of [
     { copies: 3 },
+    { color: true },
     { layout: { vertical: "center" } },
     { range: "1" },
     { fileKeys: [photo.key, report.key] },
