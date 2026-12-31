@@ -1,0 +1,14 @@
+---
+title: "Page selection and sheet order"
+---
+stateDiagram-v2
+  s0: Merged range
+  s1: Reject empty selection
+  s2: Pair selected pages
+  s3: One side only
+  s4: Two simplex PDFs
+  [*] --> s0
+  s0 --> s2: multiple matching pages
+  s0 --> s3: one matching page
+  s0 --> s1: no matching pages
+  s2 --> s4: pad each copy and apply feed order
