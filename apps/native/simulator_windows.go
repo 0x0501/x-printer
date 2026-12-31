@@ -144,6 +144,10 @@ func (sim *simulator) print(ctx context.Context, id string, pdf []byte, plan gop
 	}
 	path := filepath.Join(sim.output, id+".pdf")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) && run != nil && run.reprint > 0 {
+		path = filepath.Join(sim.output, id+"-"+strconv.Itoa(run.reprint)+".pdf")
+		file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	}
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,4 @@
-import { printSettings, type JobClient, type Settings } from "@x-printer/shared"
+import { pageSubsets, validSides, printSettings, type JobClient, type Settings } from "@x-printer/shared"
 import { z } from "zod"
 import { recheck, type Grant } from "@/api/api-keys"
 import { db } from "@/api/db"
@@ -7,6 +7,8 @@ import { composeFiles, uploadFiles, type SourceFile } from "@/api/print-files"
 import {
   apiJobHistory,
   cancelJob,
+  confirmReload,
+  reloadInput,
   destination,
   onlinePrinters,
   previousPrint,
@@ -45,6 +47,7 @@ export const jobInput = z.strictObject({
   )
 })
 export const requestIdSchema = z.uuidv4().toLowerCase()
+export const confirmInput = jobInput.extend(reloadInput.shape)
 export const resolveInput = jobInput.extend(reviewInput.shape)
 export const historyInput = z.strictObject({
   requestId: requestIdSchema
@@ -65,8 +68,18 @@ export const printInput = printerInput.extend({
     .max(1024)
     .default("all")
     .describe(
-      "One-based pages across the merged document, e.g. 1-3,5 or all. Pages print once each in ascending order per copy."
+      "One-based pages across the merged document, e.g. 1-3,5, all, odd or even. Pages print once each in ascending order per copy."
     ),
+  pageSubset: z
+    .enum(pageSubsets)
+    .optional()
+    .describe("Filter the range by original one-based page numbers across all files."),
+  manualDuplex: printSettings.shape.manualDuplex.describe(
+    "Print two simplex passes with a paper reload between them. Leave duplex false. Up to 200 sheets, including copies."
+  ),
+  reloadOrder: printSettings.shape.reloadOrder.describe(
+    "Manual only. Feed the last front sheet first (reverse, default), or the first front sheet first (same)."
+  ),
   orientation: printSettings.shape.orientation
     .default("landscape")
     .describe("Sheet orientation. Use portrait for vertical pages."),
@@ -79,7 +92,9 @@ export const printInput = printerInput.extend({
     .describe("Enable color only if the chosen printer reports color support."),
   duplex: printSettings.shape.duplex
     .default(false)
-    .describe("Enable two-sided printing only if the chosen printer reports duplex support."),
+    .describe(
+      "Hardware automatic duplex only. A driver may require its own Continue dialog even if duplex is advertised. Use manualDuplex instead for X Printer managed reloads."
+    ),
   margin: printSettings.shape.margin
     .default(0)
     .describe("Whole millimetres (0–50). Supply one value or all four sides (top, right, bottom, left)."),
@@ -107,11 +122,18 @@ export function printing(key: Grant, client: JobClient) {
       printer,
       fileKeys,
       range,
+      pageSubset,
       ...options
     }: z.infer<typeof printInput> & { requestId?: string }) {
       const settings: Settings = { kind: "pdf", ...options }
+      if (!validSides(settings)) throw new HttpError(400, "invalid")
       const request = requestId
-        ? { requestId, requestHash: checksum(Buffer.from(JSON.stringify([printer, fileKeys, range, settings]))) }
+        ? {
+            requestId,
+            requestHash: checksum(
+              Buffer.from(JSON.stringify([printer, fileKeys, range, settings, ...(pageSubset ? [pageSubset] : [])]))
+            )
+          }
         : undefined
       async function submit() {
         if (request) {
@@ -121,7 +143,7 @@ export function printing(key: Grant, client: JobClient) {
         const target = await printerStatus(key, printer)
         const selected = await db.transaction(tx => destination(tx, target.id, settings))
         if (selected.name !== printer) throw new HttpError(409, "printer_changed")
-        const { data, pages, fileName } = await composeFiles(key, fileKeys, range, settings)
+        const { data, pages, fileName } = await composeFiles(key, fileKeys, range, settings, pageSubset)
         const job = await enqueue({
           request,
           data,
@@ -163,6 +185,11 @@ export function printing(key: Grant, client: JobClient) {
     },
     listJobs: (input: z.infer<typeof historyInput>) => apiJobHistory(key, input),
     getJob: ({ id }: z.infer<typeof jobInput>) => status(id, key),
+    async confirm({ id, attempt }: z.infer<typeof confirmInput>) {
+      const job = await db.transaction(async tx => confirmReload(tx, id, attempt, await recheck(key, tx)))
+      wake(job.deviceId)
+      return { id, state: job.state }
+    },
     async resolve({ id, ...input }: z.infer<typeof resolveInput>) {
       const job = await db.transaction(async tx => resolveReview(tx, id, input, await recheck(key, tx)))
       wake(job.deviceId)

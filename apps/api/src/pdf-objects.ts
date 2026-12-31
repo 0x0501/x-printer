@@ -7,7 +7,7 @@ import { bucket } from "@/api/storage"
 const unreferenced = sql`not exists (
   select 1 from ${uploads} where ${uploads.objectKey} = ${pdfObjects.objectKey}
 ) and not exists (
-  select 1 from ${jobs} where ${jobs.objectKey} = ${pdfObjects.objectKey} and ${jobs.fileDeletedAt} is null
+  select 1 from ${jobs} where ${pdfObjects.objectKey} in (${jobs.objectKey}, ${jobs.frontKey}, ${jobs.backKey}) and ${jobs.fileDeletedAt} is null
 )`
 
 export async function releasePdf(objectKey: string) {

@@ -15,6 +15,9 @@ const reference = z.discriminatedUnion("kind", [
 async function listPrefix(kind: StoredFile["kind"]) {
   const files: StoredFile[] = []
   const prefix = `${kind}/`
+  // A pass PDF can be shared by several jobs or appear on another storage listing page.
+  const passOwner = new Map<string, StoredFile>()
+  const uncounted = new Map<string, number>()
   let startAfter: string | undefined
   do {
     const page = await bucket.list({ prefix, startAfter })
@@ -37,6 +40,8 @@ async function listPrefix(kind: StoredFile["kind"]) {
         .select({
           id: jobs.id,
           key: jobs.objectKey,
+          front: jobs.frontKey,
+          back: jobs.backKey,
           name: jobs.fileName,
           source: jobs.destination,
           pages: jobs.pages,
@@ -46,8 +51,17 @@ async function listPrefix(kind: StoredFile["kind"]) {
         })
         .from(jobs)
         .where(and(inArray(jobs.objectKey, keys), isNull(jobs.fileDeletedAt)))
-      for (const { key, name, createdAt, ...job } of rows)
-        files.push({ ...job, kind, name: name ?? `${job.id}.pdf`, createdAt: createdAt.toISOString(), ...usage(key) })
+      for (const { key, front, back, name, createdAt, ...job } of rows) {
+        const file: StoredFile = {
+          ...job,
+          kind,
+          name: name ?? `${job.id}.pdf`,
+          createdAt: createdAt.toISOString(),
+          ...usage(key)
+        }
+        files.push(file)
+        for (const pass of [front, back]) if (pass) passOwner.set(pass, file)
+      }
     }
     const sources = await db
       .select({
@@ -71,8 +85,12 @@ async function listPrefix(kind: StoredFile["kind"]) {
         expiresAt: expiresAt.toISOString(),
         ...usage(key)
       })
+    if (kind === "jobs") {
+      for (const [key, bytes] of objects) if (!counted.has(key)) uncounted.set(key, bytes)
+    }
     startAfter = page.isTruncated ? page.contents?.at(-1)?.key : undefined
   } while (startAfter)
+  for (const [key, file] of passOwner) file.storedBytes += uncounted.get(key) ?? 0
   return files
 }
 
@@ -107,14 +125,14 @@ export async function readFile(params: Record<string, string>, download: boolean
 
 export async function deleteFile(params: Record<string, string>) {
   const { kind, id } = reference.parse(params)
-  const key = await db.transaction(async tx => {
+  const keys = await db.transaction(async tx => {
     if (kind === "uploads") {
       const [file] = await tx.delete(uploads).where(eq(uploads.id, id)).returning({ key: uploads.objectKey })
       if (!file) throw new HttpError(404, "file_missing")
-      return file.key
+      return [file.key]
     }
     const [job] = await tx
-      .select({ key: jobs.objectKey, state: jobs.state })
+      .select({ key: jobs.objectKey, front: jobs.frontKey, back: jobs.backKey, state: jobs.state })
       .from(jobs)
       .where(and(eq(jobs.id, id), isNull(jobs.fileDeletedAt)))
       .for("update")
@@ -124,7 +142,7 @@ export async function deleteFile(params: Record<string, string>) {
       .update(jobs)
       .set({ fileDeletedAt: sql`now()`, fileName: null })
       .where(eq(jobs.id, id))
-    return job.key
+    return [job.key, job.front, job.back]
   })
-  await releasePdf(key)
+  for (const key of new Set(keys)) if (key) await releasePdf(key)
 }

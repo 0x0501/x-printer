@@ -1,13 +1,19 @@
-import type { JobEvent, JobRecord, Status } from "@x-printer/shared"
+import type { JobEvent, JobRecord, ManualProgress, Status } from "@x-printer/shared"
 import { m } from "@/paraglide/messages.js"
+
+export function reloadMessage(pass: ManualProgress) {
+  return m.reload_stack({ sheets: pass.sheets, order: pass.reloadOrder === "same" ? m.first_first() : m.last_first() })
+}
 
 export function QueueNotes({ job }: { job: Status | JobRecord }) {
   const problem = job.printerProblem
   const id = "blockingJobId" in job ? job.blockingJobId : null
   const blocked = id || ("blockedByReview" in job && job.blockedByReview)
-  if (!blocked && !problem) return null
+  const reload = "blockedByReload" in job && job.blockedByReload
+  if (!blocked && !problem && !reload) return null
   return (
     <>
+      {reload && <p>{m.blocked_reload()}</p>}
       {blocked && <p>{id ? m.blocked_job({ id }) : m.blocked_review()}</p>}
       {problem && <p>{problem === "capability" ? m.no_mode() : m[`fault_${problem}`]()}</p>}
       {job.waitMinutes > 0 && <p>{m.queue_wait({ minutes: job.waitMinutes })}</p>}

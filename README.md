@@ -39,6 +39,14 @@ Distribute `apps/native/dist/x-printer.exe` to each [Windows station](deploy/REA
 
 If a job shows **Awaiting review**, check the Windows queue and output tray before requeuing. See [queue recovery](deploy/README.md#6-queue-recovery).
 
+## Two-sided and odd or even pages
+
+In a PDF or DOCX, **Print pages** filters the original page numbers within the selected range. **Two-sided** uses X Printer to run two single-sided passes by default. Keep the tracking page open. When **Reload paper** appears, wait for all sheets, reload the entire stack for the blank sides and click **Paper loaded · Print backs**. The station receives the second PDF automatically. No one needs to use the Windows desktop.
+
+Choose **Last sheet first** if the printer will feed the last front sheet first after reloading. Choose **First sheet first** for the opposite path. With three selected pages the fronts are 1 and 3. The default back order is blank then 2. Keep blank-page skipping off. Each copy starts on a new sheet. A single selected page needs no reload. Each pass fits the station's 200-page PDF limit, so managed duplex supports up to 200 sheets including copies.
+
+X Printer keeps the printer reserved for this job until it finishes or is stopped. This covers jobs sent through the same X Printer queue. Keep other sources away from the tray. See [setup and recovery](deploy/README.md#6-queue-recovery) and [verification](verification/duplex/README.md).
+
 ## Local development
 
 Use a separate checkout with Bun, Node.js and Docker Compose. Run from the repository root.
@@ -70,4 +78,26 @@ For REST, use paths relative to `/api/v1` and the same HTTP key throughout.
 2. Upload a PDF, PNG, JPEG or WebP to `POST /files` using the multipart field `files`.
 3. Submit `POST /jobs` with `{"printer":"Front desk","fileKeys":["<file-key>"]}` and a fresh UUID v4 in `Idempotency-Key`.
 4. Check `GET /jobs/{id}` for progress. If the submission response was lost, look up `GET /jobs?requestId=<uuid>` and reuse the same UUID and body for any retry.
-5. For a job in review, confirm the output before sending `POST /jobs/{id}/resolve` with the current attempt and chosen action, such as `{"attempt":1,"action":"mark_printed"}`.
+5. For managed duplex, wait for `awaiting_reload` and follow the instructions below.
+6. For a job in review, confirm the output before sending `POST /jobs/{id}/resolve` with the current attempt and chosen action, such as `{"attempt":1,"action":"mark_printed"}`. Review applies only to the current pass.
+
+### Example with a managed reload
+
+Send the same options to `POST /jobs` or MCP `print_files`. Use a fresh request ID per intended job.
+
+```json
+{
+  "printer": "Front desk",
+  "fileKeys": ["<file-key>"],
+  "range": "2-8",
+  "pageSubset": "odd",
+  "manualDuplex": true,
+  "reloadOrder": "reverse"
+}
+```
+
+- `pageSubset` accepts `all`, `odd` or `even`. Page numbers span files in merge order. This example selects 3, 5 and 7. Omit `manualDuplex` to print the selection single-sided. With no numeric range, `range: "odd"` and `range: "even"` also work.
+- Use `manualDuplex: true` even if the printer advertises duplex but its driver asks for confirmation. The existing `duplex: true` requests the driver's own duplex mode and cannot be combined with managed reloads. `reloadOrder` accepts `reverse` (default) or `same`.
+- Poll `GET /jobs/{id}` or `get_print_progress`. A two-pass job includes `manualDuplex.side`, `sheets` and `reloadOrder`. Only prompt for this job at `awaiting_reload`. A queued job with `blockedByReload` is waiting for another job.
+- Once the user has reloaded, send `POST /jobs/{id}/confirm-reload` with `{"attempt":1,"confirmed":true}`, using the actual attempt. On HTTP 409 or lost response, read progress again. In MCP call `confirm_paper_reload` with `id` and `attempt` for a form. If forms are unavailable, ask in chat and supply `confirmed: true` only after explicit confirmation. Resume polling the original job. Only `completed` means both passes finished.
+- To stop while waiting, use `DELETE /jobs/{id}` or `cancel_print`. Remove any reloaded paper before releasing the queue.

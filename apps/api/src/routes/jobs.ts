@@ -7,7 +7,16 @@ import { z } from "zod"
 import { allowTracking, canTrack, verifyCap } from "@/api/cap"
 import { codes, db, jobs } from "@/api/db"
 import { type ApiEnv, getOnly, HttpError, idSchema, json } from "@/api/http"
-import { destination, onlinePrinters, resolveReview, reviewInput, status } from "@/api/queue"
+import {
+  type Submitter,
+  confirmReload,
+  destination,
+  onlinePrinters,
+  reloadInput,
+  resolveReview,
+  reviewInput,
+  status
+} from "@/api/queue"
 import { wake } from "@/api/websocket"
 import { maxPdf, storedName } from "@/api/storage"
 import { checksum, enqueue, readPdf } from "@/api/submission"
@@ -67,20 +76,23 @@ jobRoutes.get("/jobs/:id", getOnly, async context => {
   return json({ ...job, ...(await allowTracking(id)) })
 })
 
-jobRoutes.post("/jobs/:id/resolve", async context => {
+jobRoutes.post("/jobs/:id/:decision{resolve|confirm-reload|cancel-reload}", async context => {
   const id = idSchema.parse(context.req.param("id"))
   if (!canTrack(id, context.req.header("x-job-token") ?? "")) throw new HttpError(403, "captcha")
   const submission = z.uuid().parse(context.req.header("x-job-submission"))
-  const input = reviewInput.parse(await context.req.raw.json())
-  const job = await db.transaction(tx =>
-    resolveReview(tx, id, input, {
+  const body = await context.req.raw.json()
+  const job = await db.transaction(tx => {
+    const owner: Submitter = {
       submission,
       async authorizeRequeue(codeId, target, settings) {
         const code = await access(codeId, tx)
         if (!permitsJob(code, target, settings)) throw new HttpError(403, "restricted")
       }
-    })
-  )
+    }
+    if (context.req.param("decision") === "resolve") return resolveReview(tx, id, reviewInput.parse(body), owner)
+    const { attempt } = reloadInput.parse(body)
+    return confirmReload(tx, id, attempt, owner, context.req.param("decision") === "cancel-reload")
+  })
   wake(job.deviceId)
   return json({ id, state: job.state })
 })

@@ -322,6 +322,7 @@ type execution struct {
 	local  *store
 	server *api
 	lease
+	reprint   int
 	handedOff bool
 }
 

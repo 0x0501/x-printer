@@ -3,6 +3,7 @@ import type { JobClient, Settings } from "@x-printer/shared"
 import { sql } from "drizzle-orm"
 import { PDFDocument } from "pdf-lib"
 import { jobs, type printers } from "@/api/db"
+import { passPdfs } from "@/api/duplex"
 import { HttpError } from "@/api/http"
 import { storePdfs } from "@/api/pdf-objects"
 import { destination, recordState, type Transaction } from "@/api/queue"
@@ -45,7 +46,19 @@ type Submission = {
 export async function enqueue({ selected, data, authorize, request, ...job }: Submission) {
   if (data.length > maxPdf) throw new HttpError(413, "large")
   if (!job.pages || job.pages > 200 || job.pages * job.settings.copies > 500) throw new HttpError(400, "pages")
-  const result = await storePdfs(new Map([[job.sha256, data]]), async (tx, keys) => {
+  const content = new Map([[job.sha256, data]])
+  function addPass(bytes: Uint8Array) {
+    const hash = checksum(bytes)
+    content.set(hash, bytes)
+    return hash
+  }
+  let frontHash: string | undefined, backHash: string | undefined
+  if (job.settings.manualDuplex && job.pages > 1) {
+    const { front, back } = await passPdfs(data, job.pages, job.settings)
+    frontHash = addPass(front)
+    backHash = addPass(back)
+  }
+  const result = await storePdfs(content, async (tx, keys) => {
     await tx.execute(sql`select pg_advisory_xact_lock(782816, hashtext(${selected.deviceId}))`)
     const owner = await authorize(tx)
     const printer = await destination(tx, selected.id, job.settings)
@@ -58,6 +71,8 @@ export async function enqueue({ selected, data, authorize, request, ...job }: Su
         ...owner,
         id: randomBytes(8).toString("hex").toUpperCase(),
         objectKey: keys.get(job.sha256)!,
+        frontKey: frontHash ? keys.get(frontHash)! : null,
+        backKey: backHash ? keys.get(backHash)! : null,
         state: "queued",
         target: printer.id,
         destination: printer.name,

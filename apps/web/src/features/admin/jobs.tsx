@@ -45,7 +45,13 @@ export function PdfPreview({ path, name, settings }: { path: string; name: strin
 
 export function JobStatus({ job }: { job: Pick<JobRecord, "state"> }) {
   const tone =
-    job.state === "completed" ? "good" : job.state === "review" ? "warning" : job.state === "failed" ? "failed" : ""
+    job.state === "completed"
+      ? "good"
+      : job.state === "review" || job.state === "awaiting_reload"
+        ? "warning"
+        : job.state === "failed"
+          ? "failed"
+          : ""
   return <span className={`status ${tone}`}>{m[job.state]()}</span>
 }
 
@@ -73,7 +79,11 @@ function Details({ id }: { id: string }) {
       [
         settings.paper,
         settings.color ? m.color() : m.mono(),
-        settings.duplex ? m.double() : m.single(),
+        job.manualDuplex
+          ? `${m.managed()} · ${job.manualDuplex.side === "front" ? m.front_pass() : m.back_pass()}`
+          : settings.duplex
+            ? m.hardware()
+            : m.single(),
         m.summary({ pages: job.pages, copies: settings.copies })
       ].join(" · ")
     ],

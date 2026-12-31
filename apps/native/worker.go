@@ -383,7 +383,7 @@ func (station *station) execute(ctx context.Context, server *api, item *job, dev
 	defer renewing.Wait()
 	defer stop()
 	plan, pdf, err := prepare(work, server, item, devices)
-	run := execution{local: station.local, server: server, lease: item.lease}
+	run := execution{local: station.local, server: server, lease: item.lease, reprint: item.Reprint}
 	stage := "download"
 	if err == nil && (ctx.Err() != nil || work.Err() != nil) {
 		err = errors.New("station stopped or lease expired")

@@ -11,6 +11,7 @@ import { eventSources, jobReasons, jobStates, printerFaults, printerProblems } f
 import { z } from "zod"
 import { HttpError } from "@/api/http"
 import {
+  confirmInput,
   decodeFiles,
   historyInput,
   jobInput,
@@ -27,9 +28,14 @@ const choosePrinter =
   "Ask the user which printer to use. Never select a printer automatically, even if only one is available."
 const trackJob =
   "Call get_print_progress immediately with the submitted or recovered job id. Keep checking every 5 seconds while queued, leased or printing. Space checks up to 30 seconds apart if unchanged. Only completed confirms success."
+const reloadChoice = z.object({
+  confirmed: z.boolean().describe("I have reloaded the stack and am ready to print the backs.")
+})
+const reloadInstructions =
+  "For two-sided printing with paper reloading, use manualDuplex=true and duplex=false, even if the driver advertises duplex. At awaiting_reload call confirm_paper_reload with id and attempt, omitting confirmed to ask the user. Never confirm before the user has reloaded the stack."
 const reviewChoice = z.object({ action: resolveInput.shape.action })
 const reviewOptions =
-  "Choose mark_printed if all copies printed. Choose requeue to print the whole job again only if nothing printed and nothing is pending. Choose cancel to close the job in X Printer. Windows may still print pages already sent."
+  "Choose mark_printed if all copies of the current pass printed. Choose requeue to repeat only the current pass if nothing from this pass printed and nothing is pending. Choose cancel to close the job in X Printer. Windows may still print pages already sent."
 const readOnly = { readOnlyHint: true, openWorldHint: false }
 const printerInfo = z.strictObject({
   id: z.uuid().describe("Printer registry ID. Pass the name as printer in tool calls."),
@@ -58,6 +64,10 @@ const recovery: Record<string, string> = {
   file_type: "Provide an unencrypted PDF or a PNG, JPEG or WebP image up to 25 megapixels.",
   pdf: "Provide a readable, unencrypted PDF. Export the source to PDF again if needed.",
   large: "Reduce the files so the input, converted batch and final PDF each fit in 30 MiB.",
+  sheets: "Use at most 200 sheets including copies for manual duplex.",
+  reload_required:
+    "Ask the user to reload the paper as instructed. After explicit confirmation only, call confirm_paper_reload with the same id, attempt and confirmed=true.",
+  reload_unconfirmed: "No backs were queued. Wait for the user to reload and confirm.",
   pages: "Use 1–200 pages combined before selection and at most 500 selected pages including copies.",
   range: "Count pages across files in fileKeys order, starting at 1. Use all or a selection such as 1-3,5.",
   margin: "Reduce the margins to leave printable space on the chosen paper.",
@@ -66,7 +76,7 @@ const recovery: Record<string, string> = {
   missing: "Check the print_files job id, the original MCP key and its current printer access.",
   review_required: `Ask the user to check the Windows queue and output tray. ${reviewOptions} Wait for their choice before calling resolve_print_job with action.`,
   review_unconfirmed: "No review decision was applied. Stop and wait for the user.",
-  stale: "Read get_print_progress again. A new review attempt needs a fresh user decision.",
+  stale: "Read get_print_progress again. A new attempt needs a fresh user decision.",
   restricted: "The key's printer access changed. Check list_printers before choosing a destination.",
   unauthorized: "Check the MCP key's validity and permissions in X Printer.",
   submission_conflict:
@@ -100,7 +110,7 @@ function createServer(service: Printing) {
     {
       name: "x-printer",
       title: "X Printer",
-      version: "1.3.0",
+      version: "1.4.0",
       description:
         "Find authorized printers, print PDFs and images, search print history, track jobs and resolve reviews."
     },
@@ -112,7 +122,8 @@ function createServer(service: Printing) {
         "Save a fresh requestId before each intended job and pass it to print_files. On timeout, use list_print_jobs with that requestId.",
         "Only retry the identical request with the same requestId and key. Without a requestId, review recent jobs and ask before resubmitting.",
         trackJob,
-        "Report blockers and state changes. blockedByReview refers to an earlier job. Use cancel_print for queued or leased jobs on request. Stop on completed, failed or cancelled.",
+        reloadInstructions,
+        "Report blockers and state changes. blockedByReview and blockedByReload refer to earlier jobs. Use cancel_print for queued, leased or awaiting_reload jobs on request. Stop on completed, failed or cancelled.",
         "At review, pause polling, explain the latest event and call resolve_print_job with id and attempt to ask the user. Supply action only for their explicit choice on that attempt. Check progress after a decision and resume tracking after requeue. Never submit a duplicate."
       ].join(" ")
     }
@@ -178,7 +189,7 @@ function createServer(service: Printing) {
     "print_files",
     {
       title: "Submit a physical print job",
-      description: `Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, centered on A4 landscape, one monochrome single-sided copy. Use layout to align, resize, offset or rotate each page. Pass requestId for safe retries. Recover a lost id with list_print_jobs. ${trackJob}`,
+      description: `Submit one physical job on the user's chosen printer. Ask if unspecified, even for one printer. Defaults to all pages, centered on A4 landscape, one monochrome single-sided copy. Use layout to align, resize, offset or rotate each page. Pass requestId for safe retries. Recover a lost id with list_print_jobs. ${trackJob} ${reloadInstructions}`,
       inputSchema: printInput.extend({
         requestId: requestIdSchema
           .optional()
@@ -249,11 +260,19 @@ function createServer(service: Printing) {
     {
       title: "Check print progress",
       description:
-        "Read the latest state, blockers and events by job id. Keep polling submitted jobs while queued, leased or printing. Stop on completed, failed or cancelled. For review, pause and call resolve_print_job with id and attempt, omitting action to ask the user. blockedByReview concerns an earlier job.",
+        "Read the latest state, blockers and events by job id. Keep polling submitted jobs while queued, leased or printing. At awaiting_reload use confirm_paper_reload to ask the user. Stop on completed, failed or cancelled. For review, pause and call resolve_print_job with id and attempt, omitting action to ask the user. blockedByReview concerns an earlier job.",
       inputSchema: jobInput,
       outputSchema: jobSummary.extend({
         ahead: z.int().nonnegative().describe("Earlier active jobs at this printer. Zero also occurs while printing."),
         attempt: z.int().nonnegative(),
+        manualDuplex: z
+          .strictObject({
+            side: z.enum(["front", "back"]),
+            sheets: z.int().positive(),
+            reloadOrder: z.enum(["reverse", "same"])
+          })
+          .nullable(),
+        blockedByReload: z.boolean().describe("An earlier job is waiting for paper to be reloaded."),
         blockedByReview: z.boolean().describe("An earlier job needs review before this job can start."),
         waitMinutes: z.int().nonnegative().describe("Minutes since submission for queued jobs."),
         printerProblem: z.enum(printerProblems).nullable(),
@@ -274,6 +293,47 @@ function createServer(service: Printing) {
         const job = await service.getJob(input)
         return { ...job, createdAt: job.createdAt.toISOString() }
       })
+  )
+  server.registerTool(
+    "confirm_paper_reload",
+    {
+      title: "Continue printing the backs",
+      description: `${reloadInstructions} If forms are unavailable, show the reload instructions in chat. After confirmation refresh get_print_progress. Do not submit another job.`,
+      inputSchema: confirmInput.extend({
+        confirmed: z
+          .boolean()
+          .optional()
+          .describe("Omit to prompt. Set true only after explicit confirmation for this job and attempt.")
+      }),
+      outputSchema: jobInput.extend({ state: jobState }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }
+    },
+    async ({ id, attempt, confirmed }, context) => {
+      const { inputResponses, envelope } = context.mcpReq
+      const key = `reload_${id}_${attempt}`
+      if (inputResponses) {
+        if (confirmed !== undefined || acceptedContent(inputResponses, key, reloadChoice)?.confirmed !== true)
+          return toolError(new HttpError(400, "reload_unconfirmed"))
+      } else if (confirmed === false) return toolError(new HttpError(400, "reload_unconfirmed"))
+      if (inputResponses || confirmed === true) return result(() => service.confirm({ id, attempt, confirmed: true }))
+      try {
+        const job = await service.getJob({ id })
+        if (job.state !== "awaiting_reload" || job.attempt !== attempt || !job.manualDuplex)
+          throw new HttpError(409, "stale")
+        const { sheets, reloadOrder } = job.manualDuplex
+        const message = `Wait for all ${sheets} sheets for job ${id} on ${JSON.stringify(job.destination)}. Reload the full stack to print on the blank side. Feed the ${reloadOrder === "same" ? "first" : "last"} printed sheet first. Confirm here to continue.`
+        if (!supportsForm(envelope)) {
+          const error = toolError(new HttpError(400, "reload_required"))
+          error.content.push({ type: "text", text: message })
+          return error
+        }
+        return inputRequired({
+          inputRequests: { [key]: inputRequired.elicit({ message, requestedSchema: reloadChoice }) }
+        })
+      } catch (error) {
+        return toolError(error)
+      }
+    }
   )
   server.registerTool(
     "resolve_print_job",
@@ -319,7 +379,7 @@ function createServer(service: Printing) {
     {
       title: "Cancel a pending print job",
       description:
-        "Cancel a queued or leased job on user request. Already cancelled jobs return cancelled=true. If false, refresh get_print_progress. For review, use resolve_print_job to confirm the user's choice for the current attempt.",
+        "Cancel a queued, leased or awaiting_reload job on user request. Already cancelled jobs return cancelled=true. If false, refresh get_print_progress. For review, use resolve_print_job to confirm the user's choice for the current attempt.",
       inputSchema: jobInput,
       outputSchema: jobInput.extend({ cancelled: z.boolean(), state: jobState }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }

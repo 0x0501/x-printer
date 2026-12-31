@@ -27,14 +27,22 @@ export const printSettings = z.strictObject({
   color: z.boolean(),
   copies: z.int().min(1).max(99),
   duplex: z.boolean(),
+  manualDuplex: z.boolean().optional(),
+  reloadOrder: z.enum(["reverse", "same"]).optional(),
   margin: z.union([distance, margins]),
   layout: printLayout.optional()
 })
-export const settingsSchema = printSettings.refine(value =>
-  value.kind === "docx" ? !value.layout : !value.duplex && value.copies === 1 && value.margin === 0
+export function validSides(value: Pick<Settings, "duplex" | "manualDuplex" | "reloadOrder">) {
+  return value.manualDuplex ? !value.duplex : !value.reloadOrder
+}
+
+export const settingsSchema = printSettings.refine(
+  value =>
+    validSides(value) &&
+    (value.kind === "docx" ? !value.layout : !value.duplex && value.copies === 1 && value.margin === 0)
 )
 
-export type Settings = z.infer<typeof settingsSchema>
+export type Settings = z.infer<typeof printSettings>
 export type Margins = z.infer<typeof margins>
 
 export function pageMargins(margin: Settings["margin"]): Margins {
@@ -152,7 +160,16 @@ export type ApiKey = Pick<Code, "id" | "name" | "enabled" | "startsAt" | "expire
   printerIds: string[] | null
   suffix: string
 }
-export const jobStates = ["queued", "leased", "printing", "review", "completed", "failed", "cancelled"] as const
+export const jobStates = [
+  "queued",
+  "leased",
+  "printing",
+  "awaiting_reload",
+  "review",
+  "completed",
+  "failed",
+  "cancelled"
+] as const
 export type JobState = (typeof jobStates)[number]
 export const reviewActions = ["mark_printed", "requeue", "cancel"] as const
 export type ReviewAction = (typeof reviewActions)[number]
@@ -181,7 +198,14 @@ export type QueueStatus = {
   printerProblem: (typeof printerProblems)[number] | null
 }
 export type JobTracking = { id: string; trackingToken: string }
+export type ManualProgress = {
+  side: "front" | "back"
+  sheets: number
+  reloadOrder: "reverse" | "same"
+}
 export type Status = QueueStatus & {
+  manualDuplex: ManualProgress | null
+  blockedByReload: boolean
   id: string
   state: JobState
   attempt: number
@@ -211,6 +235,7 @@ export type JobClient = {
 }
 export type JobRecord = Pick<QueueStatus, "printerProblem" | "waitMinutes"> & {
   id: string
+  manualDuplex: ManualProgress | null
   blockingJobId: string | null
   printer: string
   state: JobState
@@ -268,9 +293,18 @@ export function permitsJob(policy: PrintPolicy, target: string, settings: Settin
   )
 }
 
-export function pageNumbers(range: string, total: number) {
+export const pageSubsets = ["all", "odd", "even"] as const
+export type PageSubset = (typeof pageSubsets)[number]
+
+export function pageNumbers(range: string, total: number, subset: PageSubset = "all") {
+  if (range === "odd" || range === "even") {
+    if (subset !== "all" && subset !== range) return []
+    subset = range
+    range = ""
+  }
+  const included = (page: number) => subset === "all" || page % 2 === (subset === "odd" ? 1 : 0)
   if (total < 1 || total > 200) return []
-  if (!range) return Array.from({ length: total }, (_, index) => index + 1)
+  if (!range) return Array.from({ length: total }, (_, index) => index + 1).filter(included)
   const result = new Set<number>()
   for (const part of range.split(/[,，]/)) {
     const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(part.trim())
@@ -280,5 +314,5 @@ export function pageNumbers(range: string, total: number) {
     if (first < 1 || last < first || last > total) return []
     for (let page = first; page <= last; page++) result.add(page)
   }
-  return [...result].sort((left, right) => left - right)
+  return [...result].filter(included).sort((left, right) => left - right)
 }

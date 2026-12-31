@@ -149,7 +149,12 @@ export async function changeKey(
       const [pending] = await tx
         .select({ id: jobs.id })
         .from(jobs)
-        .where(and(eq(jobs.deviceId, deviceId), inArray(jobs.state, ["queued", "leased", "printing", "review"])))
+        .where(
+          and(
+            eq(jobs.deviceId, deviceId),
+            inArray(jobs.state, ["queued", "leased", "printing", "review", "awaiting_reload"])
+          )
+        )
         .limit(1)
       if (pending) throw new HttpError(409, "device_busy")
     }

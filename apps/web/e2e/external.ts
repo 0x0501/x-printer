@@ -72,7 +72,7 @@ export async function checkExternalPrinting(
   assert.match(discovery.instructions, /while queued, leased or printing/)
   assert.match(discovery.instructions, /resolve_print_job/)
   const tools = (await rpc("tools/list", {})).tools
-  assert.equal(tools.length, 8)
+  assert.equal(tools.length, 9)
   assert.deepEqual((await rpc("tools/list", {}, true)).tools, tools)
   for (const tool of tools) {
     assert(tool.title && tool.description)
@@ -455,6 +455,118 @@ export async function checkExternalPrinting(
   assert.equal(resolved.state, "cancelled")
   assert.equal(resolved.events.at(-1).source, "mcp")
   console.log("PASS owner-scoped review forms, chat fallback, FIFO blockers, concurrent requeue and retained history")
+  const manual = { printer, fileKeys, manualDuplex: true, copies: 2 }
+  const submitManual = (patch: object = {}) => post("v1/jobs", tokens.http, { ...manual, ...patch })
+  for (const patch of [
+    { duplex: true },
+    { manualDuplex: false, reloadOrder: "same" },
+    { pageSubset: "even", range: "1" }
+  ])
+    assert.equal((await submitManual(patch)).status, 400)
+  const twoPass = await (await submitManual()).json()
+  const confirmPath = `v1/jobs/${twoPass.id}/confirm-reload`
+  const confirmed = { attempt: 1, confirmed: true }
+  const getPass = async (id: string, generation: number, length: number) => {
+    const pass = await claim()
+    assert.equal(pass.id, id)
+    assert.equal(pass.reprint, generation)
+    assert.equal(pass.settings.duplex, false)
+    assert.equal(pass.settings.copies, 1)
+    const data = await (await fetch(pass.url)).arrayBuffer()
+    assert.equal(new Bun.CryptoHasher("sha256").update(data).digest("hex"), pass.sha256)
+    const pdf = await PDFDocument.load(data)
+    assert.equal(pdf.getPageCount(), length)
+    const report = (state: string) => device("event", { id, lease: pass.lease, state })
+    assert((await report("printing")).ok)
+    return { pdf, report }
+  }
+  const fronts = await getPass(twoPass.id, 0, 4)
+  assert.equal((await post(confirmPath, tokens.http, confirmed)).status, 409)
+  assert((await fronts.report("completed")).ok)
+  const queued = await (await submitManual({ range: "even", copies: 1 })).json()
+  const nextProgress = await (await rest(`jobs/${queued.id}`)).json()
+  assert.equal(nextProgress.ahead, 1)
+  assert.equal(nextProgress.blockedByReload, true)
+  assert.equal(nextProgress.blockedByReview, false)
+  assert.equal(nextProgress.pages, 1)
+  assert.equal(nextProgress.manualDuplex, null)
+  assert.equal(await claim(), null)
+  assert.equal((await post(confirmPath, tokens.other, confirmed)).status, 404)
+  assert.equal((await post(confirmPath, tokens.http, { attempt: 1 })).status, 400)
+  assert.equal((await post(confirmPath, tokens.http, { ...confirmed, attempt: 2 })).status, 409)
+  const confirms = await Promise.all(Array.from({ length: 10 }, () => post(confirmPath, tokens.http, confirmed)))
+  assert.equal(confirms.filter(r => r.ok).length, 1)
+  assert.equal(confirms.filter(r => r.status === 409).length, 9)
+  const backs = await getPass(twoPass.id, 1, 4)
+  assert.deepEqual(
+    backs.pdf.getPages().map(page => !!page.node.Contents()),
+    [false, true, false, true]
+  )
+  assert.equal((await fronts.report("completed")).status, 409)
+  assert((await backs.report("review")).ok)
+  assert.equal(
+    (await post(`v1/jobs/${twoPass.id}/resolve`, tokens.http, { attempt: 2, action: "requeue" })).status,
+    200
+  )
+  const retry = await getPass(twoPass.id, 2, 4)
+  assert.deepEqual(
+    retry.pdf.getPages().map(page => !!page.node.Contents()),
+    [false, true, false, true]
+  )
+  assert((await retry.report("completed")).ok)
+  assert.equal((await (await rest(`jobs/${twoPass.id}`)).json()).state, "completed")
+  const single = await getPass(queued.id, 0, 1)
+  assert((await single.report("completed")).ok)
+  assert.equal((await (await rest(`jobs/${queued.id}`)).json()).state, "completed")
+  console.log(
+    "PASS HTTP duplex, blank backs per copy, parity, FIFO, authorization, concurrent confirmations and back-only retry"
+  )
+  const request = {
+    printer,
+    fileKeys: [report.key, photo.key],
+    manualDuplex: true,
+    pageSubset: "odd",
+    reloadOrder: "same"
+  }
+  const mcpJob = (await call("print_files", request)).structuredContent
+  const reload = "confirm_paper_reload"
+  const confirmation = { ...mcpJob, attempt: 1 }
+  const firstSide = await getPass(mcpJob.id, 0, 1)
+  assert((await firstSide.report("review")).ok)
+  assert.equal(
+    (await call("resolve_print_job", { ...confirmation, action: "mark_printed" })).structuredContent.state,
+    "awaiting_reload"
+  )
+  const tracking = (await call("get_print_progress", mcpJob)).structuredContent
+  assert.deepEqual(tracking.manualDuplex, { side: "front", sheets: 1, reloadOrder: "same" })
+  assert.equal((await call(reload, confirmation, true)).content[0].text, "reload_required")
+  const formResult = await call(reload, confirmation)
+  assert.equal(formResult.resultType, "input_required", JSON.stringify(formResult))
+  const [reloadKey] = Object.keys(formResult.inputRequests)
+  assert.match(formResult.inputRequests[reloadKey].params.message, /first printed sheet first/)
+  const respond = (answer: object) =>
+    rpc("tools/call", { name: reload, arguments: confirmation, inputResponses: { [reloadKey]: answer } })
+  for (const answer of [
+    { action: "decline" },
+    { action: "cancel" },
+    { action: "accept", content: { confirmed: false } }
+  ])
+    assert((await respond(answer)).isError)
+  assert.equal(await claim(), null)
+  const acceptedReload = { action: "accept", content: { confirmed: true } }
+  assert.equal((await respond(acceptedReload)).structuredContent.state, "queued")
+  assert.equal((await respond(acceptedReload)).content[0].text, "stale")
+  const secondSide = await getPass(mcpJob.id, 1, 1)
+  assert((await secondSide.report("completed")).ok)
+  assert.equal((await call("get_print_progress", mcpJob)).structuredContent.state, "completed")
+  const stop = (await call("print_files", request)).structuredContent
+  assert((await (await getPass(stop.id, 0, 1)).report("completed")).ok)
+  assert((await call("cancel_print", stop)).structuredContent.cancelled)
+  assert.equal((await call(reload, { ...stop, ...confirmed })).content[0].text, "stale")
+  assert.equal(await claim(), null)
+  console.log(
+    "PASS MCP managed duplex, first-pass review, form, decline, chat fallback, stale confirmation and cancellation"
+  )
   const simulated = await post("v1/jobs", tokens.http, {
     printer,
     fileKeys,

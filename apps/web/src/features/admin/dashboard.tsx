@@ -1,3 +1,4 @@
+import { reloadMessage } from "@/components/job-activity"
 import { useQueryClient } from "@tanstack/react-query"
 import { Check, Plus, QrCode, RotateCcw, Trash2, X } from "lucide-react"
 import { useRef, useState } from "react"
@@ -80,6 +81,15 @@ export default function AdminDashboard({
       separate: true,
       run: () => setEditing({ kind: "job", job, state: "failed", label: m.stop() })
     }
+    if (job.state === "awaiting_reload")
+      return [
+        {
+          label: m.reload_confirm(),
+          icon: Check,
+          run: () => setEditing({ kind: "job", job, state: "queued", label: m.reload_confirm() })
+        },
+        cancel
+      ]
     if (job.state === "queued") return [cancel]
     if (job.state !== "review") return []
     return [
@@ -258,7 +268,11 @@ export default function AdminDashboard({
               <DialogTitle>
                 {editing.label} · {editing.job.id}
               </DialogTitle>
-              <DialogDescription>{m.warning()}</DialogDescription>
+              <DialogDescription>
+                {editing.job.state === "awaiting_reload" && editing.job.manualDuplex && editing.state === "queued"
+                  ? reloadMessage(editing.job.manualDuplex)
+                  : m.warning()}
+              </DialogDescription>
               <DialogFooter>
                 <Button
                   label={editing.label}

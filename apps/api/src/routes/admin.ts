@@ -141,7 +141,7 @@ adminRoutes.post("/resolve", async context => {
       id: idSchema,
       attempt: z.int().nonnegative(),
       state: z.enum(["queued", "completed", "failed"]),
-      from: z.enum(["queued", "review"]).optional()
+      from: z.enum(["queued", "review", "awaiting_reload"]).optional()
     })
     .parse(await context.req.raw.json())
   await resolve(input.id, input.attempt, input.state, input.from)

@@ -50,6 +50,8 @@ export function explain(error: unknown) {
         return m.rate()
       case "large":
         return m.large()
+      case "sheets":
+        return m.sheets_limit()
       case "pages":
         return m.pages_limit()
       case "capability":

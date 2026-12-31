@@ -188,6 +188,22 @@ test("review requires both tracking and the original submission proof", async ()
   }
 })
 
+test("reload and cancellation need tracking plus the original submission proof", async () => {
+  const { allowTracking } = await import("@/api/cap")
+  const id = "AC000000000000FF"
+  const { trackingToken } = await allowTracking(id)
+  for (const route of ["confirm-reload", "cancel-reload"]) {
+    const send = (headers: Record<string, string>) =>
+      request(`/jobs/${id}/${route}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ attempt: 1, confirmed: true })
+      })
+    expect((await send({ "X-Job-Submission": crypto.randomUUID() })).status).toBe(403)
+    expect((await send({ "X-Job-Token": trackingToken })).status).toBe(400)
+  }
+})
+
 test("separate retryable preflight errors from existing Windows jobs", () => {
   expect(transition("leased", "retry", 2)).toBe("queued")
   expect(transition("leased", "retry", 3)).toBe("failed")

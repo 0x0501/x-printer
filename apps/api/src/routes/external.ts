@@ -3,6 +3,7 @@ import { authenticate } from "@/api/api-keys"
 import { type ApiEnv, getOnly, HttpError, json } from "@/api/http"
 import { handleMcp } from "@/api/mcp"
 import {
+  confirmInput,
   decodeFiles,
   historyInput,
   jobInput,
@@ -79,6 +80,10 @@ externalRoutes.get("/v1/jobs", getOnly, async context => {
 externalRoutes.get("/v1/jobs/:id", getOnly, async context =>
   json(await context.var.service.getJob(jobInput.parse(context.req.param())))
 )
+externalRoutes.post("/v1/jobs/:id/confirm-reload", async context => {
+  const input = confirmInput.omit({ id: true }).parse(await context.req.raw.json())
+  return json(await context.var.service.confirm({ ...jobInput.parse(context.req.param()), ...input }))
+})
 externalRoutes.post("/v1/jobs/:id/resolve", async context => {
   const input = resolveInput.omit({ id: true }).parse(await context.req.raw.json())
   return json(await context.var.service.resolve({ ...jobInput.parse(context.req.param()), ...input }))

@@ -165,6 +165,9 @@ export const jobs = pgTable(
     objectKey: text("object_key").notNull(),
     fileName: text("file_name"),
     fileDeletedAt: instant("file_deleted_at"),
+    frontKey: text("front_key"),
+    backKey: text("back_key"),
+    backSide: boolean("back_side").notNull().default(false),
     sha256: text().notNull(),
     settings: jsonb().$type<Settings>().notNull(),
     pages: integer().notNull(),
@@ -189,6 +192,20 @@ export const jobs = pgTable(
     check("print_jobs_owner", sql`num_nonnulls(${table.access}, ${table.apiKeyId}) = 1`),
     unique("print_jobs_api_request_key").on(table.apiKeyId, table.requestId),
     index("job_object_key").on(table.objectKey),
+    index("job_front_key")
+      .on(table.frontKey)
+      .where(sql`${table.frontKey} is not null`),
+    index("job_back_key")
+      .on(table.backKey)
+      .where(sql`${table.backKey} is not null`),
+    check(
+      "print_jobs_passes",
+      sql`
+      (${table.frontKey} is null) = (${table.backKey} is null)
+      and (not ${table.backSide} or ${table.backKey} is not null)
+      and (${table.state} <> 'awaiting_reload' or (${table.frontKey} is not null and not ${table.backSide}))
+    `
+    ),
     index("api_job_history")
       .on(table.apiKeyId, table.seq)
       .where(sql`${table.apiKeyId} is not null`),
@@ -197,20 +214,20 @@ export const jobs = pgTable(
     check("print_jobs_pages_check", sql`${table.pages} between 1 and 200`),
     check(
       "print_jobs_state_check",
-      sql`${table.state} in ('queued','leased','printing','review','completed','failed','cancelled')`
+      sql`${table.state} in ('queued','leased','printing','review','awaiting_reload','completed','failed','cancelled')`
     ),
     index("print_fifo")
       .on(table.seq)
-      .where(sql`${table.state} in ('queued','leased','printing','review')`),
+      .where(sql`${table.state} in ('queued','leased','printing','review','awaiting_reload')`),
     index("device_fifo")
       .on(table.deviceId, table.seq)
-      .where(sql`${table.state} in ('queued','leased','printing','review')`),
+      .where(sql`${table.state} in ('queued','leased','printing','review','awaiting_reload')`),
     index("printer_fifo")
       .on(table.target, table.seq)
-      .where(sql`${table.state} in ('queued','leased','printing','review')`),
+      .where(sql`${table.state} in ('queued','leased','printing','review','awaiting_reload')`),
     uniqueIndex("one_active_per_printer")
       .on(table.target)
-      .where(sql`${table.state} in ('leased','printing','review')`)
+      .where(sql`${table.state} in ('leased','printing','review','awaiting_reload')`)
   ]
 )
 

@@ -1,4 +1,4 @@
-import { pageNumbers, type Settings } from "@x-printer/shared"
+import { pageNumbers, type PageSubset, type Settings } from "@x-printer/shared"
 import { fitPage, LayoutOverflowError, paperSize, type Sheet } from "@x-printer/shared/paper"
 import { and, eq, gt, inArray, lte, sql } from "drizzle-orm"
 import { degrees, PDFDocument } from "pdf-lib"
@@ -70,10 +70,10 @@ export async function purgeUploads() {
   await purgeUnusedPdfs()
 }
 
-export function selectPages(counts: number[], range: string, copies: number) {
+export function selectPages(counts: number[], range: string, copies: number, subset?: PageSubset) {
   const total = counts.reduce((sum, pages) => sum + pages, 0)
   if (total > 200) throw new HttpError(400, "pages")
-  const selection = pageNumbers(range === "all" ? "" : range, total)
+  const selection = pageNumbers(range === "all" ? "" : range, total, subset)
   if (!selection.length) throw new HttpError(400, "range")
   if (selection.length * copies > 500) throw new HttpError(400, "pages")
   let offset = 0
@@ -105,7 +105,13 @@ export async function appendPages(output: PDFDocument, input: PDFDocument, indic
   }
 }
 
-export async function composeFiles(key: Grant, fileKeys: string[], range: string, settings: Settings) {
+export async function composeFiles(
+  key: Grant,
+  fileKeys: string[],
+  range: string,
+  settings: Settings,
+  subset?: PageSubset
+) {
   const sheet = paperSize(settings.paper, settings.orientation, settings.margin, settings.layout)
   if (!sheet) throw new HttpError(400, "margin")
   const rows = await db
@@ -123,7 +129,8 @@ export async function composeFiles(key: Grant, fileKeys: string[], range: string
   const selected = selectPages(
     files.map(file => file.pages),
     range,
-    settings.copies
+    settings.copies,
+    subset
   )
   const output = await PDFDocument.create({ updateMetadata: false })
   for (const [index, file] of files.entries()) {

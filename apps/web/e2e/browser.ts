@@ -29,6 +29,7 @@ import { fontTables, type FontInfo } from "@x-printer/shared/trueType"
 import { fontCatalogue } from "@x-printer/api/fonts"
 
 const windowsQueues = process.argv.includes("--native")
+const duplexOnly = process.argv.includes("--duplex")
 const externalOnly = process.argv.includes("--external")
 const storageOnly = process.argv.includes("--storage")
 const devicesOnly = process.argv.includes("--devices")
@@ -2557,9 +2558,9 @@ async function send(
     assert.equal(disabled(en.color), true)
     assert.equal(disabled(en.double), false)
     select(west)
-    await until(() => !disabled(en.color) && disabled(en.double), "Capabilities not refreshed")
+    await until(() => !disabled(en.color) && !disabled(en.double), "Capabilities not refreshed")
     click(en.color)
-    assert.equal(disabled(en.double), true)
+    assert.equal(disabled(en.double), false)
     click(en.more_copies)
     click(en.fewer_copies)
     assert.equal(evaluate("document.querySelector('#copies').value"), "1")
@@ -2766,6 +2767,154 @@ async function checkQueue(ids: string[]) {
     [`${ids[0]}.pdf`, `${ids[2]}.pdf`].sort()
   )
   console.log("PASS virtual PDF, DOCX and image output, FIFO, exclusive claims, stale lease, admin retry and replay")
+}
+
+async function checkManagedDuplex() {
+  await submitLogin()
+  waitAction(en.new_code)
+  const site = "North"
+  const station = create("devices", { remark: site })
+  tokens.set(site, station.token)
+  const client = launch(site)
+  clients.push(client)
+  await client.ui.connect(site, false, windowsQueues ? undefined : station.token)
+  const [target] = await database`UPDATE printers SET enabled=true WHERE device_id=${station.id} RETURNING id,duplex`
+  assert(target)
+  const link = crypto.randomUUID()
+  await database`INSERT INTO access_codes (id, name, enabled, starts_at, printer_id, color_mode)
+    VALUES (${link}, 'Duplex test', true, now(), ${target.id}, 'mono')`
+  const preview = async (path: string) => {
+    browser("open", "about:blank")
+    browser("open", `${origin}/#access=${link}`)
+    waitAction(en.choose)
+    browser("upload", "#file", path)
+    browser("wait", ".xp-paper canvas")
+  }
+  await preview(resolve(folder, "pages.pdf"))
+  const count = (n: number) => text(en.summary.replace("{pages}", String(n)).replace("{copies}", "1"))
+  chooseOption("#subset", "odd")
+  await count(2)
+  chooseOption("#subset", "even")
+  await count(1)
+  chooseOption("#subset", "all")
+  await count(3)
+  click(en.double)
+  await text(en.managed_hint)
+  assert.equal(evaluate("document.querySelector('#feed-order').innerText.trim()"), en.last_first)
+  checkLayout("duplex-settings")
+  browser("click", "cap-widget")
+  await until(() => evaluate("!document.querySelector('.send button').disabled"), "Verification failed")
+  browser("click", ".send button")
+  await text(en.reload_confirm, 110)
+  const id = evaluate("document.querySelector('.result strong').innerText")
+  const [held] = await database`SELECT * FROM print_jobs WHERE id=${id}`
+  assert.equal(held.state, "awaiting_reload")
+  assert(!held.settings.duplex && held.settings.manualDuplex && !held.finished_at && !held.lease && !held.deadline)
+  assert.equal(held.attempt, 1)
+  const front = resolve(folder, unique + "-front.pdf")
+  const back = resolve(folder, unique + "-back.pdf")
+  const capture = async (path: string, pass: string, pages = 2) => {
+    const file = Bun.file(windowsQueues ? client.output : simulationOutput(site, pass))
+    const bytes = await file.arrayBuffer()
+    assert.equal((await PDFDocument.load(bytes)).getPageCount(), pages)
+    await Bun.write(path, bytes)
+  }
+  await capture(front, id)
+  const removeFile = () => evaluate(`fetch("/api/admin/jobs/${id}/pdf",{method:"DELETE"}).then(r=>r.status)`)
+  assert.equal(removeFile(), 409)
+  const [stored] = evaluate("fetch('/api/admin/storage').then(r=>r.json())")
+  const sizes = await Promise.all(
+    [held.object_key, held.front_key, held.back_key].map(async key => (await storage.file(key).stat()).size)
+  )
+  assert.equal(stored.bytes, sizes[0])
+  assert.equal(
+    stored.storedBytes,
+    sizes.reduce((sum, n) => sum + n, 0)
+  )
+  if (!windowsQueues) {
+    // A restart must leave both PDFs live and the waiting state intact.
+    server.kill()
+    await server.exited
+    server = launchTestServer()
+    await ready()
+    browser("open", `${origin}/jobs?id=${id}`)
+    await lookupJob(id)
+    await text(en.reload_confirm)
+  }
+  browser("set", "viewport", "360", "780")
+  checkLayout("reload-paper")
+  shot("reload-paper")
+  browser("set", "viewport", "1280", "800")
+  click(en.reload_confirm)
+  await printed()
+  await capture(back, id + "-1")
+  const [done] = await database`SELECT * FROM print_jobs WHERE id=${id}`
+  assert(done.back_side && done.finished_at && done.reprint === 1 && done.attempt === 2)
+  const journal = readStationDatabase(client.sqlite)
+  try {
+    const records = journal
+      .query("SELECT reprint, receipt, pdf_sha256 FROM outbox WHERE job=? ORDER BY reprint")
+      .all(id)
+    if (windowsQueues)
+      assert.equal(
+        journal.query("SELECT DISTINCT spooler_job_id FROM outbox WHERE job=? AND spooler_job_id IS NOT NULL").all(id)
+          .length,
+        2
+      )
+    for (const [index, key] of [held.front_key, held.back_key].entries()) {
+      const bytes = await storage.file(key).arrayBuffer()
+      assert.deepEqual(records[index], {
+        reprint: index,
+        receipt: "accepted",
+        pdf_sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+      })
+    }
+    assert.equal(records.length, 2)
+  } finally {
+    journal.close()
+  }
+  // Read the actual output back in the browser. The fixture has a different black square on each page.
+  const verifyPages = async (path: string, expected: number[]) => {
+    await preview(path)
+    for (const [index, number] of expected.entries()) {
+      if (index) browser("click", `button[aria-label="${en.doc_next}"]`)
+      await until(
+        () =>
+          evaluate(`(() => {
+        const c = document.querySelector('.xp-paper canvas')
+        if (!c || !c.width) return false
+        const ctx = c.getContext("2d")
+        return [1,2,3].every(n => (ctx.getImageData(c.width*(120*n+50)/595, c.height*.51,1,1).data[0] < 100) === (n === ${number}))
+      })()`),
+        "Incorrect sheet order or missing blank back on " + path
+      )
+    }
+  }
+  await verifyPages(front, [1, 3])
+  await verifyPages(back, [0, 2])
+  assert.equal(removeFile(), 200)
+  for (const key of [held.front_key, held.back_key, held.object_key]) assert(!(await storage.file(key).exists()))
+  for (const [subset, expected] of [
+    ["odd", [1, 3]],
+    ["even", [2]]
+  ] as const) {
+    await preview(resolve(folder, "pages.pdf"))
+    chooseOption("#subset", subset)
+    await count(expected.length)
+    browser("click", "cap-widget")
+    await until(() => evaluate("!document.querySelector('.send button').disabled"), "Verification failed")
+    browser("click", ".send button")
+    await printed()
+    const ticket = evaluate("document.querySelector('.result strong').innerText")
+    const path = resolve(folder, unique + "-" + subset + ".pdf")
+    await capture(path, ticket, expected.length)
+    await verifyPages(path, [...expected])
+    console.log("PASS rendered", subset, "page selection", expected)
+  }
+  console.log(
+    "PASS two simplex passes, sender confirmation, separate receipts and rendered sheet order",
+    windowsQueues ? "Windows PDFium/GDI" : "simulator across restart"
+  )
 }
 
 async function desktopPrint() {
@@ -3220,6 +3369,7 @@ async function checkEdge() {
     )
     click(en.color)
     click(en.double)
+    chooseOption("#duplex-mode", "hardware")
     click(en.more_copies)
     browser("click", "cap-widget")
     await until(() => evaluate("!document.querySelector('.send button').disabled"), "Edge Cap failed")
@@ -3935,6 +4085,8 @@ try {
     if (externalOnly) await checkApiKeys()
     if (storageOnly) await checkStorage()
     if (devicesOnly) await checkDeviceAccess()
+  } else if (duplexOnly) {
+    await checkManagedDuplex()
   } else if (process.argv.includes("--edge") || process.argv.includes("--access")) {
     await checkEdge()
   } else if (process.argv.includes("--editor")) {

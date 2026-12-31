@@ -15,7 +15,7 @@ import {
 } from "lucide-react"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { reviewActions, type JobTracking, type ReviewAction, type Status } from "@x-printer/shared"
-import { JobActivity, QueueNotes } from "@/components/job-activity"
+import { JobActivity, QueueNotes, reloadMessage } from "@/components/job-activity"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog"
 import { Busy, CopyButton, ErrorText } from "@/components/shared"
 import { Button } from "@/components/ui/button"
@@ -37,6 +37,7 @@ const icons = {
   completed: CircleCheck,
   cancelled: CircleAlert,
   failed: CircleAlert,
+  awaiting_reload: RotateCcw,
   review: CircleAlert
 }
 
@@ -57,19 +58,21 @@ function ReviewControls({
     requeue: { label: m.retry(), icon: RotateCcw },
     cancel: { label: m.stop(), icon: X }
   }
-  async function submit() {
-    if (!action || saving) return
+  const reload = job.state === "awaiting_reload"
+  async function submit(continuePrinting = false) {
+    if ((!action && !continuePrinting) || saving) return
     setSaving(true)
     setError(undefined)
     try {
-      await request(`jobs/${job.id}/resolve`, {
+      const decision = reload ? (continuePrinting ? "confirm-reload" : "cancel-reload") : "resolve"
+      await request(`jobs/${job.id}/${decision}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Job-Token": job.trackingToken,
           "X-Job-Submission": submission
         },
-        body: JSON.stringify({ action, attempt: job.attempt })
+        body: JSON.stringify(reload ? { confirmed: true, attempt: job.attempt } : { action, attempt: job.attempt })
       })
       setAction(undefined)
     } catch (error) {
@@ -81,24 +84,34 @@ function ReviewControls({
   }
   return (
     <div className="mt-4 mx-(--panel-pad) flex flex-wrap gap-2">
-      {reviewActions.map(value => {
-        const { label, icon: Icon } = options[value]
-        return (
-          <Button
-            key={value}
-            variant={value === "mark_printed" ? "default" : "outline"}
-            label={label}
-            caption
-            disabled={saving}
-            onClick={() => {
-              setError(undefined)
-              setAction(value)
-            }}
-          >
-            <Icon />
+      {reload && (
+        <>
+          <Button label={m.reload_confirm()} caption disabled={saving} onClick={() => void submit(true)}>
+            <Check />
           </Button>
-        )
-      })}
+          {!!error && !action && <ErrorText text={explain(error)} />}
+        </>
+      )}
+      {reviewActions
+        .filter(value => !reload || value === "cancel")
+        .map(value => {
+          const { label, icon: Icon } = options[value]
+          return (
+            <Button
+              key={value}
+              variant={value === "mark_printed" ? "default" : "outline"}
+              label={label}
+              caption
+              disabled={saving}
+              onClick={() => {
+                setError(undefined)
+                setAction(value)
+              }}
+            >
+              <Icon />
+            </Button>
+          )
+        })}
       <Dialog
         open={!!action}
         onOpenChange={open => {
@@ -111,7 +124,9 @@ function ReviewControls({
               <DialogTitle>
                 {options[action].label} · {job.id}
               </DialogTitle>
-              <DialogDescription>{m[`review_${action}`]()}</DialogDescription>
+              <DialogDescription>
+                {job.manualDuplex && action !== "cancel" ? m[`pass_${action}`]() : m[`review_${action}`]()}
+              </DialogDescription>
               {!!error && <ErrorText text={explain(error)} />}
               <DialogFooter>
                 <Button
@@ -157,30 +172,38 @@ function Receipt({ job, refresh }: { job: TrackedStatus; refresh: () => Promise<
   const Icon = icons[job.state]
   const current = stages.findIndex(stage => stage === job.state)
   const note =
-    job.state === "completed"
-      ? m.done()
-      : job.state === "cancelled"
-        ? m.job_cancelled()
-        : job.state === "failed"
-          ? m.job_failed()
-          : job.state === "review"
-            ? m.job_review()
-            : job.state === "queued"
-              ? m.ahead({ count: job.ahead })
-              : m.keep()
+    job.state === "awaiting_reload" && job.manualDuplex
+      ? reloadMessage(job.manualDuplex)
+      : job.state === "completed"
+        ? m.done()
+        : job.state === "cancelled"
+          ? m.job_cancelled()
+          : job.state === "failed"
+            ? m.job_failed()
+            : job.state === "review"
+              ? m.job_review()
+              : job.state === "queued"
+                ? m.ahead({ count: job.ahead })
+                : m.keep()
+  const needsOwner = job.state === "review" || job.state === "awaiting_reload"
   return (
     <section className="result" data-state={job.state} role="status" aria-live="polite">
       <div className="receipt-title" key={job.state}>
         <Icon size={20} />
         <div>
-          <h2>{m[job.state]()}</h2>
+          <h2>
+            {m[job.state]()}
+            {job.manualDuplex &&
+              !["awaiting_reload", "completed", "cancelled", "failed"].includes(job.state) &&
+              ` · ${job.manualDuplex.side === "front" ? m.front_pass() : m.back_pass()}`}
+          </h2>
           <p>{note}</p>
           <QueueNotes job={job} />
-          {job.state === "review" && !submission && <p>{m.review_other()}</p>}
+          {needsOwner && !submission && <p>{m.review_other()}</p>}
         </div>
       </div>
-      {job.state === "review" && submission && (
-        <ReviewControls key={job.attempt} job={job} submission={submission} refresh={refresh} />
+      {needsOwner && submission && (
+        <ReviewControls key={`${job.state}-${job.attempt}`} job={job} submission={submission} refresh={refresh} />
       )}
       {current >= 0 && (
         <ol className="stages">

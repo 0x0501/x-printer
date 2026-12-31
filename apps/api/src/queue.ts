@@ -8,10 +8,11 @@ import {
   reviewActions,
   type JobEvent,
   type JobState,
+  type ManualProgress,
   type PrintPolicy,
   type QueueStatus
 } from "@x-printer/shared"
-import { db, devices, jobEvents, jobs, printers } from "@/api/db"
+import { db, devices, jobEvents, jobs, pdfObjects, printers } from "@/api/db"
 import { authorizeDevice, claimSchema } from "@/api/devices"
 import { HttpError } from "@/api/http"
 import {
@@ -59,7 +60,7 @@ export const eventSchema = claimSchema.extend({
 type Job = typeof jobs.$inferSelect
 type Event = z.infer<typeof eventSchema>
 export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
-const active = inArray(jobs.state, ["queued", "leased", "printing", "review"])
+const active = inArray(jobs.state, ["queued", "leased", "printing", "review", "awaiting_reload"])
 const recent = sql<boolean>`${printers.seen} > clock_timestamp() - ${printers.timeoutSeconds} * interval '1 second'`
 const live = sql<boolean>`${printers.ready} AND ${recent}`
 const owner = and(eq(printers.deviceId, devices.id), isNull(devices.deletedAt))
@@ -69,12 +70,20 @@ const liveLease = sql`${jobs.deadline} > clock_timestamp() and ${jobs.leaseLimit
 const atPrinter = eq(printers.id, jobs.target)
 const waitMinutes = sql<number>`case when ${jobs.state} = 'queued' then
   greatest(0, floor(extract(epoch from (now() - ${jobs.createdAt})) / 60)::integer) else 0 end`
+const manualProgress = sql<ManualProgress | null>`case when ${jobs.frontKey} is not null then
+  json_build_object('side', case when ${jobs.backSide} then 'back' else 'front' end,
+    'sheets', ((${jobs.pages} + 1) / 2) * (${jobs.settings}->>'copies')::integer,
+    'reloadOrder', coalesce(${jobs.settings}->>'reloadOrder', 'reverse')) end`
+const reloadBlocker = sql<string | null>`case when ${jobs.state} = 'queued' then (
+  select prior.id from print_jobs prior where prior.target = ${jobs.target}
+    and prior.seq < ${jobs.seq} and prior.state = 'awaiting_reload'
+) end`
 const blockingJobId = sql<string | null>`case when ${jobs.state} = 'queued' then (
   select prior.id from print_jobs prior
   where prior.target = ${jobs.target} and prior.seq < ${jobs.seq} and prior.state = 'review'
 ) end`
 const printerProblem = sql<QueueStatus["printerProblem"]>`case
-  when ${jobs.state} not in ('queued', 'review') then null
+  when ${jobs.state} not in ('queued', 'review', 'awaiting_reload') then null
   when not ${printers.enabled} then 'disabled'
   when not (${recent}) then 'offline'
   when ${printers.fault} is not null then ${printers.fault}
@@ -101,7 +110,8 @@ export function recordState(
 
 const jobFields = {
   id: jobs.id,
-  blockingJobId,
+  blockingJobId: sql<string | null>`coalesce(${blockingJobId}, ${reloadBlocker})`,
+  manualDuplex: manualProgress,
   waitMinutes,
   printerProblem,
   printer: jobs.destination,
@@ -301,8 +311,18 @@ export async function destination(tx: Transaction, id: string, settings: Job["se
   return printer
 }
 
-export function transition(state: JobState, event: Event["state"] | "timeout", failures: number): JobState | null {
-  if (event === "completed" && (state === "printing" || state === "completed" || state === "review")) return "completed"
+function passResult(job: Pick<Job, "frontKey" | "backSide">) {
+  return job.frontKey && !job.backSide ? "awaiting_reload" : "completed"
+}
+
+export function transition(
+  state: JobState,
+  event: Event["state"] | "timeout",
+  failures: number,
+  job?: Pick<Job, "frontKey" | "backSide">
+): JobState | null {
+  if (event === "completed" && (state === "printing" || state === "completed" || state === "review"))
+    return job ? passResult(job) : "completed"
   if (event === "review" && (state === "printing" || state === "review")) return "review"
   if (event === "reconcile" && (state === "leased" || state === "review")) return "review"
   if (event === "invalid" && (state === "leased" || state === "failed")) return "failed"
@@ -334,7 +354,7 @@ async function advance(
 ) {
   const failed = event === "retry" || event === "unsubmitted" || (event === "timeout" && job.state === "leased")
   const failures = job.failures + Number(failed)
-  const next = transition(job.state, event, failures)
+  const next = transition(job.state, event, failures, job)
   if (!next) return false
   const holding = next === "leased" || next === "printing"
   if (next === job.state && !holding) return true
@@ -344,6 +364,8 @@ async function advance(
     .set({
       state: next,
       failures,
+      lease: next === "awaiting_reload" ? null : undefined,
+      leaseLimit: next === "awaiting_reload" ? null : undefined,
       finishedAt: finishedAt(next),
       deadline: holding ? sql`least(${deadline}, ${jobs.leaseLimit})` : null,
       detail: reason
@@ -423,7 +445,7 @@ export async function claim(clientId: string, hash: string, eligible: string[]) 
           and not exists (
             select 1 from print_jobs prior
             where prior.target = ${jobs.target} and prior.seq < ${jobs.seq}
-              and prior.state in ('queued','leased','printing','review')
+              and prior.state in ('queued','leased','printing','review','awaiting_reload')
           )`
         )
       )
@@ -445,14 +467,23 @@ export async function claim(clientId: string, hash: string, eligible: string[]) 
       })
       .where(eq(jobs.seq, head.seq))
     await recordState(tx, { id: head.id, attempt: head.attempt + 1, state: "leased" }, "device")
+    // The Windows station sees an ordinary simplex PDF. Its execution journal
+    // distinguishes pass changes and deliberate retries by reprint.
+    const pass = head.backSide ? head.backKey : head.frontKey
+    let sha256 = head.sha256
+    if (pass) {
+      const [pdf] = await tx.select().from(pdfObjects).where(eq(pdfObjects.objectKey, pass))
+      if (!pdf?.sha256) throw new HttpError(500, "storage")
+      sha256 = pdf.sha256
+    }
     return {
       id: head.id,
       lease,
       reprint: head.reprint,
       printer: printer.localName,
-      objectKey: head.objectKey,
-      sha256: head.sha256,
-      settings: head.settings
+      objectKey: pass ?? head.objectKey,
+      sha256,
+      settings: pass ? { ...head.settings, copies: 1, duplex: false } : head.settings
     }
   })
 }
@@ -466,16 +497,55 @@ export function resolve(
   id: string,
   attempt: number,
   state: "completed" | "failed" | "queued",
-  from?: "queued" | "review"
+  from?: "queued" | "review" | "awaiting_reload"
 ) {
   if (state === "failed" && !from) throw new HttpError(400, "invalid")
   if (from === "queued" && state !== "failed") throw new HttpError(400, "invalid")
-  return db.transaction(tx => applyDecision(tx, id, attempt, state, from ?? "review", "admin"))
+  if (from === "awaiting_reload" && state === "completed") throw new HttpError(400, "invalid")
+  return db.transaction(async tx => {
+    const [job] = await tx.select().from(jobs).where(eq(jobs.id, id)).for("update")
+    if (!job || job.attempt !== attempt || job.state !== (from ?? "review")) throw new HttpError(409, "stale")
+    return applyDecision(tx, job, state, "admin")
+  })
 }
 
-type Submitter = {
+export type Submitter = {
   submission: string
   authorizeRequeue: (code: string, target: string, settings: Job["settings"]) => Promise<void>
+}
+
+export const reloadInput = z.strictObject({
+  attempt: z.int().positive().describe("Current attempt from get_print_progress while awaiting_reload."),
+  confirmed: z.literal(true)
+})
+
+export async function confirmReload(
+  tx: Transaction,
+  id: string,
+  attempt: number,
+  owner: Grant | Submitter,
+  cancel = false
+) {
+  const job = await lockOwned(tx, id, attempt, owner, "awaiting_reload")
+  if (!cancel && "submission" in owner && job.access) await owner.authorizeRequeue(job.access, job.target, job.settings)
+  return applyDecision(tx, job, cancel ? "cancelled" : "queued", "submission" in owner ? "owner" : owner.protocol)
+}
+
+async function lockOwned(
+  tx: Transaction,
+  id: string,
+  attempt: number,
+  owner: Grant | Submitter,
+  state: "review" | "awaiting_reload"
+) {
+  const filter =
+    "submission" in owner
+      ? and(eq(jobs.id, id), eq(jobs.submission, owner.submission), isNull(jobs.apiKeyId))
+      : ownedJob(id, owner)
+  const [job] = await tx.select().from(jobs).where(filter).for("update")
+  if (!job) throw new HttpError(404, "missing")
+  if (job.state !== state || job.attempt !== attempt) throw new HttpError(409, "stale")
+  return job
 }
 
 export async function resolveReview(
@@ -484,42 +554,48 @@ export async function resolveReview(
   input: z.infer<typeof reviewInput>,
   owner: Grant | Submitter
 ) {
-  const filter =
-    "submission" in owner
-      ? and(eq(jobs.id, id), eq(jobs.submission, owner.submission), isNull(jobs.apiKeyId))
-      : ownedJob(id, owner)
-  const [job] = await tx.select().from(jobs).where(filter).for("update")
-  if (!job) throw new HttpError(404, "missing")
-  if (job.state !== "review" || job.attempt !== input.attempt) throw new HttpError(409, "stale")
+  const job = await lockOwned(tx, id, input.attempt, owner, "review")
   if (input.action === "requeue" && "submission" in owner && job.access) {
     await owner.authorizeRequeue(job.access, job.target, job.settings)
   }
   const states = { mark_printed: "completed", requeue: "queued", cancel: "cancelled" } as const
   const source = "submission" in owner ? "owner" : owner.protocol
-  return applyDecision(tx, id, input.attempt, states[input.action], "review", source)
+  return applyDecision(tx, job, states[input.action], source)
+}
+
+type Decision = "completed" | "failed" | "queued" | "cancelled"
+
+export function decisionResult(
+  current: Pick<Job, "state" | "frontKey" | "backSide" | "reprint">,
+  decision: Decision
+): Pick<Job, "state" | "backSide" | "reprint"> {
+  const state = decision === "completed" ? passResult(current) : decision
+  return {
+    state,
+    backSide: current.backSide || (current.state === "awaiting_reload" && state === "queued"),
+    reprint: current.reprint + Number(state === "queued")
+  }
 }
 
 async function applyDecision(
   tx: Transaction,
-  id: string,
-  attempt: number,
-  state: "completed" | "failed" | "queued" | "cancelled",
-  from: "queued" | "review",
+  current: Job,
+  decision: Decision,
   source: "admin" | "owner" | "http" | "mcp"
 ) {
+  const result = decisionResult(current, decision)
   const [job] = await tx
     .update(jobs)
     .set({
-      state,
-      finishedAt: finishedAt(state),
+      ...result,
+      finishedAt: finishedAt(result.state),
       lease: null,
       leaseLimit: null,
-      reprint: state === "queued" ? sql`${jobs.reprint} + 1` : undefined,
-      failures: state === "queued" ? 0 : undefined,
+      failures: result.state === "queued" ? 0 : undefined,
       detail: source,
       deadline: null
     })
-    .where(and(eq(jobs.id, id), eq(jobs.attempt, attempt), eq(jobs.state, from)))
+    .where(eq(jobs.seq, current.seq))
     .returning({ id: jobs.id, state: jobs.state, attempt: jobs.attempt, deviceId: jobs.deviceId })
   if (!job) throw new HttpError(409, "stale")
   await recordState(tx, job, source)
@@ -574,7 +650,8 @@ export async function cancelJob(tx: Transaction, id: string, key: Grant) {
     .where(ownedJob(id, key))
     .for("update")
   if (!current) throw new HttpError(404, "missing")
-  if (current.state !== "queued" && current.state !== "leased") return { deviceId: null, state: current.state }
+  if (current.state !== "queued" && current.state !== "leased" && current.state !== "awaiting_reload")
+    return { deviceId: null, state: current.state }
   const [cancelled] = await tx
     .update(jobs)
     .set({ state: "cancelled", finishedAt: sql`clock_timestamp()`, lease: null, deadline: null, leaseLimit: null })
@@ -598,11 +675,13 @@ export async function status(id: string, access: Grant | "public") {
       events,
       waitMinutes,
       printerProblem,
+      manualDuplex: manualProgress,
+      blockedByReload: sql<boolean>`(${reloadBlocker}) is not null`,
       blockedByReview: sql<boolean>`(${blockingJobId}) is not null`,
       ahead: sql<number>`case when ${jobs.finishedAt} is null then (
         select count(*)::integer from print_jobs prior
         where prior.target = ${jobs.target} and prior.seq < ${jobs.seq}
-        and prior.state in ('queued','leased','printing','review')
+        and prior.state in ('queued','leased','printing','review','awaiting_reload')
       ) else 0 end`
     })
     .from(jobs)

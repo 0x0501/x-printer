@@ -13,6 +13,7 @@ import {
   type Access,
   type Destination,
   type JobTracking,
+  type PageSubset,
   type PrintLayout,
   type Settings
 } from "@x-printer/shared"
@@ -38,6 +39,8 @@ const initial: Settings = {
   orientation: "portrait",
   copies: 1,
   duplex: false,
+  manualDuplex: undefined,
+  reloadOrder: undefined,
   color: false,
   margin: 0,
   layout: undefined
@@ -281,6 +284,7 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
   const [file, setFile] = useState<File>()
   const [preview, setPreview] = useState<PreviewApi>(null)
   const [custom, setCustom] = useState(false)
+  const [subset, setSubset] = useState<PageSubset>("all")
   const [range, setRange] = useState("")
   const alternateMargin = useRef<Settings["margin"]>(undefined)
   const [token, setToken] = useState("")
@@ -314,18 +318,20 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
   const printer = access.fixedPrinter ? access.printers[0] : access.printers.find(item => item.id === target)
   const settings = { ...draft, color: jobColor(access.colorMode, draft) }
   const word = !!file && settings.kind === "docx"
-  const pages = pageNumbers(custom ? range || " " : "", preview?.pages ?? 0)
+  const pages = pageNumbers(custom ? range || " " : "", preview?.pages ?? 0, subset)
   const tooMany = (preview?.pages ?? 0) > 200 || pages.length * settings.copies > 500
   const unavailable = printer ? !compatible(printer, settings) : hasPrinters && !!target && !access.fixedPrinter
   const problem = disconnected
     ? m.network()
-    : tooMany
-      ? m.pages_limit()
-      : preview && !pages.length
-        ? m.bad_range()
-        : unavailable
-          ? m.no_mode()
-          : ""
+    : settings.manualDuplex && Math.ceil(pages.length / 2) * settings.copies > 200
+      ? m.sheets_limit()
+      : tooMany
+        ? m.pages_limit()
+        : preview && !pages.length
+          ? m.bad_range()
+          : unavailable
+            ? m.no_mode()
+            : ""
 
   useLayoutEffect(() => {
     const media = matchMedia("(max-width: 840px)")
@@ -388,6 +394,7 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
     setPreview(null)
     setRange("")
     setCustom(false)
+    setSubset("all")
     setError("")
     setToken("")
     setChallenge(value => value + 1)
@@ -695,6 +702,84 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
                     </div>
                   </div>
                 </div>
+                {settings.kind !== "image" && (
+                  <>
+                    <div className="setting">
+                      <label htmlFor="subset">{m.subset()}</label>
+                      <Select value={subset} disabled={sending} onValueChange={value => setSubset(value as PageSubset)}>
+                        <SelectTrigger id="subset">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="all">{m.both_pages()}</SelectItem>
+                          <SelectItem value="odd">{m.odd_pages()}</SelectItem>
+                          <SelectItem value="even">{m.even_pages()}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Options
+                      title={m.sides()}
+                      options={[[m.single()], [m.double()]]}
+                      selected={!!settings.manualDuplex || settings.duplex}
+                      onChange={two =>
+                        update({ duplex: false, manualDuplex: two || undefined, reloadOrder: undefined })
+                      }
+                    />
+                    {(settings.manualDuplex || settings.duplex) && (
+                      <>
+                        {word && printer?.duplex && (
+                          <div className="setting">
+                            <label htmlFor="duplex-mode">{m.duplex_mode()}</label>
+                            <Select
+                              value={settings.duplex ? "hardware" : "managed"}
+                              disabled={sending}
+                              onValueChange={mode =>
+                                update({
+                                  duplex: mode === "hardware",
+                                  manualDuplex: mode === "managed" || undefined,
+                                  reloadOrder: undefined
+                                })
+                              }
+                            >
+                              <SelectTrigger id="duplex-mode">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="managed">{m.managed()}</SelectItem>
+                                <SelectItem value="hardware">{m.hardware()}</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+                        {settings.manualDuplex && (
+                          <div className="setting">
+                            <label htmlFor="feed-order">{m.feed_order()}</label>
+                            <Select
+                              value={settings.reloadOrder ?? "reverse"}
+                              disabled={sending}
+                              onValueChange={value => update({ reloadOrder: value === "same" ? "same" : "reverse" })}
+                            >
+                              <SelectTrigger id="feed-order">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="reverse">{m.last_first()}</SelectItem>
+                                <SelectItem value="same">{m.first_first()}</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          {settings.duplex
+                            ? m.hardware_hint()
+                            : preview && pages.length === 1
+                              ? m.no_backs()
+                              : m.managed_hint()}
+                        </p>
+                      </>
+                    )}
+                  </>
+                )}
                 {!word && (
                   <LayoutSettings layout={settings.layout} disabled={sending} onChange={layout => update({ layout })} />
                 )}
@@ -710,12 +795,6 @@ function PrintWorkspace({ access, accessKey, disconnected }: WorkspaceProps & { 
                       }}
                     />
                     <hr />
-                    <Options
-                      title={m.sides()}
-                      options={[[m.single()], [m.double(), !printer?.duplex]]}
-                      selected={settings.duplex}
-                      onChange={duplex => update({ duplex })}
-                    />
                     <Options
                       title={m.mode()}
                       options={[
